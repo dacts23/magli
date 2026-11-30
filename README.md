@@ -49,6 +49,7 @@
 
 ```bash
 pip install magli
+pip install magli[plot]  # optional: includes matplotlib for plotting helpers
 ```
 
 Or install from source for development:

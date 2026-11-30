@@ -21,7 +21,12 @@ def _validate_weights(
     """Validate and return 1D observation weights array, or None."""
     if weights is None:
         return None
-    w = np.asarray(weights, dtype=float).ravel()
+    w_raw = np.asarray(weights, dtype=float)
+    if w_raw.ndim > 2 or (w_raw.ndim == 2 and w_raw.shape[1] != 1):
+        raise ValueError(
+            f"weights must be 1D (or column vector of shape (n, 1)), got shape {w_raw.shape}."
+        )
+    w = w_raw.ravel()
     if len(w) != n:
         raise ValueError(
             f"weights length ({len(w)}) must match n_samples ({n})."
@@ -57,7 +62,12 @@ def _validate_xyw(
             continue
         if not np.all(np.isfinite(col_float)):
             raise ValueError("Input data contains NaN or infinity.")
-    y_arr = np.asarray(y, dtype=float).ravel()
+    y_raw = np.asarray(y, dtype=float)
+    if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
+        raise ValueError(
+            f"y must be 1D (or column vector of shape (n, 1)), got shape {y_raw.shape}."
+        )
+    y_arr = y_raw.ravel()
     if not np.all(np.isfinite(y_arr)):
         raise ValueError("Input data contains NaN or infinity.")
     if len(x_arr) != len(y_arr):
@@ -210,6 +220,10 @@ class _GAMBase:
                     )
                 return x_arr.reshape(1, -1)
             return x_arr.reshape(-1, 1)
+        if x_arr.shape[1] < n_feat:
+            raise ValueError(
+                f"Expected at least {n_feat} features, got {x_arr.shape[1]}."
+            )
         return x_arr
 
     def _parse_search_terms(
@@ -432,6 +446,8 @@ class _GAMBase:
                 f"term_idx {term_idx} out of range (0..{len(self._terms) - 1})."
             )
         x_arr = np.asarray(x)
+        if x_arr.ndim > 2:
+            raise ValueError(f"Expected 1D or 2D array, got {x_arr.ndim}D.")
         if x_arr.ndim == 0:
             x_arr = x_arr.reshape(1)
         if x_arr.ndim == 1:

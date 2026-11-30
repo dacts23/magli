@@ -41,8 +41,11 @@ class LinGAM(GAMCore):
             n_splines = int(k)
         if sp is not None:
             lam = float(sp)
+        lam_f = float(lam)
+        if not np.isfinite(lam_f) or lam_f < 0:
+            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
         super().__init__(
-            f"s(0, n_splines={int(n_splines)}, lam={float(lam)}, constraint={constraint!r})",
+            f"s(0, n_splines={int(n_splines)}, lam={lam_f!r}, constraint={constraint!r})",
             spline_order=int(spline_order),
             fit_intercept=True,
         )

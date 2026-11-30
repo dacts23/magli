@@ -698,6 +698,8 @@ def build_smooth_basis(
     """Dispatch to the requested basis constructor."""
     bs = bs.lower()
     if bs in ("tp", "ts"):
+        if knots is not None:
+            raise ValueError(f"knots is not supported for bs='{bs}'.")
         if m is not None and m != 2:
             raise ValueError(
                 f"m must be 2 (or omitted) for bs='{bs}': this thin plate "
@@ -719,6 +721,8 @@ def build_smooth_basis(
             x, k=k, knots=knots, m=_pair_m(m, (3, 2), bs_mode=True)
         )
     if bs == "re":
+        if knots is not None:
+            raise ValueError("knots is not supported for bs='re'.")
         if m is not None:
             raise ValueError("m is not supported for bs='re'.")
         xu, inv_idx = np.unique(x, return_inverse=True)

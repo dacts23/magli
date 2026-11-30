@@ -80,8 +80,8 @@ class _WoodSplineTerm(_WoodTerm):
             )
         if constraint == "periodic" and self.bs not in ("cc", "cp"):
             self.bs = "cc"
-        if sp is not None and float(sp) < 0:
-            raise ValueError("Smoothing parameter 'lam' / 'sp' must be non-negative.")
+        if sp is not None and (not np.isfinite(float(sp)) or float(sp) < 0):
+            raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
         self.sp = [float(sp)] if sp is not None else None
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
@@ -211,8 +211,10 @@ class _WoodTensorTerm(_WoodTerm):
                 raise ValueError(
                     f"sp length ({len(self.sp)}) must match number of features ({self.d})."
                 )
-        if self.sp is not None and any(v is not None and v < 0 for v in self.sp):
-            raise ValueError("Smoothing parameter 'lam' / 'sp' must be non-negative.")
+        if self.sp is not None and any(
+            v is not None and (not np.isfinite(v) or v < 0) for v in self.sp
+        ):
+            raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )

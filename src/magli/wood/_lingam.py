@@ -70,9 +70,9 @@ class LinGAM(GAMCore):
 
         if n_splines < 3:
             raise ValueError("n_splines (k) must be at least 3.")
-        if lam is not None and lam < 0:
+        if lam is not None and (not np.isfinite(float(lam)) or float(lam) < 0):
             raise ValueError(
-                "Smoothing parameter 'lam' / 'sp' must be non-negative."
+                "Smoothing parameter 'lam' / 'sp' must be finite and non-negative."
             )
 
         self.constraint = constraint
@@ -124,8 +124,8 @@ class LinGAM(GAMCore):
     @lam.setter
     def lam(self, val: Optional[float]) -> None:
         new_val = float(val) if val is not None else None
-        if new_val is not None and new_val < 0:
-            raise ValueError("Smoothing parameter 'lam' / 'sp' must be non-negative.")
+        if new_val is not None and (not np.isfinite(new_val) or new_val < 0):
+            raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
         if new_val != self.lam:
             self.coef_ = None
         self._term.sp = [new_val] if new_val is not None else None
@@ -211,7 +211,12 @@ class LinGAM(GAMCore):
             Fitted model instance.
         """
         super().fit(x, y, weights=weights)
-        self._set_knots_attrs(x)
+        if weights is not None:
+            w_arr = np.asarray(weights, dtype=float).ravel()
+            x_act = np.asarray(x)[w_arr > 0] if np.any(w_arr == 0) else x
+        else:
+            x_act = x
+        self._set_knots_attrs(x_act)
         return self
 
     def gridsearch(
@@ -249,12 +254,19 @@ class LinGAM(GAMCore):
         if not np.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        k_list = [
-            int(v)
-            for v in np.atleast_1d(
-                np.arange(5, 25, 2) if n_splines is None else n_splines
-            )
-        ]
+        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
+        if self.bs == "re":
+            if lam is None:
+                self.gamma = gamma
+                return self.fit(x_arr, y_arr, weights=w_arr)
+            k_list = [self.n_splines]
+        else:
+            k_list = [
+                int(v)
+                for v in np.atleast_1d(
+                    np.arange(5, 25, 2) if n_splines is None else n_splines
+                )
+            ]
         lam_list = (
             [None]
             if lam is None
@@ -281,7 +293,7 @@ class LinGAM(GAMCore):
                     gamma=gamma,
                     spline_order=self.spline_order,
                 )
-                cand_base._compile(x_arr)
+                cand_base._compile(x_compile)
             except (ValueError, np.linalg.LinAlgError) as exc:
                 last_err = exc
                 continue
@@ -307,7 +319,7 @@ class LinGAM(GAMCore):
                     continue
 
         if best_cand is not None:
-            best_cand._set_knots_attrs(x_arr)
+            best_cand._set_knots_attrs(x_compile)
             self.gamma = gamma
             self.n_features_in_ = best_cand.n_features_in_
             self._term_configs = best_cand._term_configs

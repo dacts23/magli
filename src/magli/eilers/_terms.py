@@ -56,8 +56,9 @@ class _SplineTerm(_Term):
             )
         if spline_order < 1:
             raise ValueError("spline_order must be >= 1.")
-        if lam < 0:
-            raise ValueError("Smoothing parameter 'lam' must be non-negative.")
+        lam = float(lam)
+        if not np.isfinite(lam) or lam < 0:
+            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
         min_k = (2 * spline_order) if constraint == 'periodic' else (spline_order + 1)
         if n_splines < min_k:
             raise ValueError(
@@ -167,8 +168,8 @@ class _TensorTerm(_Term):
         else:
             self.lam_per = [float(v) for v in lam]
 
-        if any(v < 0 for v in self.lam_per):
-            raise ValueError("Smoothing parameter 'lam' must be non-negative.")
+        if any(not np.isfinite(v) or v < 0 for v in self.lam_per):
+            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
 
         self.lam = self.lam_per[0]
         self.spline_order = self.spline_order_per[0]
@@ -222,8 +223,9 @@ class _FactorTerm(_Term):
             raise ValueError(
                 f"Unknown coding '{coding}'. Choose 'one-hot' or 'dummy'."
             )
-        if lam < 0:
-            raise ValueError("Smoothing parameter 'lam' must be non-negative.")
+        lam = float(lam)
+        if not np.isfinite(lam) or lam < 0:
+            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
         self.feature = int(feature)
         self.lam = lam
         self.coding = coding
@@ -263,8 +265,9 @@ class _LinearTerm(_Term):
     __slots__ = ('feature', 'lam', 'n_coefs')
 
     def __init__(self, feature: int, lam: float = 0.0) -> None:
-        if lam < 0:
-            raise ValueError("Smoothing parameter 'lam' must be non-negative.")
+        lam = float(lam)
+        if not np.isfinite(lam) or lam < 0:
+            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
         self.feature = int(feature)
         self.lam = lam
         self.n_coefs = 1
