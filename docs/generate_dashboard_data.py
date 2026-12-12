@@ -1,0 +1,312 @@
+"""Generate compact, deterministic numerical states for the teaching dashboard."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+from scipy.interpolate import BSpline
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from magli.eilers import LinGAM as EilersLinGAM  # noqa: E402
+from magli.wood import LinGAM as WoodLinGAM  # noqa: E402
+
+GRID = np.linspace(0.0, 1.0, 61)
+
+
+def _values(values):
+    return np.asarray(values, dtype=float).tolist()
+
+
+def _dataset():
+    rng = np.random.default_rng(23)
+    x = np.linspace(0.0, 1.0, 36)
+    truth = np.sin(2 * np.pi * x) + 0.25 * np.cos(4 * np.pi * x)
+    y = truth + rng.normal(0.0, 0.16, x.size)
+    return {"x": _values(x), "y": _values(y), "truth": _values(truth)}
+
+
+def _bsplines(grid, count=6, degree=3):
+    interior = np.linspace(0.0, 1.0, count - degree + 1)
+    knots = np.r_[np.repeat(0.0, degree), interior, np.repeat(1.0, degree)]
+    return BSpline.design_matrix(grid, knots, degree).toarray()
+
+
+def _prediction_state(model, grid=GRID):
+    return _values(model.predict(grid))
+
+
+def _diagnostics(model, x, y, grid=GRID):
+    fitted = model.predict(x)
+    ci = model.confidence_intervals(grid)
+    pi = model.prediction_intervals(grid)
+    return {
+        "fitted": _values(fitted),
+        "residual": _values(y - fitted),
+        "grid": _values(grid),
+        "prediction": _values(model.predict(grid)),
+        "lower": _values(ci[:, 0]),
+        "upper": _values(ci[:, 1]),
+        "prediction_lower": _values(pi[:, 0]),
+        "prediction_upper": _values(pi[:, 1]),
+    }
+
+
+def _foundations(dataset):
+    x = np.asarray(dataset["x"])
+    y = np.asarray(dataset["y"])
+    small_x = x[:10]
+    small_y = y[:10]
+    X = np.column_stack([np.ones(small_x.size), small_x])
+    beta, *_ = np.linalg.lstsq(X, small_y, rcond=None)
+    fitted = X @ beta
+    residual = small_y - fitted
+    np.testing.assert_allclose(X.T @ residual, 0.0, atol=1e-10)
+
+    basis = _bsplines(GRID)
+    coef = np.array([0.0, 0.65, 1.0, -0.8, -0.25, 0.55])
+    return {
+        "dataset": dataset,
+        "states": {
+            "projection": {
+                "x": _values(small_x),
+                "y": _values(small_y),
+                "matrix": _values(X),
+                "coefficients": _values(beta),
+                "fitted": _values(fitted),
+                "residual": _values(residual),
+            },
+            "basis": {
+                "grid": _values(GRID),
+                "columns": _values(basis),
+                "coefficients": _values(coef),
+                "prediction": _values(basis @ coef),
+            },
+        },
+    }
+
+
+def _eilers(dataset):
+    x = np.asarray(dataset["x"])
+    y = np.asarray(dataset["y"])
+    fits = []
+    for k in (6, 10, 14):
+        for lam in np.logspace(-3.0, 2.0, 6):
+            model = EilersLinGAM(n_splines=k, lam=float(lam)).fit(x, y)
+            stats = model.statistics_
+            fits.append(
+                {
+                    "id": f"k{k}-lam{lam:.6g}",
+                    "k": k,
+                    "lam": float(lam),
+                    "prediction": _prediction_state(model),
+                    "rss": float(stats["rss"]),
+                    "edf": float(stats["edof"]),
+                    "gcv": float(stats["GCV"]),
+                }
+            )
+    optimum = min(fits, key=lambda state: state["gcv"])
+
+    best = EilersLinGAM(n_splines=optimum["k"], lam=optimum["lam"]).fit(x, y)
+    basis = _bsplines(GRID, count=optimum["k"])
+
+    small_x = x[:12]
+    small_y = y[:12]
+    spline = _bsplines(small_x, count=6)
+    X = np.column_stack([np.ones(small_x.size), spline])
+    D = np.diff(np.eye(6), n=2, axis=0)
+    P = np.zeros((7, 7))
+    P[1:, 1:] = optimum["lam"] * (D.T @ D)
+    Q, R = np.linalg.qr(X, mode="reduced")
+    eigenvalues, eigenvectors = np.linalg.eigh(P)
+    ridge = np.sqrt(np.finfo(float).eps)
+    E = np.sqrt(np.maximum(eigenvalues, 0.0) + ridge)[:, None] * eigenvectors.T
+    U, singular, Vt = np.linalg.svd(np.vstack([R, E]), full_matrices=False)
+    U1 = U[: R.shape[0]]
+    beta = Vt.T @ ((U1.T @ (Q.T @ small_y)) / singular)
+    np.testing.assert_allclose(
+        (X.T @ X + P) @ beta,
+        X.T @ small_y,
+        rtol=1e-7,
+        atol=1e-7,
+    )
+
+    constraint_x = np.linspace(0.0, 1.0, 36)
+    constraint_y = 1.0 - np.exp(-3.5 * constraint_x)
+    constraint_y += np.random.default_rng(7).normal(0.0, 0.12, constraint_x.size)
+    unconstrained = EilersLinGAM(n_splines=10, lam=0.1).fit(constraint_x, constraint_y)
+    constrained = EilersLinGAM(n_splines=10, lam=0.1, constraint="mono_inc").fit(
+        constraint_x, constraint_y
+    )
+
+    outlier_y = y.copy()
+    outliers = np.array([7, 15, 25, 31])
+    outlier_y[outliers] += np.array([1.8, -1.7, 1.9, -1.8])
+    unweighted = EilersLinGAM(n_splines=optimum["k"], lam=optimum["lam"]).fit(x, outlier_y)
+    residual = outlier_y - unweighted.predict(x)
+    mad = 1.4826 * np.median(np.abs(residual - np.median(residual))) + 1e-12
+    u = np.abs(residual) / mad
+    weights = np.where(u <= 1.345, 1.0, 1.345 / u)
+    weighted = EilersLinGAM(n_splines=optimum["k"], lam=optimum["lam"]).fit(
+        x, outlier_y, weights=weights
+    )
+
+    return {
+        "dataset": dataset,
+        "states": {
+            "basis": {
+                "grid": _values(GRID),
+                "columns": _values(basis),
+                "coefficients": _values(best.coef_),
+            },
+            "fits": fits,
+            "optimum": optimum,
+            "penalty": {"difference": _values(D), "matrix": _values(D.T @ D)},
+            "solver": {
+                "design": _values(X),
+                "penalty": _values(P),
+                "singular_values": _values(singular),
+                "coefficients": _values(beta),
+            },
+            "constraints": {
+                "x": _values(constraint_x),
+                "y": _values(constraint_y),
+                "grid": _values(GRID),
+                "unconstrained": _prediction_state(unconstrained),
+                "constrained": _prediction_state(constrained),
+            },
+            "weights": {
+                "x": _values(x),
+                "y": _values(outlier_y),
+                "outliers": outliers.tolist(),
+                "weights": _values(weights),
+                "grid": _values(GRID),
+                "unweighted": _prediction_state(unweighted),
+                "weighted": _prediction_state(weighted),
+            },
+            "diagnostics": _diagnostics(best, x, y),
+        },
+    }
+
+
+def _wood(dataset):
+    x = np.asarray(dataset["x"])
+    y = np.asarray(dataset["y"])
+    families = {}
+    for basis in ("tp", "cr", "cc", "ps"):
+        model = WoodLinGAM(k=8, bs=basis, sp=1.0).fit(x, y)
+        families[basis] = {
+            "prediction": _prediction_state(model),
+            "edf": float(model.statistics_["edof"]),
+        }
+
+    basis = _bsplines(GRID, count=6)
+    C = np.ones((1, GRID.size)) @ basis
+    Q, _ = np.linalg.qr(C.T, mode="complete")
+    Z = Q[:, 1:]
+    centered = basis @ Z
+    np.testing.assert_allclose(centered.mean(axis=0), 0.0, atol=1e-12)
+
+    small_x = x[:12]
+    small_y = y[:12]
+    spline = _bsplines(small_x, count=6)
+    X = np.column_stack([np.ones(small_x.size), spline])
+    D = np.diff(np.eye(6), n=2, axis=0)
+    S = np.zeros((7, 7))
+    S[1:, 1:] = D.T @ D
+    _, R = np.linalg.qr(X, mode="reduced")
+    lam = 0.5
+    H = R.T @ R + lam * S + np.finfo(float).eps * np.eye(7)
+    L = np.linalg.cholesky(H)
+    beta = np.linalg.solve(H, X.T @ small_y)
+    np.testing.assert_allclose(H @ beta, X.T @ small_y, rtol=1e-8, atol=1e-8)
+
+    reml = []
+    for lam in np.logspace(-3.0, 3.0, 13):
+        model = WoodLinGAM(k=10, bs="cr", sp=float(lam)).fit(x, y)
+        stats = model.statistics_
+        reml.append(
+            {
+                "id": f"lam{lam:.6g}",
+                "lam": float(lam),
+                "prediction": _prediction_state(model),
+                "rss": float(stats["rss"]),
+                "edf": float(stats["edof"]),
+                "score": float(stats["score"]),
+            }
+        )
+    best = WoodLinGAM(k=10, bs="cr").fit(x, y)
+    optimum = {
+        "id": "reml-optimum",
+        "lam": float(best.lam),
+        "prediction": _prediction_state(best),
+        "rss": float(best.statistics_["rss"]),
+        "edf": float(best.statistics_["edof"]),
+        "score": float(best.statistics_["score"]),
+    }
+
+    diagnostics = _diagnostics(best, x, y)
+    inference = {
+        "grid": diagnostics["grid"],
+        "prediction": diagnostics["prediction"],
+        "lower": diagnostics["lower"],
+        "upper": diagnostics["upper"],
+        "prediction_lower": diagnostics["prediction_lower"],
+        "prediction_upper": diagnostics["prediction_upper"],
+        "coefficient_se": _values(best.statistics_["se"]),
+        "f_statistics": _values(best.statistics_["f_stat_per_term"]),
+        "p_values": _values(best.statistics_["p_values_per_term"]),
+    }
+    return {
+        "dataset": dataset,
+        "states": {
+            "basis": {"grid": _values(GRID), "families": families},
+            "penalty": {"difference": _values(D), "matrix": _values(D.T @ D)},
+            "centering": {
+                "grid": _values(GRID),
+                "before_means": _values(basis.mean(axis=0)),
+                "after_means": _values(centered.mean(axis=0)),
+                "columns": _values(centered),
+            },
+            "solver": {
+                "design": _values(X),
+                "penalty": _values(S),
+                "r": _values(R),
+                "cholesky": _values(L),
+                "coefficients": _values(beta),
+            },
+            "reml": reml,
+            "optimum": optimum,
+            "inference": inference,
+            "diagnostics": diagnostics,
+        },
+    }
+
+
+def generate_all() -> dict[str, dict]:
+    """Return all dashboard data without writing files."""
+    dataset = _dataset()
+    return {
+        "foundations": _foundations(dataset),
+        "eilers": _eilers(dataset),
+        "wood": _wood(dataset),
+    }
+
+
+def main() -> None:
+    destination = Path(__file__).resolve().parent / "_extra" / "dashboard" / "data"
+    destination.mkdir(parents=True, exist_ok=True)
+    for name, guide in generate_all().items():
+        path = destination / f"{name}.json"
+        path.write_text(
+            json.dumps(guide, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+        print(f"wrote {path.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()
