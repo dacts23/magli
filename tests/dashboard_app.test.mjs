@@ -34,10 +34,19 @@ test("parseRoute accepts home and guide lessons", () => {
   });
 });
 
-test("routeFor creates relative deep links and parseRoute rejects invalid paths", () => {
+test("routeFor creates relative deep links and guards reject prototype keys and invalid paths", () => {
   assert.equal(routeFor("foundations", "least squares"), "#/foundations/least%20squares");
   assert.equal(routeFor("unknown", "x"), "#/");
-  for (const hash of ["#/wood", "#/unknown/x", "#/wood/a/b", "#/wood/%E0%A4%A"]) {
+  assert.equal(routeFor("toString", "x"), "#/");
+  assert.equal(routeFor("constructor", "x"), "#/");
+  for (const hash of [
+    "#/wood",
+    "#/unknown/x",
+    "#/toString/x",
+    "#/__proto__/x",
+    "#/wood/a/b",
+    "#/wood/%E0%A4%A",
+  ]) {
     assert.deepEqual(parseRoute(hash), { guide: "home", lessonId: null });
   }
 });
@@ -56,10 +65,10 @@ test("readProgress falls back safely for absent, malformed, and wrong-shaped dat
   });
 });
 
-test("readProgress sanitizes theme and completed lesson IDs", () => {
+test("readProgress sanitizes theme, prototype keys, and completed lesson IDs", () => {
   const saved = JSON.stringify({
     theme: "dark",
-    completed: { eilers: ["splines", 4, "gcv"], wood: "invalid" },
+    completed: { eilers: ["splines", 4, "gcv"], wood: "invalid", toString: ["x"] },
   });
   assert.deepEqual(readProgress(storageWith(saved)), {
     theme: "dark",
@@ -77,30 +86,61 @@ const validLesson = {
   symbols: [{ symbol: "y", meaning: "response" }],
   explanation: ["Read the picture."],
   code: "model.fit(x, y)",
-  check: {
-    question: "What is y?",
-    options: ["Response", "Noise"],
-    answer: 0,
-    explanation: "y is the response.",
-  },
+  checks: [
+    {
+      kind: "predict",
+      question: "What is y?",
+      options: ["Response value", "Input feature", "Step size"],
+      answer: 0,
+      optionFeedback: [
+        "Right: y is the response.",
+        "Input feature is x.",
+        "Step size is not y.",
+      ],
+    },
+  ],
 };
 
 test("validateLessons accepts complete ordered content", () => {
   assert.deepEqual(validateLessons([validLesson]), []);
 });
 
-test("validateLessons rejects duplicate IDs, missing teaching elements, and time estimates", () => {
+test("validateLessons rejects duplicate IDs, invalid checks, missing elements, and time estimates", () => {
   const incomplete = { ...validLesson, id: "duplicate", code: "" };
   const timed = { ...validLesson, id: "timed", lead: "Takes 5 minutes" };
-  const errors = validateLessons([validLesson, incomplete, incomplete, timed]);
+  const badChecks = {
+    ...validLesson,
+    id: "bad-checks",
+    checks: [
+      {
+        kind: "predict",
+        question: "Pick one?",
+        options: ["Same", "same", "Other"],
+        answer: 9,
+        optionFeedback: ["One", "Two"],
+      },
+    ],
+  };
+  const errors = validateLessons([validLesson, incomplete, incomplete, timed, badChecks]);
   assert.ok(errors.some((error) => error.includes("duplicate")));
   assert.ok(errors.some((error) => error.includes("code")));
   assert.ok(errors.some((error) => error.includes("time estimate")));
+  assert.ok(errors.some((error) => error.includes("duplicate options")));
+  assert.ok(errors.some((error) => error.includes("invalid answer")));
+  assert.ok(errors.some((error) => error.includes("invalid optionFeedback")));
 });
 
-test("foundations teaches the approved beginner sequence with complete lessons", () => {
+test("foundations teaches the approved extended beginner sequence", () => {
   assert.deepEqual(foundations.map((lesson) => lesson.id), [
-    "data", "regression", "vectors", "least-squares", "stability", "basis",
+    "data",
+    "regression",
+    "curves-and-overfitting",
+    "basis",
+    "penalties",
+    "vectors",
+    "transpose-and-normal-eq",
+    "least-squares",
+    "stability",
   ]);
   assert.deepEqual(validateLessons(foundations), []);
   for (const lesson of foundations) {
@@ -121,10 +161,26 @@ test("residual error is the sum of squared vertical gaps", () => {
 
 test("backend guides contain their complete independent workflows", () => {
   assert.deepEqual(eilers.map((lesson) => lesson.id), [
-    "workflow", "splines", "penalty", "svd", "gcv", "grid-search", "constraints", "diagnostics",
+    "workflow",
+    "splines",
+    "penalty",
+    "svd",
+    "gcv",
+    "grid-search",
+    "constraints",
+    "tensor-products",
+    "diagnostics",
   ]);
   assert.deepEqual(wood.map((lesson) => lesson.id), [
-    "workflow", "basis", "null-space", "centering", "cholesky", "reml", "inference", "diagnostics",
+    "workflow",
+    "basis-continuous",
+    "basis-knot",
+    "null-space",
+    "centering",
+    "cholesky",
+    "reml",
+    "inference",
+    "diagnostics",
   ]);
   for (const lessons of [eilers, wood]) {
     assert.deepEqual(validateLessons(lessons), []);
@@ -133,6 +189,60 @@ test("backend guides contain their complete independent workflows", () => {
     }
   }
   assert.ok(!JSON.stringify([eilers, wood]).toLowerCase().includes("backend comparison"));
+});
+
+test("comprehension checks have balanced answer positions and no length-tell bias", () => {
+  const tracks = [foundations, eilers, wood];
+  const globalCounts = [0, 0, 0];
+  let globalTotal = 0;
+  let strictlyLongest = 0;
+
+  for (const track of tracks) {
+    const checks = track.flatMap((lesson) => lesson.checks);
+    const counts = [0, 0, 0];
+    let maxRun = 0;
+    let currentRun = 0;
+    let prev = -1;
+
+    for (const check of checks) {
+      assert.equal(check.options.length, 3);
+      counts[check.answer] += 1;
+      globalCounts[check.answer] += 1;
+      globalTotal += 1;
+
+      currentRun = check.answer === prev ? currentRun + 1 : 1;
+      prev = check.answer;
+      maxRun = Math.max(maxRun, currentRun);
+
+      const ansLen = check.options[check.answer].length;
+      const maxDistractorLen = Math.max(
+        ...check.options.filter((_, idx) => idx !== check.answer).map((opt) => opt.length),
+      );
+      assert.ok(
+        ansLen / maxDistractorLen <= 1.5,
+        `answer too long relative to distractors in "${check.question}"`,
+      );
+      if (ansLen > maxDistractorLen) strictlyLongest += 1;
+    }
+
+    assert.ok(maxRun <= 2, `consecutive identical answer run ${maxRun} exceeded 2`);
+    const floorCount = Math.floor(checks.length / 3) - 1;
+    const ceilCount = Math.ceil(checks.length / 3) + 1;
+    for (const c of counts) {
+      assert.ok(c >= floorCount && c <= ceilCount, `imbalanced per-track counts: ${counts}`);
+    }
+  }
+
+  for (const c of globalCounts) {
+    assert.ok(
+      Math.abs(c / globalTotal - 1 / 3) <= 0.10,
+      `imbalanced global counts: ${globalCounts}`,
+    );
+  }
+  assert.ok(
+    strictlyLongest / globalTotal <= 1 / 3 + 0.12,
+    `strictly longest answer rate too high: ${strictlyLongest}/${globalTotal}`,
+  );
 });
 
 test("second differences charge curvature but leave a straight line unchanged", () => {

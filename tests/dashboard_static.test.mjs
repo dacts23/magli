@@ -23,7 +23,9 @@ test("no-JavaScript fallback contains every lesson title and comprehension check
   const readable = html.replaceAll("&#039;", "'").replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
   for (const lesson of [...foundations, ...eilers, ...wood]) {
     assert.ok(readable.includes(lesson.title), `missing fallback title: ${lesson.title}`);
-    assert.ok(readable.includes(lesson.check.question), `missing fallback check: ${lesson.check.question}`);
+    for (const check of lesson.checks) {
+      assert.ok(readable.includes(check.question), `missing fallback check: ${check.question}`);
+    }
   }
   assert.ok(readable.includes("method='REML'"));
 });

@@ -33,14 +33,23 @@ def test_guides_have_finite_datasets_and_required_states():
     guides = dashboard_data.generate_all()
     assert set(guides) == {"foundations", "eilers", "wood"}
     required = {
-        "foundations": {"basis", "projection"},
-        "eilers": {"basis", "fits", "optimum", "solver", "diagnostics"},
+        "foundations": {"basis", "projection", "overfitting", "penalty_intro", "transpose"},
+        "eilers": {"basis", "fits", "optimum", "solver", "tensor", "diagnostics"},
         "wood": {"basis", "reml", "optimum", "solver", "inference", "diagnostics"},
     }
     for name, guide in guides.items():
         assert len(guide["dataset"]["x"]) == len(guide["dataset"]["y"]) >= 20
         assert required[name] <= set(guide["states"])
         _assert_finite(guide)
+
+    eilers = guides["eilers"]["states"]
+    assert {"r", "e_matrix"} <= set(eilers["solver"])
+    assert eilers["tensor"]["tensor_gcv"] < eilers["tensor"]["additive_gcv"]
+
+    wood = guides["wood"]["states"]
+    assert "before_columns" in wood["centering"]
+    assert "columns" in wood["basis"]["families"]["cc"]
+    assert {"ve_lower", "ve_upper", "edf", "edf1"} <= set(wood["inference"])
 
 
 def test_eilers_optimum_minimizes_generated_gcv_curve():
