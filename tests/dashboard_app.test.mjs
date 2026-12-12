@@ -7,6 +7,12 @@ import {
   readProgress,
   validateLessons,
 } from "../docs/_extra/dashboard/app.mjs";
+import foundations from "../docs/_extra/dashboard/content/foundations.mjs";
+import {
+  SUPPORTED_VISUALS,
+  leastSquares,
+  sumSquaredErrors,
+} from "../docs/_extra/dashboard/plots.mjs";
 
 test("parseRoute accepts home and guide lessons", () => {
   assert.deepEqual(parseRoute(""), { guide: "home", lessonId: null });
@@ -87,4 +93,25 @@ test("validateLessons rejects duplicate IDs, missing teaching elements, and time
   assert.ok(errors.some((error) => error.includes("duplicate")));
   assert.ok(errors.some((error) => error.includes("code")));
   assert.ok(errors.some((error) => error.includes("time estimate")));
+});
+
+test("foundations teaches the approved beginner sequence with complete lessons", () => {
+  assert.deepEqual(foundations.map((lesson) => lesson.id), [
+    "data", "regression", "vectors", "least-squares", "stability", "basis",
+  ]);
+  assert.deepEqual(validateLessons(foundations), []);
+  for (const lesson of foundations) {
+    assert.ok(SUPPORTED_VISUALS.has(lesson.visual.kind), lesson.visual.kind);
+  }
+});
+
+test("least-squares helpers match a hand-calculated exact line", () => {
+  const fit = leastSquares([0, 1, 2], [1, 3, 5]);
+  assert.equal(fit.intercept, 1);
+  assert.equal(fit.slope, 2);
+  assert.equal(sumSquaredErrors([0, 1, 2], [1, 3, 5], fit.intercept, fit.slope), 0);
+});
+
+test("residual error is the sum of squared vertical gaps", () => {
+  assert.equal(sumSquaredErrors([0, 1], [1, 4], 1, 1), 4);
 });
