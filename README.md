@@ -165,7 +165,6 @@ Full documentation, mathematical foundations, and end-to-end tutorials are avail
   - *Part I:* [Shared Foundations & Additive Decomposition](https://dacts23.github.io/magli/math/foundations.html)
   - *Part II:* [Eilers & Marx B-Splines, Penalties, & SVD Solver](https://dacts23.github.io/magli/math/eilers.html)
   - *Part III:* [Wood Basis Suite, Identifiability, & REML Optimization](https://dacts23.github.io/magli/math/wood.html)
-  - *Part IV:* [Side-by-Side Comparison & Engine Selection](https://dacts23.github.io/magli/math/comparison.html)
 - **[Shape Constraints](https://dacts23.github.io/magli/constraints.html)**: monotonic, convex, concave, and periodic splines
 - **[Smoothing Optimization](https://dacts23.github.io/magli/gridsearch.html)**: continuous REML and discrete GCV grid search
 - **[Examples & Case Studies](https://dacts23.github.io/magli/examples.html)**: worked examples across diverse problems

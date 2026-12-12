@@ -55,7 +55,7 @@ html_theme_options = {
 }
 
 
-pygments_style = 'github-dark'
+pygments_style = 'friendly'
 pygments_dark_style = 'github-dark'
 
 autodoc_default_options = {

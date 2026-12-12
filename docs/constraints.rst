@@ -19,28 +19,35 @@ periodicity wraps the B-spline basis and penalty across the domain boundaries.
 Available constraints
 ---------------------
 
-+----------------+-----------------------------+----------------------------------------+
-| Constraint     | Penalty                     | Effect                                 |
-+================+=============================+========================================+
-| ``None``       | :math:`\lambda D_2^\top     | Standard smoothness (default)          |
-|                | D_2`                        |                                        |
-+----------------+-----------------------------+----------------------------------------+
-| ``mono_inc``   | :math:`\lambda D_2^\top     | Enforces monotonically increasing      |
-|                | D_2 + C_{\text{inc}}(\beta)`| curve (:math:`\Delta\beta_j \ge 0`)    |
-+----------------+-----------------------------+----------------------------------------+
-| ``mono_dec``   | :math:`\lambda D_2^\top     | Enforces monotonically decreasing      |
-|                | D_2 + C_{\text{dec}}(\beta)`| curve (:math:`\Delta\beta_j \le 0`)    |
-+----------------+-----------------------------+----------------------------------------+
-| ``convex``     | :math:`\lambda D_2^\top     | Enforces convexity (U-shaped,          |
-|                | D_2 + C_{\text{cvx}}(\beta)`| :math:`\Delta^2\beta_j \ge 0`)         |
-+----------------+-----------------------------+----------------------------------------+
-| ``concave``    | :math:`\lambda D_2^\top     | Enforces concavity (∩-shaped,          |
-|                | D_2 + C_{\text{ccv}}(\beta)`| :math:`\Delta^2\beta_j \le 0`)         |
-+----------------+-----------------------------+----------------------------------------+
-| ``periodic``   | Circular                    | Enforces :math:`f(a) = f(b)` with      |
-|                | :math:`\lambda D_2^\top     | wrapped basis and penalty (both        |
-|                | D_2` / cyclic               | backends)                              |
-+----------------+-----------------------------+----------------------------------------+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 38 44
+
+   * - Constraint
+     - Penalty
+     - Effect
+   * - ``None``
+     - :math:`\lambda D_2^\top D_2`
+     - Standard smoothness (default).
+   * - ``mono_inc``
+     - :math:`\lambda D_2^\top D_2 + C_{\text{inc}}(\beta)`
+     - Monotonically increasing curve; coefficient differences satisfy
+       :math:`\Delta\beta_j \ge 0`.
+   * - ``mono_dec``
+     - :math:`\lambda D_2^\top D_2 + C_{\text{dec}}(\beta)`
+     - Monotonically decreasing curve; coefficient differences satisfy
+       :math:`\Delta\beta_j \le 0`.
+   * - ``convex``
+     - :math:`\lambda D_2^\top D_2 + C_{\text{cvx}}(\beta)`
+     - Convex curve; second coefficient differences satisfy
+       :math:`\Delta^2\beta_j \ge 0`.
+   * - ``concave``
+     - :math:`\lambda D_2^\top D_2 + C_{\text{ccv}}(\beta)`
+     - Concave curve; second coefficient differences satisfy
+       :math:`\Delta^2\beta_j \le 0`.
+   * - ``periodic``
+     - Circular second differences or a cyclic basis penalty.
+     - Matching boundaries, :math:`f(a) = f(b)`, with wrapped basis and penalty.
 
 .. figure:: _static/images/shape_constraints_showcase.png
    :alt: Three-panel showcase comparing unconstrained vs. constrained splines for mono_inc, mono_dec, and periodic
@@ -132,12 +139,12 @@ Monotonically increasing spline:
 .. code-block:: python
 
    model = GAMCore("s(0, constraint='mono_inc') + l(1)")
-   model.fit(x, y)
+   model.fit(X, y)  # X has shape (n_samples, 2)
 
 Periodic seasonal effect::
 
    model = GAMCore("s(0, n_splines=12, constraint='periodic') + l(1)")
-   model.fit(x, y)
+   model.fit(X, y)  # X has shape (n_samples, 2)
 
 Single-term with monotonicity::
 

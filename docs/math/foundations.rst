@@ -16,13 +16,18 @@ Classical linear regression fits a straight line (or flat hyperplane):
 
 In practice, relationships in the real world are rarely straight lines. Temperature does not degrade turbine blades at a constant rate, dose-response curves level off as biological receptors saturate, and an engine's optimal efficiency occurs at a specific operating speed rather than rising indefinitely.
 
-**Generalized Additive Models** address this limitation by replacing each fixed linear slope :math:`\beta_j x_{ij}` with a smooth, learned function :math:`f_j(x_{ij})`:
+**Generalized Additive Models** replace each fixed linear slope
+:math:`\beta_j x_{ij}` with a smooth, learned function :math:`f_j(x_{ij})`:
 
 .. math::
 
    y_i = \beta_0 + f_1(x_{i1}) + f_2(x_{i2}) + \dots + \varepsilon_i.
 
-This formulation allows the fitted curve to bend flexibly to match the contours of your data. The word **additive** means these non-linear effects still combine through simple addition. Because there are no nested trees or hidden layer multiplications, you can isolate and inspect the contribution of any single variable on its own. The word **generalized** reflects the upgrade from rigid linear coefficients to adaptive smooth functions.
+The word **additive** means the learned effects combine through addition, so
+you can inspect each predictor's contribution. In statistics, **generalized**
+usually refers to supporting different response distributions through a link
+function; magli currently implements the Gaussian, identity-link case shown
+here.
 
 This design addresses a central dilemma in data analysis. Simple linear regressions are straightforward to explain, but they frequently underfit non-linear patterns. Complex machine learning algorithms, such as gradient-boosted trees or deep neural networks, capture intricate curves but obscure the underlying mechanisms. Generalized Additive Models occupy a practical sweet spot, providing the flexibility needed to capture non-linear trends while ensuring that each predictor's effect can be plotted, understood, and communicated clearly.
 
@@ -33,20 +38,24 @@ This design addresses a central dilemma in data analysis. Simple linear regressi
 
    How penalization tames complexity. Panel (a) illustrates ordinary linear regression failing to capture non-linear structure; panel (b) shows an unpenalized spline with excessive capacity chasing individual noise points (:math:`\text{EDF} = 28`); panel (c) shows a penalized GAM balancing flexibility against wiggliness, recovering the underlying mean trend with calibrated 95% confidence and prediction intervals.
 
-When you call ``model.plot_decomposition(x, y)``, the model reveals how it constructed its prediction:
+When you call ``model.plot_decomposition(x, y)``, the model shows the pieces
+that form its prediction:
 
 .. math::
 
    \hat y(\mathbf{x}) =
-   \underset{\text{intercept}}{\beta_0}
-   + \underset{\text{term 0}}{f_1(x_1)}
-   + \underset{\text{term 1}}{f_2(x_2)}
+   \underset{\text{intercept}}{\hat\beta_0}
+   + \underset{\text{term 0}}{\hat f_1(x_1)}
+   + \underset{\text{term 1}}{\hat f_2(x_2)}
    + \dots
-   + \underset{\text{noise}}{\hat\varepsilon}.
 
-Each individual curve in the decomposition plot represents one function :math:`f_j` in isolation. Because the model structure is strictly additive, changing the value of :math:`x_1` changes only :math:`f_1(x_1)` without distorting :math:`f_2(x_2)`. This independence makes GAMs uniquely interpretable.
+The prediction does **not** include a residual term: residuals describe the
+remaining difference between observed and fitted responses. Each curve in the
+decomposition represents one learned function :math:`\hat f_j`. Because the
+terms are additive, you can inspect their contributions separately.
 
-Both backends in ``magli`` fit this exact additive structure. They differ in how they build their basis functions, how they construct smoothness penalties, how they optimize smoothing parameters, and how they report uncertainty. Those engineering choices are detailed in Part II and Part III, but the shared mathematical foundation is the equation above.
+The following chapters explain how each backend constructs bases and
+penalties, chooses smoothing, and reports uncertainty.
 
 
 .. _section-formula-decomposition:
@@ -65,7 +74,10 @@ The defining feature of GAMs is that predictions decompose into independent addi
    + \dots
    + \underbrace{\hat f_p(x_{ip})}_{\text{term p}}.
 
-Each learned function :math:`\hat f_j` is a partial dependence curve. It shows how the expected outcome shifts as you sweep predictor :math:`x_j` across its range while holding all other variables constant at their median values.
+Each learned function :math:`\hat f_j` is a term contribution. It evaluates
+the term's basis at the supplied predictor values and multiplies by its fitted
+coefficients; the intercept and other terms are excluded. For multi-feature
+models, pass the full feature matrix when calling ``partial_dependence``.
 
 .. figure:: ../_static/images/gamcore_decomposition.png
    :alt: GAMCore additive decomposition across s(), te(), f(), and l() terms
@@ -88,7 +100,11 @@ Reading a decomposition plot is like reading a story from left to right. Each pa
 
 It is worth noting that partial dependence curves show the model's isolated perspective on each variable rather than raw two-dimensional correlations. A raw scatter plot often mixes in confounding effects from other predictors, which can mask the true underlying relationship. The partial dependence curve extracts the isolated contribution, controlling for the remaining variables.
 
-The two backends handle the vertical centering of these panels in different ways. The Wood backend projects every smooth onto a subspace that averages to zero across the training set, meaning each curve is genuinely centered around zero on the vertical axis. The Eilers-Marx backend instead lets the intercept absorb the baseline offset. We explore the mathematical mechanics behind this distinction in :ref:`Part III<section-wood-identifiability>` and :ref:`Part IV<section-backends-compared>`.
+Vertical centering determines which component owns the baseline. Wood
+projects each smooth onto a subspace whose fitted values average to zero (see
+:ref:`the sum-to-zero construction <section-wood-identifiability>`).
+Eilers-Marx leaves centering implicit and lets the unpenalized intercept absorb
+the overall level.
 
 
 .. _section-core-intuitions:
@@ -124,9 +140,13 @@ Because the smoothing penalty ties adjacent coefficients together, they can no l
 
 To understand this intuitively:
 
-* An EDF of 1.0 means the penalty has pulled the curve entirely into a straight line with a single slope parameter.
-* An EDF of 2.0 corresponds to a quadratic curve with a single bend.
-* An EDF of 3.42 indicates that the curve has roughly the flexibility of a cubic polynomial, but with the local adaptability of a spline.
+* For a centered smooth with a second-order penalty, an EDF near 1 indicates
+  an approximately linear effect; an unpenalized intercept is counted
+  separately in whole-model EDF.
+* An EDF near 2 allows roughly one additional smooth direction beyond that
+  linear effect.
+* An EDF of 3.42 indicates between three and four effective directions, not a
+  polynomial of a particular degree.
 * An EDF close to the basis dimension (such as an EDF of 8.8 when :math:`k = 10`) warns you that the basis has saturated. When this happens, the true underlying function wanted more flexibility than the basis allowed, signaling that you should increase :math:`k`.
 
 Confidence Intervals versus Prediction Intervals

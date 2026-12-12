@@ -340,7 +340,7 @@ on top.)
   the tridiagonal :math:`B`.
 
 :math:`S` has rank :math:`k-2`, with a two-dimensional null space of
-space of linear functions (straight lines have no curvature), which again
+linear functions (straight lines have no curvature), which again
 remain unpenalised.  Extrapolation beyond the boundary knots is linear by
 construction, as the natural boundary condition *is* linear extrapolation,
 so ``cr`` behaves predictably outside the data range.
@@ -376,10 +376,10 @@ first, as in the code's ``build_cc_basis``:
    \quad B_{0,n-1} = \frac{h_{n-1}}{6},
 
 with the mirror entries on the last row, and similarly for :math:`D`.
-The penalty is the same form, :math:`S = D^\top B^{-1} D`, now of rank
-:math:`k-2` with a one-dimensional null space (constants only, since a
-periodic function that is "straight" is exactly constant.  Evaluating the
-basis wraps the covariate cyclically onto :math:`[x_0, x_1]` first.
+The penalty has the same form, :math:`S = D^\top B^{-1} D`, with a
+one-dimensional null space: only constants remain unpenalized because a
+non-constant straight line cannot wrap around periodically. Evaluating the
+basis first wraps the covariate cyclically onto :math:`[x_0, x_1]`.
 
 .. _section-wood-ps:
 

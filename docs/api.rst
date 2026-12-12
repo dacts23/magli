@@ -12,36 +12,9 @@ examples for all public classes, methods, formula terms, and backend engines.
    :depth: 2
 
 
-Backend Engines Compared
-------------------------
-
-Choose an engine explicitly by importing from :mod:`magli.wood` or :mod:`magli.eilers`.
-
-.. list-table::
-   :header-rows: 1
-   :widths: 22 39 39
-
-   * - Feature / Aspect
-     - :mod:`magli.wood`
-     - :mod:`magli.eilers`
-   * - **Primary Paradigm**
-     - Penalized Regression Splines (Wood 2011, 2017)
-     - P-splines with Difference Penalties (Eilers & Marx 1996)
-   * - **Smoothing Parameter Estimation**
-     - Continuous REML or GCV optimization via Newton-Raphson / L-BFGS-B
-     - Discrete 2D grid search over :math:`(k, \lambda)` using cached Cholesky
-   * - **Basis Families**
-     - Thin plate (``tp``, ``ts``), cubic regression (``cr``, ``cs``), cyclic (``cc``), P-splines (``ps``, ``cp``), B-splines (``bs``), random effects (``re``)
-     - Uniform B-splines of arbitrary order (default cubic)
-   * - **Multidimensional Interactions**
-     - Full tensor products (``te``), pure ANOVA interactions (``ti``)
-     - Tensor products with Kronecker sum penalties
-   * - **Shape Constraints**
-     - Periodic boundary conditions (``constraint='periodic'`` / ``bs='cc'``)
-     - Asymmetric penalty active-set: ``monotonic_inc``, ``monotonic_dec``, ``convex``, ``concave``, ``periodic``
-   * - **Statistical Inference**
-     - Approximate F/Chi-square tests, Wood (2013) p-values, ``edf2``
-     - Standard errors, Bayesian covariance matrix, pseudo :math:`R^2`
+Choose an engine explicitly by importing from :mod:`magli.wood` or
+:mod:`magli.eilers`. The formula grammar and shared model methods below apply
+to both; engine-specific options are identified in their descriptions.
 
 
 Formula Grammar & Term Constructors
@@ -89,7 +62,7 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
      - Column index of a continuous covariate :math:`z` for varying-coefficient smooths :math:`z \cdot f(x_j)`.
    * - ``constraint``
      - ``str``, optional
-     - Shape constraint: ``'periodic'``, ``'monotonic_inc'``, ``'monotonic_dec'``, ``'convex'``, ``'concave'``.
+     - Eilers shape constraint: ``'periodic'``, ``'mono_inc'`` (or ``'monotonic_inc'``), ``'mono_dec'`` (or ``'monotonic_dec'``), ``'convex'``, ``'concave'``. Wood supports periodic smooths through cyclic bases.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 
