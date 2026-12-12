@@ -4,7 +4,16 @@ magli
 **magli (Modelo Aditivo Generalizado Lineal)** is a high-performance Python implementation of
 Generalized Additive Models supporting both **Eilers & Marx (1996)** and **Wood (2011)** backends.
 
-`GitHub Repository <https://github.com/dacts23/magli>`_ | `PyPI Package <https://pypi.org/project/magli/>`_ | `Getting-started notebook <https://github.com/dacts23/magli/blob/main/examples/gam_tutorial.ipynb>`_ | `Wood backend notebook <https://github.com/dacts23/magli/blob/main/examples/wood_backend_math_tutorial.ipynb>`_ | `Eilers-Marx notebook <https://github.com/dacts23/magli/blob/main/examples/eilers_backend_math_tutorial.ipynb>`_
+`GitHub <https://github.com/dacts23/magli>`_ ·
+`PyPI <https://pypi.org/project/magli/>`_ ·
+`Getting-started notebook <https://github.com/dacts23/magli/blob/main/examples/gam_tutorial.ipynb>`_
+
+**New to GAMs or linear algebra?** Open the
+`interactive learning dashboard <dashboard/index.html>`_ for guided visual lessons.
+
+Backend notebooks:
+`Wood <https://github.com/dacts23/magli/blob/main/examples/wood_backend_math_tutorial.ipynb>`_ ·
+`Eilers & Marx <https://github.com/dacts23/magli/blob/main/examples/eilers_backend_math_tutorial.ipynb>`_
 
 .. toctree::
    :maxdepth: 2

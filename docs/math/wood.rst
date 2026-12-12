@@ -5,7 +5,8 @@ Part III — The Wood Backend
 
 .. tip::
 
-   A runnable companion to this chapter ships with the repository:
+   Start with the `interactive Wood guide <../dashboard/index.html#/wood/workflow>`_
+   for visual lessons. A runnable companion to this chapter also ships with the repository:
    `examples/wood_backend_math_tutorial.ipynb`_. It follows the same order,
    recomputes every identity below numerically (Green's function, `S = D^T B^{-1} D`,
    the sum-to-zero absorption, the REML criterion and its analytic gradient), and
@@ -340,7 +341,7 @@ on top.)
   the tridiagonal :math:`B`.
 
 :math:`S` has rank :math:`k-2`, with a two-dimensional null space of
-space of linear functions (straight lines have no curvature), which again
+linear functions (straight lines have no curvature), which again
 remain unpenalised.  Extrapolation beyond the boundary knots is linear by
 construction, as the natural boundary condition *is* linear extrapolation,
 so ``cr`` behaves predictably outside the data range.
@@ -376,10 +377,10 @@ first, as in the code's ``build_cc_basis``:
    \quad B_{0,n-1} = \frac{h_{n-1}}{6},
 
 with the mirror entries on the last row, and similarly for :math:`D`.
-The penalty is the same form, :math:`S = D^\top B^{-1} D`, now of rank
-:math:`k-2` with a one-dimensional null space (constants only, since a
-periodic function that is "straight" is exactly constant.  Evaluating the
-basis wraps the covariate cyclically onto :math:`[x_0, x_1]` first.
+The penalty has the same form, :math:`S = D^\top B^{-1} D`, with a
+one-dimensional null space: only constants remain unpenalized because a
+non-constant straight line cannot wrap around periodically. Evaluating the
+basis first wraps the covariate cyclically onto :math:`[x_0, x_1]`.
 
 .. _section-wood-ps:
 
@@ -626,12 +627,12 @@ which is notorious for flat minima and occasional near-zero
 
 **Optimising in log space.**  :math:`\lambda` must be positive, so the
 backend optimises :math:`\rho = \log\lambda` (unconstrained, with
-:math:`\lambda = e^\rho`) over the range :math:`\rho \in [-15, 15]`:
-i.e. :math:`\lambda` between roughly :math:`3\times10^{-7}` and
-:math:`3\times10^{6}`.  Both single- and multi-penalty models use
-L-BFGS-B with exact **analytic gradients** (``jac=True``), seeded from the
-best point on a coarse initial grid :math:`\rho_0 \in \{-8, -4, 0, 4, 8\}`
-to avoid flat-tail trapping.  Because the envelope theorem cancels
+:math:`\lambda = e^\rho`) over the range :math:`\rho \in [-15, 25]`.
+Both single- and multi-penalty models use L-BFGS-B with exact **analytic
+gradients** (``jac=True``), initialized from a diagonal scale heuristic.
+If that optimum lies near a boundary, the backend retries from a coarse grid
+:math:`\rho_0 \in \{-8, -4, 0, 4, 8\}` and keeps the better result.
+Because the envelope theorem cancels
 the implicit :math:`\partial\hat{\boldsymbol{\beta}}/\partial\rho_j` terms in
 :math:`\partial D_p / \partial\rho_j = \lambda_j \hat{\boldsymbol{\beta}}^\top S_j \hat{\boldsymbol{\beta}}`,
 both the REML and GCV gradients fall out of the existing Cholesky factor

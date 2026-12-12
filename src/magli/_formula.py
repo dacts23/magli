@@ -97,7 +97,13 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
                 f"Starred '**kwargs' unpacking is not supported in formula '{formula}'."
             )
         positional = [_eval_ast(a) for a in node.args]
-        kwargs = {kw.arg: _eval_ast(kw.value) for kw in node.keywords}
+        kwargs: Dict[str, Any] = {}
+        for kw in node.keywords:
+            if kw.arg in kwargs:
+                raise ValueError(
+                    f"Duplicate keyword argument '{kw.arg}' in '{func_name}()' of formula '{formula}'."
+                )
+            kwargs[kw.arg] = _eval_ast(kw.value)
         min_feats = 2 if func_name in ("te", "ti") else 1
         if len(positional) < min_feats:
             raise ValueError(

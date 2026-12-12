@@ -105,7 +105,8 @@ class GAMCore(_GAMBase):
             Fitted model instance.
         """
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        self._compile(x_arr)
+        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
+        self._compile(x_compile)
         return self._fit_compiled(x_arr, y_arr, w_arr)
 
     def _fit_compiled(
@@ -270,12 +271,13 @@ class GAMCore(_GAMBase):
 
         # Cache compiled terms by (term_idx, k) so unchanged bases are compiled once.
         n_features = x_arr.shape[1] if x_arr.ndim > 1 else 1
+        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
         searched_set = set(smooth_indices)
         term_cache: Dict[Tuple[int, Optional[int]], _WoodTerm] = {}
         for i in range(len(self._terms)):
             if i not in searched_set:
                 t = copy.copy(self._terms[i])
-                t.compile(x_arr)
+                t.compile(x_compile)
                 term_cache[(i, None)] = t
 
         best_gcv = np.inf
@@ -302,7 +304,7 @@ class GAMCore(_GAMBase):
                                 fit_intercept=getattr(self._terms[i], "absorb_cons", True),
                                 spline_order=self.spline_order,
                             )[0]
-                            built.compile(x_arr)
+                            built.compile(x_compile)
                             term_cache[cache_key] = built
                     else:
                         cache_key = (i, None)

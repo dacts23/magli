@@ -563,4 +563,56 @@ def test_3d_predict_lam_reset_gamma_validation_and_docstrings():
     assert rb"\alpha" in base_bytes
 
 
+def test_audit2_input_formula_and_zero_weight_validation():
+    """Reject duplicate kwargs, non-finite lam/sp, 2D y/w, 3D partial_dependence, short predict, and ignore zero-weight outliers in knots."""
+    from magli._formula import parse_formula
+
+    with pytest.raises(ValueError, match="Duplicate keyword argument"):
+        parse_formula("s(0, k=5, k=10)")
+
+    for bad_lam in (float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            EilersLinGAM(lam=bad_lam)
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            EilersGAMCore(f"s(0, lam={bad_lam})")
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            WoodLinGAM(sp=bad_lam)
+        wm = WoodLinGAM()
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            wm.lam = bad_lam
+        with pytest.raises(ValueError, match="finite and non-negative"):
+            WoodGAMCore(f"s(0, sp={bad_lam})")
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        EilersGAMCore("s(0, lam=1e400)")
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        WoodGAMCore("s(0, sp=1e400)")
+
+    x_1d = np.linspace(0.0, 1.0, 20)
+    with pytest.raises(ValueError, match="1D"):
+        EilersLinGAM().fit(x_1d, np.zeros((10, 2)))
+    with pytest.raises(ValueError, match="1D"):
+        WoodLinGAM().fit(x_1d, np.zeros(20), weights=np.ones((10, 2)))
+
+    X2 = np.column_stack([x_1d, x_1d**2])
+    y2 = x_1d + 0.5 * X2[:, 1]
+    for GamCls in (EilersGAMCore, WoodGAMCore):
+        gm = GamCls("s(0, k=5) + l(1)").fit(X2, y2)
+        with pytest.raises(ValueError, match="1D or 2D"):
+            gm.partial_dependence(0, np.ones((2, 2, 2)))
+        with pytest.raises(ValueError, match="features"):
+            gm.predict(np.ones((5, 1)))
+
+    x_act = np.linspace(0.0, 1.0, 30)
+    y_act = np.sin(2.0 * np.pi * x_act)
+    x_zw = np.concatenate([x_act, [1000.0]])
+    y_zw = np.concatenate([y_act, [9999.0]])
+    w_zw = np.concatenate([np.ones(30), [0.0]])
+    for LinCls, kw in ((WoodLinGAM, {"k": 8, "bs": "cr"}), (EilersLinGAM, {"n_splines": 8})):
+        m_act = LinCls(**kw).fit(x_act, y_act)
+        m_zw = LinCls(**kw).fit(x_zw, y_zw, weights=w_zw)
+        assert np.allclose(m_zw.knots_, m_act.knots_, atol=1e-12)
+        assert np.allclose(m_zw.predict(x_act), m_act.predict(x_act), atol=1e-10)
+
+
+
 

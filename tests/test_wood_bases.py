@@ -326,3 +326,48 @@ def test_wood_formula_kwargs_onehot_order_and_re_cases():
     g_mix = GAMCore("s(0) + s(1)").gridsearch(X2, y2, n_splines_grids=[5, [6, 7]])
     assert g_2d.is_fitted and g_mix.is_fitted and g_mix._terms[0].k == 5
 
+
+def test_wood_audit2_optimizer_re_and_knots_guards():
+    """Verify _init_rho terminates on extreme scale ratios, wood_re_test zero scale, tp/ts/re knots rejection, RE gridsearch, and trimmed dict."""
+    import warnings
+    from magli.wood._optimizer import _init_rho, fit_wood_engine
+    from magli.wood._smooths import build_smooth_basis
+
+    rho = _init_rho(np.eye(5) * 1e200, [(0, 5)], [np.eye(5) * 1e-120], 1, [0], 5)
+    assert np.all(np.isfinite(rho))
+
+    x = np.linspace(0.0, 1.0, 20)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        m0 = LinGAM(k=6, bs="ts", method="GCV").fit(x, np.zeros(20))
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert np.isfinite(m0.statistics_["f_stat_per_term"][0])
+    assert np.isfinite(m0.statistics_["p_values_per_term"][0])
+
+    for bs in ("tp", "ts", "re"):
+        vals = np.array(["a", "b", "c"]) if bs == "re" else x
+        with pytest.raises(ValueError, match="knots is not supported"):
+            build_smooth_basis(vals, bs=bs, k=5, knots=[0.1, 0.3, 0.5, 0.7, 0.9])
+
+    g = np.repeat(["a", "b", "c", "d"], 10)
+    y_re = np.repeat([0.0, 1.0, 2.0, 3.0], 10)
+    calls = [0]
+    orig_compile = LinGAM._compile
+
+    def count_compile(self, x_in):
+        calls[0] += 1
+        return orig_compile(self, x_in)
+
+    LinGAM._compile = count_compile
+    try:
+        m_re = LinGAM(bs="re").gridsearch(g, y_re, lam=[0.1, 1.0])
+    finally:
+        LinGAM._compile = orig_compile
+    assert calls[0] == 1 and m_re.is_fitted
+
+    X_eng = np.column_stack([np.ones(20), x])
+    res = fit_wood_engine(X_eng, x, [])
+    for removed in ("H_inv", "RtR", "edf1_per_coef"):
+        assert removed not in res
+
+

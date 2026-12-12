@@ -99,9 +99,11 @@ def wood_re_test(
         LRB = np.vstack([L @ R1, _mroot_t(S1)])[:, cols]
         Rm = np.linalg.qr(LRB, mode="r")[-q:, -q:]
         LRV = L @ (R @ Vp[:, start:end])
-        Ve_m = (LRV.T @ LRV) / scale
+        Ve_m = (LRV.T @ LRV) / scale if scale > 0.0 else np.zeros((q, q))
 
     d = Rm @ coef[start:end]
+    if scale <= 0.0:
+        return (0.0, 1.0, float(q)) if float(np.sum(d**2)) == 0.0 else (float(np.inf), 0.0, float(q))
     stat = float(np.sum(d**2) / scale)
     M = (Rm @ Ve_m @ Rm.T) / scale
     ev = np.maximum(np.linalg.eigvalsh(0.5 * (M + M.T))[::-1], 0.0)

@@ -95,7 +95,8 @@ class GAMCore(_GAMBase):
             Fitted model instance.
         """
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        self._compile(x_arr)
+        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
+        self._compile(x_compile)
         self._fit_internal(x_arr, y_arr, weights=w_arr)
         return self
 
@@ -457,7 +458,13 @@ class GAMCore(_GAMBase):
                         combo[si] = float(val)
                     lam_combos.append(tuple(combo))
             elif n_cols == total_slots:
-                lam_combos = [tuple(float(v) for v in row) for row in lam_grids]
+                lam_combos = list(dict.fromkeys(
+                    tuple(
+                        float(row[si]) if ti in search_idx else default_fixed[si]
+                        for si, (ti, _) in enumerate(slot_term_map)
+                    )
+                    for row in lam_grids
+                ))
             else:
                 raise ValueError(
                     f"2D lam_grids has {n_cols} columns, expected {len(searched_slot_indices)} "
@@ -514,8 +521,9 @@ class GAMCore(_GAMBase):
         n_jobs: int = 1,
         weights: Optional[np.ndarray] = None,
     ) -> "GAMCore":
+        x_compile = x[weights > 0] if (weights is not None and np.any(weights == 0)) else x
         all_k_combos, lam_combos = self._build_combos(
-            x, lam, n_splines, search_terms
+            x_compile, lam, n_splines, search_terms
         )
         n_obs = int(np.sum(weights > 0)) if weights is not None else len(y)
         w_sqrt = np.sqrt(weights) if weights is not None else None
@@ -537,7 +545,7 @@ class GAMCore(_GAMBase):
                     )
             terms_copy = instantiate_terms(configs_copy, self.spline_order)
             for t in terms_copy:
-                t.compile(x)
+                t.compile(x_compile)
             X_k = self._hstack_terms(terms_copy, x, self.fit_intercept)
             if w_sqrt is not None:
                 X_k = X_k * w_sqrt[:, None]
@@ -583,6 +591,7 @@ class GAMCore(_GAMBase):
                     edf = float(np.sum(U1**2))
                 else:
                     np.add(RtR, P_buf, out=B_buf)
+                    # shortcut: fixed 1e-8 jitter matches _pirls_factors/pygam on standard scales; scale with diag(RtR) if dropping strict pygam parity.
                     B_buf.flat[:: m + 1] += 1e-8
                     try:
                         c_chol, lower = cho_factor(
@@ -634,7 +643,7 @@ class GAMCore(_GAMBase):
         _, best_k_idx, best_l_idx = min(k_results, key=lambda r: r[0])
         self._terms = precomputed[best_k_idx][-1]
         _set_lams_from_combo(self._terms, lam_combos[best_l_idx])
-        self._compile(x)
+        self._compile(x_compile)
         self._fit_internal(x, y, weights=weights, gamma=gamma)
         return self
 

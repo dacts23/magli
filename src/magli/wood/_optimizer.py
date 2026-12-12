@@ -185,16 +185,33 @@ def _init_rho(
             size_xx = float(np.mean(ldxx[s0:s1][ind]))
             size_s = float(np.mean(np.diag(sub)[ind]))
             if size_s > 0.0 and size_xx > 0.0:
-                def_sp[i] = size_xx / size_s
-                ldss[s0:s1] += def_sp[i] * np.diag(sub)
-                pen_mask[s0:s1] |= ind
-    ind_all = (ldss > 0.0) & pen_mask & (ldxx > 0.0)
+                ratio = size_xx / size_s
+                def_sp[i] = ratio if np.isfinite(ratio) else float(np.exp(25.0))
+                s_diag = def_sp[i] * np.diag(sub)
+                if np.all(np.isfinite(s_diag)):
+                    ldss[s0:s1] += s_diag
+                    pen_mask[s0:s1] |= ind
+    ind_all = (ldss > 0.0) & pen_mask & (ldxx > 0.0) & np.isfinite(ldss) & np.isfinite(ldxx)
     if np.any(ind_all):
         xx_a, ss_a = ldxx[ind_all], ldss[ind_all]
-        while float(np.mean(xx_a / (xx_a + ss_a))) > 0.4:
+        for _ in range(300):
+            if (
+                not np.all(np.isfinite(ss_a))
+                or float(np.max(def_sp)) > 1e290
+                or float(np.max(ss_a)) > 1e290
+                or float(np.mean(xx_a / (xx_a + ss_a))) <= 0.4
+            ):
+                break
             def_sp *= 10.0
             ss_a *= 10.0
-        while float(np.mean(xx_a / (xx_a + ss_a))) < 0.4:
+        for _ in range(300):
+            if (
+                not np.all(np.isfinite(ss_a))
+                or float(np.min(def_sp)) < 1e-290
+                or float(np.min(ss_a)) < 1e-290
+                or float(np.mean(xx_a / (xx_a + ss_a))) >= 0.4
+            ):
+                break
             def_sp /= 10.0
             ss_a /= 10.0
     return np.clip(np.log(def_sp[free_indices]), -15.0, 25.0)
@@ -606,7 +623,6 @@ def fit_wood_engine(
         "edf_per_term": edf_per_term,
         "f_stat_per_term": f_stat_per_term,
         "ref_df_per_term": ref_df_per_term,
-        "edf1_per_coef": edf1_per_coef,
         "edof_aic": float(np.sum(edf2_per_coef if edf2_per_coef is not None else edf_per_coef)),
         "p_values_per_term": p_values_per_term,
         "rss": best_rss,
@@ -619,6 +635,4 @@ def fit_wood_engine(
         "method": method,
         "log_weights_sum": log_w_sum,
         "n_samples": n_obs,
-        "H_inv": best_H_inv,
-        "RtR": RtR,
     }

@@ -5,7 +5,8 @@ Part II — The Eilers & Marx Backend
 
 .. tip::
 
-   A runnable companion to this chapter ships with the repository:
+   Start with the `interactive Eilers & Marx guide <../dashboard/index.html#/eilers/workflow>`_
+   for visual lessons. A runnable companion to this chapter also ships with the repository:
    `examples/eilers_backend_math_tutorial.ipynb`_. It follows the same order,
    rebuilds the Cox-de Boor recursion by hand, checks the difference penalty and
    the singular normal equations (``X^T X + P`` has a one-dimensional null space
@@ -59,8 +60,8 @@ Identifiability in this backend is *implicit*, meaning the intercept column is
 unpenalised and absorbs the overall level, and each penalty leaves its own
 null space (constant and linear trends for the default penalty) uncharged,
 so the decomposition into intercept + smooths is well defined in practice.
-There is no explicit centering constraint, a deliberate simplification we
-compare against Wood's approach later.
+There is no explicit centering constraint. The Wood chapter describes the
+alternative sum-to-zero construction in detail.
 
 .. _section-bsplines:
 
@@ -73,8 +74,8 @@ way to represent it mathematically.
 **Why not just use a high-degree polynomial?**  A degree-20 polynomial can
 wiggle a lot, but when you fit it to data every point in one corner of the
 plot affects the curve *everywhere*.  You get wild oscillations (Runge's
-phenomenon).  Polynomials are globally coupled, so changing one coefficient moves
-everything changes.
+phenomenon). Polynomials are globally coupled, so changing one coefficient
+changes the curve everywhere.
 
 The central principle of B-splines is to build the curve from *localised* building
 blocks.  Each block (basis function) is nonzero only in a small region.
@@ -290,8 +291,9 @@ error.
 
 where :math:`E` satisfies :math:`E^\top E = P + \sqrt{\varepsilon}\, I` (a tiny
 ridge :math:`\sqrt{\varepsilon}` with machine epsilon :math:`\varepsilon` ensures
-positive definiteness even when :math:`\lambda = 0`; in ``solve_pirls`` :math:`E`
-is the transposed Cholesky factor of :math:`P + \sqrt{\varepsilon}\, I`).  The top
+positive definiteness even when :math:`\lambda = 0`). In ``solve_pirls``, an
+eigendecomposition of the symmetric penalty supplies :math:`E` while clipping
+small negative round-off eigenvalues to zero. The top
 block says "fit the actual data."  The bottom block says "keep the coefficients
 small in the penalised directions."
 
@@ -331,11 +333,10 @@ exactly :math:`p` degrees of freedom, one per coefficient.  You can think
 of each degree of freedom as the model's ability to "move" in one
 independent direction to fit the data.
 
-**Penalised splines blur this picture.**  The model *has* :math:`K`
-coefficients (basis functions), but the penalty restricts how freely each
-one can move.  A heavily penalised coefficient is "shrunken" toward its
-neighbours, costing an entire degree of freedom to include, but the
-penalty means you only use a fraction of it.
+**Penalized splines blur this picture.** The model *has* :math:`K`
+coefficients, but the penalty restricts how freely they can move. Shrinking
+and coupling coefficients reduces the effective flexibility below the raw
+coefficient count.
 
 The EDF measures **how many independent directions the fitted model actually
 explores.**  It is always between 0 and :math:`K`, and usually much closer

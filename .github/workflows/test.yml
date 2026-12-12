@@ -15,10 +15,10 @@ jobs:
         python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -35,10 +35,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -46,6 +46,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install .[docs]
+
+      - name: Test dashboard routing and lesson contracts
+        run: |
+          node docs/render_dashboard_fallback.mjs
+          git diff --exit-code docs/_extra/dashboard/index.html
+          node --test tests/dashboard_app.test.mjs tests/dashboard_static.test.mjs
 
       - name: Build Sphinx documentation
         run: sphinx-build -b html -W docs docs/_build/html

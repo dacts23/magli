@@ -338,4 +338,18 @@ def test_eilers_gridsearch_partial_validation_and_parallel():
         GAMCore("f(0, spline_order=2)")
 
 
+def test_eilers_audit2_2d_lam_pinning():
+    """Verify 2D lam array respects search_terms pinning."""
+    rng = np.random.default_rng(31)
+    X = rng.uniform(0.0, 1.0, (60, 2))
+    y = np.sin(2.0 * np.pi * X[:, 0]) + 0.5 * X[:, 1] + rng.normal(0.0, 0.1, 60)
+
+    m = GAMCore("s(0, lam=0.5) + s(1, lam=5.0)").gridsearch(
+        X, y, search_terms=[0], lam=np.array([[0.1, 99.0], [1.0, 99.0]])
+    )
+    assert m._terms[0].lam in (0.1, 1.0)
+    assert m._terms[1].lam == 5.0
+
+
+
 

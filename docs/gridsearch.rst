@@ -31,11 +31,12 @@ In the Wood backend, smoothing parameters are estimated automatically during mod
 
 How it works:
 
-* Uses Brent's bounded scalar search (single free :math:`\lambda`) or L-BFGS-B
-  with exact **analytic gradients** (multiple free :math:`\lambda`, e.g. multi-term
-  models or one per tensor dimension) on the Restricted Maximum Likelihood (REML)
-  or Generalized Cross Validation (``method='GCV.Cp'``) criterion in continuous
-  log-lambda space (:math:`\rho = \log\lambda \in [-15, 15]`).
+* Uses L-BFGS-B with exact **analytic gradients** on the Restricted Maximum
+  Likelihood (REML) or Generalized Cross Validation (``method='GCV.Cp'``)
+  criterion in continuous log-lambda space
+  (:math:`\rho = \log\lambda \in [-15, 25]`).
+* Initializes from a diagonal scale heuristic. If the resulting optimum is near
+  a boundary, retries from a coarse grid and keeps the better result.
 * Outer iteration updates :math:`\log \boldsymbol{\lambda}`; inner step computes penalized least-squares coefficients :math:`\boldsymbol{\beta}` and hat matrix traces.
 * Avoids the discretization error, manual grid configuration, and combinatorial scaling of discrete grids.
 * **Optional basis-dimension search**: Wood models also provide ``m.gridsearch(x, y, n_splines=...)`` (or ``g.gridsearch(X, y, n_splines_grids=...)``) if you want to sweep candidate basis dimensions :math:`k` while REML/GCV optimizes :math:`\boldsymbol{\lambda}` continuously at each candidate :math:`k`.

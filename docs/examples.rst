@@ -2,6 +2,8 @@ Examples
 ========
 
 This chapter collects end-to-end examples demonstrating common use cases.
+For interactive explanations of the underlying workflow, open the
+`visual learning dashboard <dashboard/index.html>`_.
 
 Runnable notebooks
 ------------------
@@ -148,7 +150,7 @@ Monotonic dose-response
    response = 5 * (1 - np.exp(-0.4 * dose)) + np.random.normal(0, 0.3, 150)
 
    from magli.eilers import LinGAM as EilersLinGAM
-    model = EilersLinGAM(n_splines=12, constraint='mono_inc')
+   model = EilersLinGAM(n_splines=12, constraint='mono_inc')
    model.fit(dose, response)
 
    # Grid search respects the monotonic constraint
@@ -178,7 +180,7 @@ Periodic seasonal pattern
    hour_grid = np.linspace(0, 24, 200)
    temp_hat = model.predict(hour_grid)
 
-   # 6 AM and 6 PM should have the same prediction as 30 h and 42 h
+   # Predictions repeat every 24 hours
    assert np.isclose(model.predict([6]), model.predict([30]), atol=1e-3)
 
 

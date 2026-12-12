@@ -14,6 +14,7 @@ def _pirls_factors(
     # Eigendecompose symmetric P instead of Cholesky so huge lam cannot fail on tiny negative roundoff.
     P_sym = 0.5 * (P + P.T)
     eigvals, eigvecs = np.linalg.eigh(P_sym)
+    # shortcut: fixed sqrt(eps) ridge matches pygam parity, biases unscaled predictors with ||x||^2 <= 1e-8; scale per column if dropping strict pygam parity.
     E = np.sqrt(np.maximum(eigvals, 0.0) + np.sqrt(eps))[:, None] * eigvecs.T
     min_nm = R.shape[0]
     U, d, Vt = np.linalg.svd(np.vstack([R, E]), full_matrices=False)

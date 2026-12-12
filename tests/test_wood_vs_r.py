@@ -1,5 +1,6 @@
 """Direct numerical parity tests between magli.wood and R's mgcv package via Rscript."""
 
+import glob
 import json
 import os
 import shutil
@@ -12,8 +13,14 @@ from magli.wood import GAMCore, LinGAM
 from magli.wood._smooths import build_smooth_basis
 
 R_CANDIDATES = [
-    r"C:\Users\dacts\AppData\Local\Programs\R\R-4.6.1\bin\x64\Rscript.exe",
     shutil.which("Rscript"),
+    *sorted(
+        glob.glob(r"C:\Program Files\R\R-*\bin\*\Rscript.exe")
+        + glob.glob(r"C:\Program Files\R\R-*\bin\Rscript.exe")
+        + glob.glob(os.path.expanduser(r"~\AppData\Local\Programs\R\R-*\bin\*\Rscript.exe"))
+        + glob.glob(os.path.expanduser(r"~\AppData\Local\Programs\R\R-*\bin\Rscript.exe")),
+        reverse=True,
+    ),
 ]
 RSCRIPT_PATH = next((p for p in R_CANDIDATES if p and os.path.exists(p)), None)
 
