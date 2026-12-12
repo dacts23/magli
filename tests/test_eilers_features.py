@@ -351,5 +351,44 @@ def test_eilers_audit2_2d_lam_pinning():
     assert m._terms[1].lam == 5.0
 
 
+def test_eilers_audit_weighted_constraints_periodic_k_and_nested_grids():
+    """Verify weighted shape constraints scale-invariance, periodic b_spline_basis guard, and nested grid length check."""
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 80)
+    y_sin = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 80)
+    xg = np.linspace(0.0, 1.0, 200)
+
+    m_hi = LinGAM(n_splines=12, lam=0.6, constraint="mono_inc").fit(
+        x, y_sin, weights=np.full(len(x), 1e8)
+    )
+    assert np.min(np.diff(m_hi.predict(xg))) >= -1e-6
+
+    m_hi_gs = LinGAM(n_splines=12, constraint="mono_inc").gridsearch(
+        x, y_sin, n_splines=[10, 12], lam=[0.6], weights=np.full(len(x), 1e8)
+    )
+    assert np.min(np.diff(m_hi_gs.predict(xg))) >= -1e-6
+
+    y_nonmono = 2.0 * x + 0.5 * np.sin(4.0 * np.pi * x)
+    m_unit = LinGAM(n_splines=12, lam=0.6, constraint="mono_inc").fit(x, y_nonmono)
+    m_low = LinGAM(n_splines=12, lam=0.6 * 1e-3, constraint="mono_inc").fit(
+        x, y_nonmono, weights=np.full(len(x), 1e-3)
+    )
+    assert np.allclose(m_low.predict(xg), m_unit.predict(xg), atol=2e-5)
+    m_vlow = LinGAM(n_splines=12, lam=0.6 * 1e-6, constraint="mono_inc").fit(
+        x, y_nonmono, weights=np.full(len(x), 1e-6)
+    )
+    assert m_vlow.deviance_explained() > 0.85
+
+    with pytest.raises(ValueError, match="at least 6"):
+        b_spline_basis(
+            x, n_splines=5, spline_order=3, edge_knots=np.array([0.0, 1.0]), periodic=True
+        )
+
+    X2 = rng.uniform(0.0, 1.0, (50, 2))
+    y2 = np.sin(2.0 * np.pi * X2[:, 0]) + X2[:, 1]
+    with pytest.raises(ValueError, match="slots"):
+        GAMCore("s(0) + s(1)").gridsearch(X2, y2, n_splines=[[6, 8]])
+
+
 
 

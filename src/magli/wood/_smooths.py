@@ -30,24 +30,11 @@ def _validate_strictly_increasing(xk: np.ndarray) -> None:
 def _place_knots(x: np.ndarray, nk: int) -> np.ndarray:
     """R's place.knots: evenly spaced knot placement throughout unique x."""
     xu = np.sort(np.unique(x))
-    n = len(xu)
-    if nk > n:
+    if nk > len(xu):
         raise ValueError("More knots than unique data values is not allowed.")
     if nk < 2:
         raise ValueError("Too few knots.")
-    if nk == 2:
-        return np.array([xu[0], xu[-1]], dtype=float)
-
-    delta = (n - 1) / (nk - 1)
-    indices = np.arange(1, nk - 1)
-    lbi = np.floor(delta * indices).astype(int)
-    frac = delta * indices - lbi
-
-    knots = np.zeros(nk, dtype=float)
-    knots[0] = xu[0]
-    knots[-1] = xu[-1]
-    knots[1:-1] = xu[lbi] * (1.0 - frac) + xu[1:][lbi] * frac
-    return knots
+    return np.asarray(np.quantile(xu, np.linspace(0.0, 1.0, nk)), dtype=float)
 
 
 def _get_cr_FS(xk: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:

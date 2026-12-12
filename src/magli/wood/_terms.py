@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
-from .._base import _khatri_rao, _kron_blocks
+from .._base import _khatri_rao, _kron_blocks, _pop_alias
 from ..eilers._terms import _FactorTerm, _LinearTerm, _Term as _WoodTerm
 from ._smooths import (
     absorb_sum_to_zero_constraint,
@@ -351,10 +351,11 @@ _WoodLinearTerm = _LinearTerm
 
 def _default_spline_m_1d(bs_val: str, spline_order: int) -> Optional[Tuple[int, int]]:
     bs_lower = str(bs_val).lower()
+    order = int(spline_order)
     if bs_lower in ("bs", "b"):
-        return (int(spline_order), 2)
+        return (order, min(2, max(0, order)))
     if bs_lower in ("ps", "cp"):
-        return (int(spline_order) - 1, 2)
+        return (order - 1, 2)
     return None
 
 
@@ -385,8 +386,8 @@ def instantiate_wood_terms(
 
         if kind == "s":
             bs_val = str(kw.pop("bs", "tp")).lower()
-            k_val = kw.pop("k", kw.pop("n_splines", 10))
-            sp_val = kw.pop("sp", kw.pop("lam", None))
+            k_val = _pop_alias(kw, "k", "n_splines", 10)
+            sp_val = _pop_alias(kw, "sp", "lam", None)
             by_val = kw.pop("by", None)
             absorb = True
             if not has_dropped_cons and by_val is None and bs_val != "re":
@@ -411,8 +412,8 @@ def instantiate_wood_terms(
             )
         elif kind in ("te", "ti"):
             bs_val = kw.pop("bs", "cr")
-            k_val = kw.pop("k", kw.pop("n_splines", 5))
-            sp_val = kw.pop("sp", kw.pop("lam", None))
+            k_val = _pop_alias(kw, "k", "n_splines", 5)
+            sp_val = _pop_alias(kw, "sp", "lam", None)
             by_val = kw.pop("by", None)
             absorb = True
             if not has_dropped_cons and kind == "te" and by_val is None:

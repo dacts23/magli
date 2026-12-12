@@ -371,3 +371,128 @@ def test_wood_audit2_optimizer_re_and_knots_guards():
         assert removed not in res
 
 
+def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
+    """Verify fixes for noiseless p-values, fixed sp=0 REML, tp/ts knots_, fixed sp gridsearch, spline_order=1 bs, GCV score parity, and REML no-restart."""
+    import warnings
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from magli.wood import _optimizer
+    from magli.wood._tests import wood_re_test
+    from test_wood_vs_r import RSCRIPT_PATH, run_r_gam
+
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 50)
+    y_lin = 2.0 * x + 1.0
+
+    # 1. Noiseless linear data gives p ~ 0 with no warnings; wood_re_test overflow gives p = 0
+    for bs in ("cr", "bs"):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", RuntimeWarning)
+            m = LinGAM(k=8, bs=bs, method="REML").fit(x, y_lin)
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        assert m.statistics_["p_values_per_term"][0] < 1e-6
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        stat, pv, rk = wood_re_test(
+            np.ones(4) * 1e10, np.eye(4), np.eye(4),
+            np.eye(4) * 1e-308, np.eye(4) * 1e-308,
+            scale=1e-305, start=0, end=4, res_df=40.0,
+        )
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert np.isposinf(stat) and pv == 0.0 and rk == 4.0
+
+    # 2. Fixed sp=0.0 excluded from REML log_det_S / M_p: zero-by term does not break other smooths, and te(sp=(0, None)) matches R mgcv
+    X3 = np.column_stack([np.linspace(0.0, 1.0, 80), np.zeros(80), np.linspace(0.0, 1.0, 80)])
+    y3 = np.sin(6.0 * np.pi * X3[:, 2]) + rng.normal(0.0, 0.05, 80)
+    m_ref = GAMCore("s(2, bs='cr', k=15)").fit(X3, y3)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        m_zby = GAMCore("s(0, by=1, bs='cr', k=6, sp=0.0) + s(2, bs='cr', k=15)").fit(X3, y3)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert np.isfinite(m_zby.statistics_["score"])
+    assert np.isclose(m_zby.statistics_["rss"], m_ref.statistics_["rss"], rtol=1e-3)
+
+    X2 = np.column_stack([np.linspace(0.0, 1.0, 60), rng.uniform(0.0, 1.0, 60)])
+    y2 = np.sin(2.0 * np.pi * X2[:, 0]) + 0.5 * X2[:, 1] ** 2 + rng.normal(0.0, 0.1, 60)
+    m_te0 = GAMCore("te(0, 1, bs='cr', k=4, sp=(0.0, None))", method="REML").fit(X2, y2)
+    assert m_te0.statistics_["sp"][0] == 0.0
+    if RSCRIPT_PATH:
+        fmt = lambda a: ",".join(f"{v:.15g}" for v in a)
+        r = run_r_gam(
+            f"suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})\n"
+            f"d <- data.frame(x0=c({fmt(X2[:,0])}), x1=c({fmt(X2[:,1])}), y=c({fmt(y2)}))\n"
+            f'm <- gam(y ~ te(x0, x1, bs="cr", k=4, fx=c(TRUE, FALSE)), data=d, method="REML")\n'
+            f"cat(toJSON(list(sp=as.numeric(m$sp), edf=sum(m$edf), score=as.numeric(m$gcv.ubre), fit=as.numeric(fitted(m))), digits=14, auto_unbox=TRUE))\n"
+        )
+        assert np.isclose(m_te0.statistics_["sp"][1], r["sp"], rtol=1e-4)
+        assert np.isclose(m_te0.edf_, r["edf"], atol=1e-5)
+        assert np.isclose(m_te0.statistics_["score"], r["score"], atol=1e-6)
+        assert np.max(np.abs(m_te0.predict(X2) - np.array(r["fit"]))) < 1e-6
+
+    # 3. WoodLinGAM.knots_ unshifted for tp/ts and plot_decomposition x-axis stays near data
+    x_hi = np.linspace(100.0, 200.0, 50)
+    y_hi = np.sin(x_hi / 10.0)
+    for bs in ("tp", "ts"):
+        m_hi = LinGAM(k=8, bs=bs).fit(x_hi, y_hi)
+        assert m_hi.knots_.min() >= 100.0 - 1e-12 and m_hi.knots_.max() <= 200.0 + 1e-12
+    fig, axes = LinGAM(k=8, bs="tp").fit(x_hi, y_hi).plot_decomposition(x_hi, y_hi, show_weighted=True)
+    assert axes[0].get_xlim()[0] > 50.0 and axes[2].get_xlim()[0] > 50.0
+    plt.close(fig)
+
+    # 4. WoodLinGAM.gridsearch preserves fixed sp when lam is omitted
+    m_fsp = LinGAM(k=8, bs="cr", sp=0.5).gridsearch(x, np.sin(2.0 * np.pi * x), n_splines=[6, 8, 10])
+    assert m_fsp.lam == pytest.approx(0.5)
+
+    # 5. spline_order=1 works with bs='bs'
+    m_bs1 = LinGAM(k=8, bs="bs", spline_order=1).fit(x, np.sin(2.0 * np.pi * x))
+    g_bs1 = GAMCore("s(0, bs='bs', k=8)", spline_order=1).fit(x, np.sin(2.0 * np.pi * x))
+    assert np.allclose(m_bs1.predict(x), g_bs1.predict(x), atol=1e-10)
+
+    # 7. GCV score and statistics_['GCV'] agree even when n - gamma * edf < 1
+    x10 = np.linspace(0.0, 1.0, 10)
+    y10 = np.sin(4.0 * np.pi * x10) + rng.normal(0.0, 0.01, 10)
+    m_gcv = LinGAM(k=9, bs="cr", sp=0.0, method="GCV", gamma=1.4).fit(x10, y10)
+    assert np.isclose(m_gcv.statistics_["score"], m_gcv.statistics_["GCV"])
+
+    # 10. REML with noise terms converging cleanly to upper bound does not run a second L-BFGS-B
+    X_noise = rng.uniform(0.0, 1.0, (100, 3))
+    y_noise = np.sin(2.0 * np.pi * X_noise[:, 0]) + rng.normal(0.0, 0.1, 100)
+    calls = [0]
+    orig_min = _optimizer.optimize.minimize
+
+    def count_min(*args, **kwargs):
+        calls[0] += 1
+        return orig_min(*args, **kwargs)
+
+    _optimizer.optimize.minimize = count_min
+    try:
+        GAMCore("s(0, k=8) + s(1, k=8) + s(2, k=8)", method="REML").fit(X_noise, y_noise)
+    finally:
+        _optimizer.optimize.minimize = orig_min
+    assert calls[0] == 1
+
+
+def test_wood_audit_reml_lam0_periodic_cp_and_gridsearch_aliases():
+    """Verify REML gridsearch avoids lam=0.0 overfit, LinGAM preserves bs='cp', and conflicting gridsearch aliases raise."""
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 60)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.25, 60)
+
+    m_gs = LinGAM(k=12, bs="cr", method="REML").gridsearch(
+        x, y, n_splines=[12], lam=[0.0, 0.01, 0.1, 1.0, 10.0]
+    )
+    assert m_gs.lam > 0.0
+
+    m_cp = LinGAM(k=8, bs="cp", constraint="periodic").fit(x, y)
+    assert m_cp.bs == "cp"
+    g_cp = GAMCore("s(0, k=8, bs='cp', constraint='periodic')").fit(x, y)
+    assert np.allclose(m_cp.predict(x), g_cp.predict(x), atol=1e-12)
+    m_cp_gs = LinGAM(k=8, bs="cp", constraint="periodic").gridsearch(x, y, n_splines=[7, 8])
+    assert m_cp_gs.bs == "cp"
+
+    with pytest.raises(ValueError, match="Specify only one"):
+        GAMCore("s(0, bs='cr', k=8)").gridsearch(x, y, n_splines=[6, 8], k=[10, 12])
+
+

@@ -1,6 +1,20 @@
 Changelog
 =========
 
+Version 2.2.0
+-------------
+*Released 2026-12-11*
+
+* **Interactive Learning Dashboard & Documentation Overhaul**:
+  - Added a standalone 22-lesson interactive HTML learning dashboard (``foundations``, ``eilers``, ``wood``) using deterministic ``magli``-generated numerical states, MathJax rendering, a 22-lesson ``<noscript>`` fallback, and Furo light/dark theme alignment.
+  - Improved documentation readability across guides and removed the dedicated side-by-side backend comparison chapter in favor of independent backend guides.
+* **Wood Backend Audit & Numerical Hardening**:
+  - Fixed noiseless linear p-values and ``wood_re_test`` overflow handling, excluded fixed ``sp=0.0`` terms from REML ``log_det_S`` and ``M_p``, returned unshifted ``knots_`` for ``tp``/``ts`` smooths, and supported ``spline_order=1`` with ``bs='bs'``.
+  - Preserved fixed ``sp`` in ``wood.LinGAM.gridsearch``, switched REML ``gridsearch`` to GCV when ``lam`` mixes ``0.0`` with positive values, kept ``bs='cp'`` when ``constraint='periodic'`` is set on ``wood.LinGAM``, matched GCV score parity when ``n - gamma * edf < 1``, skipped redundant REML restarts at the upper bound, and reused the full QR factor ``R`` in ``_compute_term_tests``.
+* **Eilers Backend & API Parity Hardening**:
+  - Scaled shape-constraint penalties (``lam_con``, ``l2_con``) by the active observation-weight mean in ``_solve_constrained``, enforced ``n_splines >= 2 * spline_order`` in periodic ``b_spline_basis``, and aligned ``eilers.GAMCore.gridsearch`` nested ``n_splines`` length validation with ``wood.GAMCore``.
+  - Enforced the univariate input guard on ``LinGAM``, kept ``LinGAM.formula`` synchronized with live hyperparameters, rejected conflicting ``k``/``n_splines`` and ``sp``/``lam`` aliases in ``LinGAM.__init__`` and ``wood.GAMCore.gridsearch``, removed pass-through plotting wrappers from ``_GAMBase``, and honored ``feature_names`` on 1D overall decomposition plots.
+
 Version 2.1.0
 -------------
 *Released 2026-11-24*

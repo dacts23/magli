@@ -16,7 +16,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.1.0"
+    assert magli.__version__ == "2.2.0"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -612,6 +612,66 @@ def test_audit2_input_formula_and_zero_weight_validation():
         m_zw = LinCls(**kw).fit(x_zw, y_zw, weights=w_zw)
         assert np.allclose(m_zw.knots_, m_act.knots_, atol=1e-12)
         assert np.allclose(m_zw.predict(x_act), m_act.predict(x_act), atol=1e-10)
+
+
+def test_audit3_univariate_guard_aliases_and_live_formula():
+    """Verify LinGAM rejects multi-column X, conflicting aliases raise ValueError, and LinGAM.formula stays current."""
+    rng = np.random.default_rng(7)
+    x = np.linspace(0.0, 1.0, 40)
+    X2 = np.column_stack([x, rng.uniform(0.0, 1.0, 40)])
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 40)
+
+    # 6. Multi-column X rejected by LinGAM.fit and LinGAM.gridsearch
+    for LinCls in (EilersLinGAM, WoodLinGAM):
+        with pytest.raises(ValueError, match="single-column"):
+            LinCls().fit(X2, y)
+        with pytest.raises(ValueError, match="single-column"):
+            LinCls().gridsearch(X2, y, n_splines=[6, 8])
+
+    # 8. Conflicting alias kwargs raise ValueError; single alias still works through gridsearch
+    for GamCls in (EilersGAMCore, WoodGAMCore):
+        for bad in (
+            "s(0, k=6, n_splines=12)",
+            "s(0, sp=0.1, lam=1.0)",
+            "te(0, 1, k=4, n_splines=5)",
+            "te(0, 1, sp=0.1, lam=1.0)",
+        ):
+            with pytest.raises(ValueError, match="Specify only one"):
+                GamCls(bad)
+        m_k = GamCls("s(0, k=8)").gridsearch(x[:, None], y, n_splines=[6, 8])
+        assert m_k.is_fitted
+        m_n = GamCls("s(0, n_splines=8)").gridsearch(x[:, None], y, n_splines=[6, 8])
+        assert m_n.is_fitted
+
+    # 9. LinGAM.formula and summary() reflect live hyperparameters after gridsearch and mutation
+    el = EilersLinGAM(n_splines=10, lam=1.0).gridsearch(x, y, n_splines=[6, 8], lam=[0.01, 10.0])
+    assert f"n_splines={el.n_splines}" in el.summary()
+    assert f"lam={el.lam!r}" in el.summary()
+    el.n_splines = 7
+    assert "n_splines=7" in el.formula
+
+    wl = WoodLinGAM(k=10).gridsearch(x, y, n_splines=[5, 7])
+    assert f"k={wl.n_splines}" in wl.summary()
+    wl.k = 9
+    assert "k=9" in wl.formula
+
+
+def test_lingam_conflicting_aliases_and_1d_feature_names():
+    """Verify LinGAM rejects conflicting alias kwargs and 1D plot_decomposition honors feature_names on all axes."""
+    for LinCls in (EilersLinGAM, WoodLinGAM):
+        with pytest.raises(ValueError, match="Specify only one"):
+            LinCls(n_splines=6, k=10)
+        with pytest.raises(ValueError, match="Specify only one"):
+            LinCls(lam=0.5, sp=1.0)
+
+    x = np.linspace(0.0, 1.0, 40)
+    y = np.sin(2.0 * np.pi * x)
+    for GamCls in (EilersGAMCore, WoodGAMCore):
+        m = GamCls("s(0, k=6)").fit(x, y)
+        fig, axes = m.plot_decomposition(x, y, feature_names=["Temp"])
+        assert axes[0].get_xlabel() == "Temp"
+        assert axes[1].get_xlabel() == "Temp"
+        plt.close(fig)
 
 
 

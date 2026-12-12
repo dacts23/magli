@@ -10,8 +10,8 @@ sys.path.insert(0, os.path.abspath('../src'))
 project = 'magli'
 copyright = '2026, David Ávila Cortés'
 author = 'David Ávila Cortés'
-release = '2.1.0'
-version = '2.1'
+release = '2.2.0'
+version = '2.2'
 
 extensions = [
     'sphinx.ext.autodoc',

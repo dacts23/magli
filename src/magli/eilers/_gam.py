@@ -9,10 +9,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.linalg import block_diag, cho_factor, cho_solve
+from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
 
 from .._base import _GAMBase, _fit_summary_stats, _validate_xyw
 from .._formula import parse_formula
+from .._plotting import plot_gamcore_decomposition
 from ..wood._tests import wood_test_stat
 from ._solver import _pirls_factors
 from ._terms import (
@@ -125,8 +126,10 @@ class GAMCore(_GAMBase):
             isinstance(t, _SplineTerm) and t.has_shape_constraint
             for t in self._terms
         ):
+            w_scale = float(np.mean(weights[weights > 0])) if weights is not None else 1.0
             coef, _, B_q, V_inv = _solve_constrained(
-                R, qty, P, self._terms, self._coef_slices, self.fit_intercept
+                R, qty, P, self._terms, self._coef_slices, self.fit_intercept,
+                weight_scale=w_scale,
             )
         else:
             _, B_q, V_inv = _pirls_factors(R, P)
@@ -299,15 +302,12 @@ class GAMCore(_GAMBase):
                 full.extend([np.array([v]) for v in vals])
         return full
 
-    def _build_combos(
+    def _build_k_combos(
         self,
-        x: np.ndarray,
-        lam_grids: Optional[Union[List[ArrayLike], ArrayLike]],
         n_splines_grids: Optional[Union[List[ArrayLike], ArrayLike]],
-        search_terms: Optional[Union[List[Union[int, str]], str]] = None,
-    ) -> Tuple[List[Any], List[Tuple[float, ...]]]:
-        search_idx = self._resolve_search_terms(search_terms)
-
+        search_idx: Set[int],
+    ) -> List[Any]:
+        """Resolve and validate candidate n_splines combinations across terms."""
         if n_splines_grids is None:
             k_combo = [
                 int(t.n_splines)
@@ -317,110 +317,114 @@ class GAMCore(_GAMBase):
                 else None
                 for t in self._terms
             ]
-            all_k_combos = [tuple(k_combo)]
-        else:
-            n_nsp_slots = sum(
-                t.d if isinstance(t, _TensorTerm) else 1
-                for t in self._terms
-                if isinstance(t, (_SplineTerm, _TensorTerm))
-            )
-            n_nsp_searched = sum(
-                t.d if isinstance(t, _TensorTerm) else 1
-                for i, t in enumerate(self._terms)
-                if i in search_idx and isinstance(t, (_SplineTerm, _TensorTerm))
-            )
+            return [tuple(k_combo)]
 
-            if isinstance(n_splines_grids, np.ndarray) and n_splines_grids.size == 0:
-                raise ValueError("n_splines_grids must not be empty.")
-            if isinstance(n_splines_grids, (list, tuple)) and len(n_splines_grids) == 0:
-                raise ValueError("n_splines_grids must not be empty.")
-            if isinstance(n_splines_grids, np.ndarray) and n_splines_grids.ndim == 2:
-                n_splines_grids = [row for row in n_splines_grids]
-            is_nested_nsp = isinstance(n_splines_grids, (list, tuple)) and any(
-                isinstance(v, (list, tuple, np.ndarray)) for v in n_splines_grids
-            )
-            if not is_nested_nsp:
-                shared = np.atleast_1d(n_splines_grids)
-                if n_nsp_searched and n_nsp_searched != n_nsp_slots:
-                    n_splines_grids = self._expand_partial_grids(
-                        [shared] * n_nsp_searched, search_idx, "nsp"
-                    )
-                else:
-                    n_splines_grids = [shared] * max(n_nsp_slots, 1)
-            elif (
-                len(n_splines_grids) == n_nsp_searched
-                and n_nsp_searched != n_nsp_slots
-            ):
+        n_nsp_slots = sum(
+            t.d if isinstance(t, _TensorTerm) else 1
+            for t in self._terms
+            if isinstance(t, (_SplineTerm, _TensorTerm))
+        )
+        n_nsp_searched = sum(
+            t.d if isinstance(t, _TensorTerm) else 1
+            for i, t in enumerate(self._terms)
+            if i in search_idx and isinstance(t, (_SplineTerm, _TensorTerm))
+        )
+
+        if isinstance(n_splines_grids, np.ndarray) and n_splines_grids.size == 0:
+            raise ValueError("n_splines_grids must not be empty.")
+        if isinstance(n_splines_grids, (list, tuple)) and len(n_splines_grids) == 0:
+            raise ValueError("n_splines_grids must not be empty.")
+        if isinstance(n_splines_grids, np.ndarray) and n_splines_grids.ndim == 2:
+            n_splines_grids = [row for row in n_splines_grids]
+        is_nested_nsp = isinstance(n_splines_grids, (list, tuple)) and any(
+            isinstance(v, (list, tuple, np.ndarray)) for v in n_splines_grids
+        )
+        if not is_nested_nsp:
+            shared = np.atleast_1d(n_splines_grids)
+            if n_nsp_searched and n_nsp_searched != n_nsp_slots:
                 n_splines_grids = self._expand_partial_grids(
-                    n_splines_grids, search_idx, "nsp"
+                    [shared] * n_nsp_searched, search_idx, "nsp"
                 )
-            elif len(n_splines_grids) == 1 and n_nsp_slots > 1:
-                n_splines_grids = list(n_splines_grids) * n_nsp_slots
-            elif len(n_splines_grids) != n_nsp_slots:
-                raise ValueError(
-                    f"n_splines_grids has {len(n_splines_grids)} elements, "
-                    f"but model requires {n_nsp_slots} n_splines slots "
-                    f"({self.formula})."
-                )
+            else:
+                n_splines_grids = [shared] * max(n_nsp_slots, 1)
+        elif (
+            len(n_splines_grids) == n_nsp_searched
+            and n_nsp_searched != n_nsp_slots
+        ):
+            n_splines_grids = self._expand_partial_grids(
+                n_splines_grids, search_idx, "nsp"
+            )
+        elif len(n_splines_grids) != n_nsp_slots:
+            raise ValueError(
+                f"n_splines_grids has {len(n_splines_grids)} elements, "
+                f"but model requires {n_nsp_slots} n_splines slots "
+                f"({self.formula})."
+            )
 
-            nsp_idx = 0
-            k_combo_elements: List[List] = []
-            for ti, t in enumerate(self._terms):
-                if isinstance(t, _SplineTerm):
-                    if ti in search_idx:
-                        min_k = (
-                            (2 * t.spline_order)
-                            if getattr(t, "constraint", None) == "periodic"
-                            else (t.spline_order + 1)
-                        )
-                        vals = [int(v) for v in np.atleast_1d(n_splines_grids[nsp_idx])]
-                        if not vals:
+        nsp_idx = 0
+        k_combo_elements: List[List] = []
+        for ti, t in enumerate(self._terms):
+            if isinstance(t, _SplineTerm):
+                if ti in search_idx:
+                    min_k = (
+                        (2 * t.spline_order)
+                        if getattr(t, "constraint", None) == "periodic"
+                        else (t.spline_order + 1)
+                    )
+                    vals = [int(v) for v in np.atleast_1d(n_splines_grids[nsp_idx])]
+                    if not vals:
+                        raise ValueError("n_splines_grids entries must not be empty.")
+                    for v in vals:
+                        if v < min_k:
+                            raise ValueError(
+                                f"n_splines_grids[{nsp_idx}] has value {v}, "
+                                f"must be >= {min_k} for spline_order ({t.spline_order})"
+                                + (
+                                    " with periodic constraint."
+                                    if t.constraint == "periodic"
+                                    else "."
+                                )
+                            )
+                    k_combo_elements.append(vals)
+                else:
+                    k_combo_elements.append([int(t.n_splines)])
+                nsp_idx += 1
+            elif isinstance(t, _TensorTerm):
+                if ti in search_idx:
+                    grids = []
+                    for d_i in range(t.d):
+                        deg_i = t.spline_order_per[d_i]
+                        min_k = deg_i + 1
+                        g_vals = [
+                            int(v)
+                            for v in np.atleast_1d(n_splines_grids[nsp_idx + d_i])
+                        ]
+                        if not g_vals:
                             raise ValueError("n_splines_grids entries must not be empty.")
-                        for v in vals:
+                        for v in g_vals:
                             if v < min_k:
                                 raise ValueError(
-                                    f"n_splines_grids[{nsp_idx}] has value {v}, "
-                                    f"must be >= {min_k} for spline_order ({t.spline_order})"
-                                    + (
-                                        " with periodic constraint."
-                                        if t.constraint == "periodic"
-                                        else "."
-                                    )
+                                    f"n_splines_grids[{nsp_idx + d_i}] has value {v}, "
+                                    f"must be >= {min_k} for spline_order ({deg_i})."
                                 )
-                        k_combo_elements.append(vals)
-                    else:
-                        k_combo_elements.append([int(t.n_splines)])
-                    nsp_idx += 1
-                elif isinstance(t, _TensorTerm):
-                    if ti in search_idx:
-                        grids = []
-                        for d_i in range(t.d):
-                            deg_i = t.spline_order_per[d_i]
-                            min_k = deg_i + 1
-                            g_vals = [
-                                int(v)
-                                for v in np.atleast_1d(n_splines_grids[nsp_idx + d_i])
-                            ]
-                            if not g_vals:
-                                raise ValueError("n_splines_grids entries must not be empty.")
-                            for v in g_vals:
-                                if v < min_k:
-                                    raise ValueError(
-                                        f"n_splines_grids[{nsp_idx + d_i}] has value {v}, "
-                                        f"must be >= {min_k} for spline_order ({deg_i})."
-                                    )
-                            grids.append(g_vals)
-                        k_combo_elements.append(
-                            [tuple(v for v in c) for c in cartesian_product(*grids)]
-                        )
-                    else:
-                        k_combo_elements.append([tuple(int(k) for k in t.n_splines_per)])
-                    nsp_idx += t.d
+                        grids.append(g_vals)
+                    k_combo_elements.append(
+                        [tuple(v for v in c) for c in cartesian_product(*grids)]
+                    )
                 else:
-                    k_combo_elements.append([None])
+                    k_combo_elements.append([tuple(int(k) for k in t.n_splines_per)])
+                nsp_idx += t.d
+            else:
+                k_combo_elements.append([None])
 
-            all_k_combos = list(dict.fromkeys(cartesian_product(*k_combo_elements)))
+        return list(dict.fromkeys(cartesian_product(*k_combo_elements)))
 
+    def _build_lam_combos(
+        self,
+        lam_grids: Optional[Union[List[ArrayLike], ArrayLike]],
+        search_idx: Set[int],
+    ) -> List[Tuple[float, ...]]:
+        """Resolve and validate candidate smoothing parameter combinations across terms."""
         slot_term_map: List[Tuple[int, int]] = []
         default_fixed: List[float] = []
         for ti, t in enumerate(self._terms):
@@ -506,7 +510,18 @@ class GAMCore(_GAMBase):
             raise ValueError("lam_grids must not be empty.")
         if any(not np.isfinite(v) or v < 0.0 for combo in lam_combos for v in combo):
             raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
+        return lam_combos
 
+    def _build_combos(
+        self,
+        x: np.ndarray,
+        lam_grids: Optional[Union[List[ArrayLike], ArrayLike]],
+        n_splines_grids: Optional[Union[List[ArrayLike], ArrayLike]],
+        search_terms: Optional[Union[List[Union[int, str]], str]] = None,
+    ) -> Tuple[List[Any], List[Tuple[float, ...]]]:
+        search_idx = self._resolve_search_terms(search_terms)
+        all_k_combos = self._build_k_combos(n_splines_grids, search_idx)
+        lam_combos = self._build_lam_combos(lam_grids, search_idx)
         self._compile(x)
         return all_k_combos, lam_combos
 
@@ -526,6 +541,7 @@ class GAMCore(_GAMBase):
             x_compile, lam, n_splines, search_terms
         )
         n_obs = int(np.sum(weights > 0)) if weights is not None else len(y)
+        w_scale = float(np.mean(weights[weights > 0])) if weights is not None else 1.0
         w_sqrt = np.sqrt(weights) if weights is not None else None
         y_w = y * w_sqrt if w_sqrt is not None else y
         yty = float(np.dot(y_w, y_w))
@@ -538,8 +554,10 @@ class GAMCore(_GAMBase):
             for ci, cfg in enumerate(configs_copy):
                 k_val = k_combo[ci]
                 if cfg["type"] == "s" and k_val is not None:
+                    cfg["kwargs"].pop("k", None)
                     cfg["kwargs"]["n_splines"] = k_val
                 elif cfg["type"] == "te" and k_val is not None:
+                    cfg["kwargs"].pop("k", None)
                     cfg["kwargs"]["n_splines"] = (
                         list(k_val) if len(k_val) > 1 else k_val[0]
                     )
@@ -586,7 +604,8 @@ class GAMCore(_GAMBase):
                 _assemble_penalty_from_bases(bases_list, l_combo, m, out=P_buf)
                 if has_shape:
                     coef, U1, _, _ = _solve_constrained(
-                        R, qty, P_buf, terms_k, slices_k, self.fit_intercept
+                        R, qty, P_buf, terms_k, slices_k, self.fit_intercept,
+                        weight_scale=w_scale,
                     )
                     edf = float(np.sum(U1**2))
                 else:
@@ -600,13 +619,14 @@ class GAMCore(_GAMBase):
                         coef = cho_solve(
                             (c_chol, lower), Rt_qty, check_finite=False
                         )
-                        edf = float(
-                            np.trace(
-                                cho_solve(
-                                    (c_chol, lower), RtR, check_finite=False
-                                )
-                            )
+                        Z_Rt = solve_triangular(
+                            c_chol,
+                            R.T,
+                            lower=lower,
+                            trans="N" if lower else "T",
+                            check_finite=False,
                         )
+                        edf = float(np.sum(Z_Rt**2))
                     except Exception:
                         B_fallback = RtR + P_buf
                         B_fallback.flat[:: m + 1] += 1e-8
@@ -656,7 +676,8 @@ class GAMCore(_GAMBase):
         figsize: Optional[Tuple[int, int]] = None,
         feature_names: Optional[List[str]] = None,
     ) -> Tuple:
-        return self._plot_gamcore_decomposition(
+        return plot_gamcore_decomposition(
+            self,
             x,
             y,
             n_grid=n_grid,
@@ -675,12 +696,13 @@ def _solve_constrained(
     fit_intercept: bool,
     max_iter: int = 100,
     tol: float = 1e-4,
+    weight_scale: float = 1.0,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     m = R.shape[1]
     coef = np.ones(m) * np.sqrt(np.finfo(float).eps)
     for _ in range(max_iter):
         blocks = [
-            t.build_constraint_penalty(coef[s:e])
+            t.build_constraint_penalty(coef[s:e], weight_scale=weight_scale)
             if isinstance(t, _SplineTerm)
             else np.zeros((t.n_coefs, t.n_coefs))
             for t, (s, e) in zip(terms, coef_slices)

@@ -112,7 +112,7 @@ def plot_gamcore_decomposition(
         ax_overall.plot(range(len(unique_lvls)), model.predict(x_lvls), "C0o-", lw=2, label="GAM fit")
         ax_overall.set_xticks(range(len(unique_lvls)))
         ax_overall.set_xticklabels(unique_lvls, fontsize=8)
-    ax_overall.set(xlabel=_fname(first_feat) if p_predictors > 1 else "x", ylabel="y", title=model._overall_plot_title())
+    ax_overall.set(xlabel=_fname(first_feat) if (feature_names or p_predictors > 1) else "x", ylabel="y", title=model._overall_plot_title())
     ax_overall.legend(fontsize=7, loc="best")
 
     for i, term in enumerate(model._terms):

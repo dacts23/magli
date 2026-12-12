@@ -8,9 +8,10 @@ from typing import Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _validate_xyw
+from .._base import _check_univariate_x, _validate_xyw
+from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
 from ._gam import GAMCore
-from ._terms import _WoodSplineTerm
+from ._terms import _WoodSplineTerm, _default_spline_m_1d
 
 
 class LinGAM(GAMCore):
@@ -44,7 +45,7 @@ class LinGAM(GAMCore):
 
     def __init__(
         self,
-        n_splines: int = 10,
+        n_splines: Optional[int] = None,
         lam: Optional[float] = None,
         spline_order: int = 3,
         constraint: Optional[str] = None,
@@ -54,23 +55,25 @@ class LinGAM(GAMCore):
         method: str = "REML",
         gamma: float = 1.0,
     ) -> None:
-        if k is not None:
-            n_splines = int(k)
-        if sp is not None:
-            lam = float(sp)
+        if n_splines is not None and k is not None:
+            raise ValueError("Specify only one of 'n_splines' or 'k', not both.")
+        if lam is not None and sp is not None:
+            raise ValueError("Specify only one of 'lam' or 'sp', not both.")
+        n_splines_val = int(k if k is not None else (10 if n_splines is None else n_splines))
+        lam_arg = sp if sp is not None else lam
 
-        if constraint == "periodic":
+        if constraint == "periodic" and bs.lower() not in ("cc", "cp"):
             bs = "cc"
-        elif constraint is not None:
+        elif constraint is not None and constraint != "periodic":
             raise ValueError(
                 f"Unsupported constraint '{constraint}' for Wood backend. "
                 "Wood backend natively supports 'periodic' (bs='cc'). For soft shape "
                 "constraints (monotonicity, convexity), use magli.eilers.LinGAM."
             )
 
-        if n_splines < 3:
+        if n_splines_val < 3:
             raise ValueError("n_splines (k) must be at least 3.")
-        if lam is not None and (not np.isfinite(float(lam)) or float(lam) < 0):
+        if lam_arg is not None and (not np.isfinite(float(lam_arg)) or float(lam_arg) < 0):
             raise ValueError(
                 "Smoothing parameter 'lam' / 'sp' must be finite and non-negative."
             )
@@ -80,21 +83,23 @@ class LinGAM(GAMCore):
         self.knots_: Optional[np.ndarray] = None
 
         bs_lower = bs.lower()
-        m_param = (
-            (int(spline_order), 2)
-            if bs_lower in ("bs", "b")
-            else (int(spline_order) - 1, 2)
-            if bs_lower in ("ps", "cp")
-            else None
-        )
-        lam_val = float(lam) if lam is not None else None
+        m_param = _default_spline_m_1d(bs_lower, int(spline_order))
+        lam_val = float(lam_arg) if lam_arg is not None else None
         super().__init__(
-            f"s(0, k={int(n_splines)}, bs={bs_lower!r}, sp={lam_val!r}, m={m_param!r})",
+            f"s(0, k={n_splines_val}, bs={bs_lower!r}, sp={lam_val!r}, m={m_param!r})",
             method=method,
             gamma=gamma,
             fit_intercept=True,
             spline_order=int(spline_order),
         )
+
+    @property
+    def formula(self) -> str:
+        return f"s(0, k={self.n_splines}, bs={self.bs!r}, sp={self.lam!r}, m={self._term.m!r})"
+
+    @formula.setter
+    def formula(self, _val: str) -> None:
+        pass
 
     @property
     def _term(self) -> _WoodSplineTerm:
@@ -174,8 +179,8 @@ class LinGAM(GAMCore):
             self.edge_knots_ = None
         meta = self._term._meta
         xp = meta.get("xp") if meta.get("xp") is not None else meta.get("knots")
-        if xp is None:
-            xp = meta.get("Xu")
+        if xp is None and meta.get("Xu") is not None:
+            xp = np.asarray(meta["Xu"], dtype=float) + float(meta.get("shift", 0.0))
         self.knots_ = (
             np.asarray(xp)
             if xp is not None
@@ -210,6 +215,7 @@ class LinGAM(GAMCore):
         self : LinGAM
             Fitted model instance.
         """
+        _check_univariate_x(x)
         super().fit(x, y, weights=weights)
         if weights is not None:
             w_arr = np.asarray(weights, dtype=float).ravel()
@@ -253,6 +259,7 @@ class LinGAM(GAMCore):
         gamma = self.gamma if gamma is None else float(gamma)
         if not np.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
+        _check_univariate_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
         x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
         if self.bs == "re":
@@ -268,7 +275,7 @@ class LinGAM(GAMCore):
                 )
             ]
         lam_list = (
-            [None]
+            (list(self._term._user_sp[:1]) if self._term._user_sp is not None else [None])
             if lam is None
             else [float(v) for v in np.atleast_1d(lam)]
         )
@@ -277,7 +284,11 @@ class LinGAM(GAMCore):
         if any(v is not None and (not np.isfinite(v) or v < 0.0) for v in lam_list):
             raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
 
-        crit_key = "GCV" if len(k_list) > 1 else "score"
+        crit_key = (
+            "GCV"
+            if (len(k_list) > 1 or (len(lam_list) > 1 and any(v == 0.0 for v in lam_list)))
+            else "score"
+        )
         best_score = np.inf
         best_cand: Optional[LinGAM] = None
         last_err: Optional[Exception] = None
@@ -344,8 +355,8 @@ class LinGAM(GAMCore):
     ) -> Tuple:
         """Plot basis decomposition, coefficients, and overall fit."""
         if self.bs == "re":
-            return self._plot_gamcore_decomposition(
-                x, y, n_grid=n_grid, extrap_frac=0.0, figsize=figsize
+            return plot_gamcore_decomposition(
+                self, x, y, n_grid=n_grid, extrap_frac=0.0, figsize=figsize
             )
         k_smooth = self._term.n_coefs
         fit_title = (
@@ -353,7 +364,8 @@ class LinGAM(GAMCore):
             if show_weighted
             else "Overall Model Fit"
         )
-        return self._plot_lingam_decomposition(
+        return plot_lingam_decomposition(
+            self,
             x,
             y,
             k_smooth=k_smooth,

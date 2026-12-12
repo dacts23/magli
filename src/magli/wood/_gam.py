@@ -11,6 +11,7 @@ from numpy.typing import ArrayLike
 
 from .._base import _GAMBase, _validate_xyw
 from .._formula import parse_formula
+from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
 from ._terms import (
     _WoodFactorTerm,
@@ -207,6 +208,19 @@ class GAMCore(_GAMBase):
             raise ValueError(
                 f"Unrecognised kwargs for gridsearch(): {list(kwargs.keys())}"
             )
+        supplied_grids = [
+            name
+            for name, val in (
+                ("n_splines_grids", n_splines_grids),
+                ("n_splines", n_splines),
+                ("k", k_kw),
+            )
+            if val is not None
+        ]
+        if len(supplied_grids) > 1:
+            raise ValueError(
+                f"Specify only one of {', '.join(supplied_grids)}, not multiple."
+            )
         gamma = self.gamma if gamma is None else float(gamma)
         if not np.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
@@ -295,7 +309,10 @@ class GAMCore(_GAMBase):
                 for i, cfg in enumerate(configs_copy):
                     if i in k_by_term:
                         k_val = k_by_term[i]
-                        cfg["kwargs"] = {**cfg.get("kwargs", {}), "k": k_val}
+                        term_kw = dict(cfg.get("kwargs", {}))
+                        term_kw.pop("n_splines", None)
+                        term_kw["k"] = k_val
+                        cfg["kwargs"] = term_kw
                         cache_key: Tuple[int, Optional[int]] = (i, k_val)
                         if cache_key not in term_cache:
                             built = instantiate_wood_terms(
@@ -354,7 +371,8 @@ class GAMCore(_GAMBase):
         feature_names: Optional[List[str]] = None,
     ) -> Tuple:
         """Plot partial dependence for all terms in the GAM."""
-        return self._plot_gamcore_decomposition(
+        return plot_gamcore_decomposition(
+            self,
             x,
             y,
             n_grid=n_grid,

@@ -4,7 +4,7 @@ from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
-from .._base import _khatri_rao, _kron_blocks, _kron_sum
+from .._base import _khatri_rao, _kron_blocks, _kron_sum, _pop_alias
 from ._bspline import b_spline_basis
 from ._penalty import (
     circular_second_diff_penalty,
@@ -102,9 +102,16 @@ class _SplineTerm(_Term):
     def has_shape_constraint(self) -> bool:
         return self.constraint in _SHAPE_CONSTRAINTS
 
-    def build_constraint_penalty(self, coef_sub: np.ndarray) -> np.ndarray:
+    def build_constraint_penalty(
+        self, coef_sub: np.ndarray, weight_scale: float = 1.0
+    ) -> np.ndarray:
         if self.constraint in _SHAPE_CONSTRAINTS:
-            return shape_constraint_penalty(coef_sub, self.constraint)
+            return shape_constraint_penalty(
+                coef_sub,
+                self.constraint,
+                lam_con=1e9 * weight_scale,
+                l2_con=1e-3 * weight_scale,
+            )
         return np.zeros((self.n_coefs, self.n_coefs))
 
     def penalty_bases(self) -> List[Tuple[np.ndarray, int]]:
@@ -295,8 +302,8 @@ def instantiate_terms(
 
         if t == 's':
             term_order = kw.pop('spline_order', spline_order)
-            k_val = kw.pop('n_splines', kw.pop('k', None))
-            lam_val = kw.pop('lam', kw.pop('sp', None))
+            k_val = _pop_alias(kw, 'n_splines', 'k')
+            lam_val = _pop_alias(kw, 'lam', 'sp')
             terms.append(_SplineTerm(
                 feats[0],
                 k_val if k_val is not None else 10,
@@ -306,8 +313,8 @@ def instantiate_terms(
             ))
         elif t == 'te':
             term_order = kw.pop('spline_order', spline_order)
-            k_val = kw.pop('n_splines', kw.pop('k', None))
-            lam_val = kw.pop('lam', kw.pop('sp', None))
+            k_val = _pop_alias(kw, 'n_splines', 'k')
+            lam_val = _pop_alias(kw, 'lam', 'sp')
             terms.append(_TensorTerm(
                 feats,
                 k_val if k_val is not None else 5,
@@ -315,14 +322,14 @@ def instantiate_terms(
                 term_order,
             ))
         elif t == 'f':
-            lam_val = kw.pop('lam', kw.pop('sp', None))
+            lam_val = _pop_alias(kw, 'lam', 'sp')
             terms.append(_FactorTerm(
                 feats[0],
                 lam_val if lam_val is not None else 1.0,
                 kw.pop('coding', 'one-hot'),
             ))
         elif t == 'l':
-            lam_val = kw.pop('lam', kw.pop('sp', None))
+            lam_val = _pop_alias(kw, 'lam', 'sp')
             terms.append(_LinearTerm(
                 feats[0],
                 lam_val if lam_val is not None else 0.0,

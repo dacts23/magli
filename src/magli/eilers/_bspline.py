@@ -37,10 +37,11 @@ def b_spline_basis(
     K = n_splines
     k = spline_order
 
-    if K <= k:
+    min_k = max(k + 1, 2 * k) if periodic else k + 1
+    if K < min_k:
         raise ValueError(
-            f"n_splines ({K}) must be greater than spline_order ({k}). "
-            f"Use at least {k + 1}."
+            f"n_splines ({K}) must be at least {min_k} for spline_order ({k})"
+            + (" with periodic=True." if periodic else ".")
         )
 
     offset = edge_knots[0]

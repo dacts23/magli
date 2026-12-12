@@ -5,6 +5,8 @@ from typing import Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
+from .._base import _check_univariate_x
+from .._plotting import plot_lingam_decomposition
 from ._gam import GAMCore
 from ._terms import _SplineTerm
 
@@ -30,25 +32,37 @@ class LinGAM(GAMCore):
 
     def __init__(
         self,
-        n_splines: int = 10,
-        lam: float = 1.0,
+        n_splines: Optional[int] = None,
+        lam: Optional[float] = None,
         spline_order: int = 3,
         constraint: Optional[str] = None,
         k: Optional[int] = None,
         sp: Optional[float] = None,
     ) -> None:
-        if k is not None:
-            n_splines = int(k)
-        if sp is not None:
-            lam = float(sp)
-        lam_f = float(lam)
+        if n_splines is not None and k is not None:
+            raise ValueError("Specify only one of 'n_splines' or 'k', not both.")
+        if lam is not None and sp is not None:
+            raise ValueError("Specify only one of 'lam' or 'sp', not both.")
+        n_splines_val = int(k if k is not None else (10 if n_splines is None else n_splines))
+        lam_f = float(sp if sp is not None else (1.0 if lam is None else lam))
         if not np.isfinite(lam_f) or lam_f < 0:
             raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
         super().__init__(
-            f"s(0, n_splines={int(n_splines)}, lam={lam_f!r}, constraint={constraint!r})",
+            f"s(0, n_splines={n_splines_val}, lam={lam_f!r}, constraint={constraint!r})",
             spline_order=int(spline_order),
             fit_intercept=True,
         )
+
+    @property
+    def formula(self) -> str:
+        return (
+            f"s(0, n_splines={self.n_splines}, lam={self.lam!r}, "
+            f"constraint={self.constraint!r})"
+        )
+
+    @formula.setter
+    def formula(self, _val: str) -> None:
+        pass
 
     @property
     def _term(self) -> _SplineTerm:
@@ -140,6 +154,16 @@ class LinGAM(GAMCore):
         cons = f", constraint='{self.constraint}'" if self.constraint else ""
         return f"LinGAM Diagnostics (K={self.n_splines}, lam={self.lam:.4f}{cons})"
 
+    def fit(
+        self,
+        x: ArrayLike,
+        y: ArrayLike,
+        weights: Optional[ArrayLike] = None,
+    ) -> "LinGAM":
+        _check_univariate_x(x)
+        super().fit(x, y, weights=weights)
+        return self
+
     def gridsearch(
         self,
         x: ArrayLike,
@@ -174,6 +198,7 @@ class LinGAM(GAMCore):
         self : LinGAM
             Fitted optimal model.
         """
+        _check_univariate_x(x)
         nsp = [np.atleast_1d(n_splines)] if n_splines is not None else None
         lam_g = np.atleast_1d(lam) if lam is not None else None
         super().gridsearch(
@@ -195,7 +220,8 @@ class LinGAM(GAMCore):
         figsize: Tuple[int, int] = (16, 5),
     ) -> Tuple:
         cons_str = f", constraint='{self.constraint}'" if self.constraint else ""
-        return self._plot_lingam_decomposition(
+        return plot_lingam_decomposition(
+            self,
             x,
             y,
             k_smooth=self.n_coefs,

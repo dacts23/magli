@@ -8,11 +8,24 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
 
-from ._plotting import (
-    plot_diagnostics as _plot_diagnostics_fn,
-    plot_gamcore_decomposition as _plot_gamcore_decomposition_fn,
-    plot_lingam_decomposition as _plot_lingam_decomposition_fn,
-)
+from ._plotting import plot_diagnostics as _plot_diagnostics_fn
+
+
+def _pop_alias(kw: Dict[str, Any], primary: str, alias: str, default: Any = None) -> Any:
+    """Pop either primary or alias from kw, raising ValueError if both are present."""
+    if primary in kw and alias in kw:
+        raise ValueError(f"Specify only one of '{primary}' or '{alias}', not both.")
+    return kw.pop(primary) if primary in kw else kw.pop(alias, default)
+
+
+def _check_univariate_x(x: ArrayLike) -> None:
+    """Reject multi-column 2D inputs passed to single-term LinGAM models."""
+    x_arr = np.asarray(x)
+    if x_arr.ndim == 2 and x_arr.shape[1] != 1:
+        raise ValueError(
+            f"LinGAM expects 1D or single-column (n, 1) input, got shape {x_arr.shape}. "
+            "Use GAMCore for multi-feature models."
+        )
 
 
 def _validate_weights(
@@ -846,54 +859,6 @@ class _GAMBase:
         ]
         c_info = f"  constraints: {', '.join(constrained)}" if constrained else ""
         return f"GAM Fit  (GCV={s['GCV']:.3f}, EDF={s['edof']:.1f}, n={s['n_samples']}){c_info}"
-
-    def _plot_gamcore_decomposition(
-        self,
-        x: ArrayLike,
-        y: ArrayLike,
-        n_grid: int = 200,
-        extrap_frac: float = 0.0,
-        figsize: Optional[Tuple[int, int]] = None,
-        feature_names: Optional[List[str]] = None,
-    ) -> Tuple[Any, np.ndarray]:
-        return _plot_gamcore_decomposition_fn(
-            self,
-            x,
-            y,
-            n_grid=n_grid,
-            extrap_frac=extrap_frac,
-            figsize=figsize,
-            feature_names=feature_names,
-        )
-
-    def _plot_lingam_decomposition(
-        self,
-        x: ArrayLike,
-        y: ArrayLike,
-        k_smooth: int,
-        prefix: str,
-        basis_title: str,
-        fit_title: str,
-        suptitle: str,
-        knots: Optional[np.ndarray] = None,
-        show_weighted: bool = False,
-        n_grid: int = 300,
-        figsize: Tuple[int, int] = (16, 5),
-    ) -> Tuple[Any, np.ndarray]:
-        return _plot_lingam_decomposition_fn(
-            self,
-            x,
-            y,
-            k_smooth=k_smooth,
-            prefix=prefix,
-            basis_title=basis_title,
-            fit_title=fit_title,
-            suptitle=suptitle,
-            knots=knots,
-            show_weighted=show_weighted,
-            n_grid=n_grid,
-            figsize=figsize,
-        )
 
     def plot_diagnostics(
         self,
