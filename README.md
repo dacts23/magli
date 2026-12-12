@@ -6,20 +6,15 @@
 
 ---
 
-## Which Engine Should I Use?
+## Backend Guides
 
-`magli` provides two complementary statistical engines via explicit submodules:
+### `magli.wood`
 
-| Feature / Goal | **`magli.wood`** | **`magli.eilers`** |
-| :--- | :--- | :--- |
-| **Smoothing parameter ($\lambda$)** | **Continuous REML or GCV optimization** (automatic during `.fit()`, no grid search needed) | **Discrete GCV grid search** over candidate $(\lambda, K)$ pairs |
-| **Basis function suite** | Thin plate (`tp`, `ts`), Cubic (`cr`, `cs`), Cyclic (`cc`), P-splines (`ps`, `cp`), B-splines (`bs`), Random effects (`re`) | Uniform B-splines (`bs`) with linear extrapolation |
-| **Statistical summaries** | Full summary tables with **approximate F-tests and p-values** (Wood 2013) | Basic statistics (EDF, GCV, deviance explained) |
-| **Shape constraints** | Periodic boundaries via cyclic bases (`cc`, `cp`) | **Soft constraints**: `mono_inc`, `mono_dec`, `convex`, `concave`, `periodic` |
-| **Observation weights** | Weighted penalized least-squares (`weights=...`) | Weighted penalized least-squares (`weights=...`) |
+Wood's engine provides thin plate, cubic, cyclic, P-spline, B-spline, and random-effect bases; automatic REML/GCV smoothing optimization; and summary tables with approximate F-tests and p-values. Follow the [interactive Wood guide](https://dacts23.github.io/magli/dashboard/#/wood/workflow) or read the [Wood mathematical chapter](https://dacts23.github.io/magli/math/wood.html).
 
-* **Use `wood`** for general regression, automatic parameter tuning, hypothesis testing, and maximum flexibility in basis types (equivalent to R's `mgcv`).
-* **Use `eilers`** when you have physical domain constraints (e.g. monotonicity or convexity) or want explicit B-spline grid sweeps.
+### `magli.eilers`
+
+The Eilers & Marx engine provides uniform B-splines, difference penalties, GCV grid search, observation weights, and soft monotonicity, convexity, concavity, and periodic constraints. Follow the [interactive Eilers & Marx guide](https://dacts23.github.io/magli/dashboard/#/eilers/workflow) or read the [Eilers & Marx mathematical chapter](https://dacts23.github.io/magli/math/eilers.html).
 
 ---
 

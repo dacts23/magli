@@ -173,7 +173,7 @@ export default [
     explanation: [
       "In the mixed-model interpretation, the penalty acts as a Gaussian coefficient prior. REML integrates over those coefficients while accounting for unpenalized fixed-effect directions.",
       "The criterion combines penalized fit, estimated scale, log determinants of H, and the positive-eigenvalue determinant of the penalty. Null-space directions require careful treatment because their prior is improper.",
-      "The backend seeds L-BFGS-B from a coarse grid and optimizes ρ = log λ with analytic gradients. The log transform enforces positivity while leaving the optimizer unconstrained.",
+      "The backend starts L-BFGS-B from a diagonal scale heuristic and optimizes ρ = log λ over [−15, 25] with analytic gradients. If that optimum lands near a boundary, it retries from a coarse grid and keeps the better result.",
     ],
     equation: "\\rho=\\log\\lambda,\\qquad \\hat{\\boldsymbol\\rho}=\\arg\\min_{\\boldsymbol\\rho}\\ell_r(e^{\\boldsymbol\\rho})",
     symbols: [

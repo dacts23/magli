@@ -627,12 +627,12 @@ which is notorious for flat minima and occasional near-zero
 
 **Optimising in log space.**  :math:`\lambda` must be positive, so the
 backend optimises :math:`\rho = \log\lambda` (unconstrained, with
-:math:`\lambda = e^\rho`) over the range :math:`\rho \in [-15, 15]`:
-i.e. :math:`\lambda` between roughly :math:`3\times10^{-7}` and
-:math:`3\times10^{6}`.  Both single- and multi-penalty models use
-L-BFGS-B with exact **analytic gradients** (``jac=True``), seeded from the
-best point on a coarse initial grid :math:`\rho_0 \in \{-8, -4, 0, 4, 8\}`
-to avoid flat-tail trapping.  Because the envelope theorem cancels
+:math:`\lambda = e^\rho`) over the range :math:`\rho \in [-15, 25]`.
+Both single- and multi-penalty models use L-BFGS-B with exact **analytic
+gradients** (``jac=True``), initialized from a diagonal scale heuristic.
+If that optimum lies near a boundary, the backend retries from a coarse grid
+:math:`\rho_0 \in \{-8, -4, 0, 4, 8\}` and keeps the better result.
+Because the envelope theorem cancels
 the implicit :math:`\partial\hat{\boldsymbol{\beta}}/\partial\rho_j` terms in
 :math:`\partial D_p / \partial\rho_j = \lambda_j \hat{\boldsymbol{\beta}}^\top S_j \hat{\boldsymbol{\beta}}`,
 both the REML and GCV gradients fall out of the existing Cholesky factor

@@ -112,7 +112,10 @@ def _eilers(dataset):
     optimum = min(fits, key=lambda state: state["gcv"])
 
     best = EilersLinGAM(n_splines=optimum["k"], lam=optimum["lam"]).fit(x, y)
-    basis = _bsplines(GRID, count=optimum["k"])
+    basis = best._terms[0].build_columns(GRID.reshape(-1, 1))
+    spline_coefficients = best.coef_[:-1]
+    partial_dependence = best.partial_dependence(0, GRID)
+    np.testing.assert_allclose(basis @ spline_coefficients, partial_dependence)
 
     small_x = x[:12]
     small_y = y[:12]
@@ -161,7 +164,9 @@ def _eilers(dataset):
             "basis": {
                 "grid": _values(GRID),
                 "columns": _values(basis),
-                "coefficients": _values(best.coef_),
+                "coefficients": _values(spline_coefficients),
+                "intercept": float(best.intercept_),
+                "partial_dependence": _values(partial_dependence),
             },
             "fits": fits,
             "optimum": optimum,

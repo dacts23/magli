@@ -65,3 +65,10 @@ def test_wood_reml_curve_contains_real_fitted_states():
     np.testing.assert_array_less(
         states["inference"]["prediction"], states["inference"]["upper"]
     )
+
+
+def test_eilers_basis_reconstructs_the_magli_partial_effect():
+    basis = dashboard_data.generate_all()["eilers"]["states"]["basis"]
+    reconstructed = np.asarray(basis["columns"]) @ np.asarray(basis["coefficients"])
+    np.testing.assert_allclose(reconstructed, basis["partial_dependence"], rtol=1e-10, atol=1e-10)
+    assert np.asarray(basis["columns"]).shape[1] == len(basis["coefficients"])

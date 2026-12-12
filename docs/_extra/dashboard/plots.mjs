@@ -415,16 +415,7 @@ export function mountVisual(container, visual, data) {
     conditioning: () => conditioningModel(container),
     basis: () => basisModel(container, data),
     workflow: () => workflowModel(container, visual),
-    "eilers-basis": () => {
-      const transformed = {
-        ...data,
-        states: {
-          ...data.states,
-          basis: { ...data.states.basis, coefficients: data.states.basis.coefficients.slice(1) },
-        },
-      };
-      basisModel(container, transformed);
-    },
+    "eilers-basis": () => basisModel(container, data),
     penalty: () => penaltyModel(container, data),
     solver: () => solverModel(container, visual, data),
     "fit-explorer": () => fitExplorer(container, data, visual),

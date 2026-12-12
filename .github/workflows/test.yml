@@ -48,7 +48,10 @@ jobs:
           pip install .[docs]
 
       - name: Test dashboard routing and lesson contracts
-        run: node --test tests/dashboard_app.test.mjs
+        run: |
+          node docs/render_dashboard_fallback.mjs
+          git diff --exit-code docs/_extra/dashboard/index.html
+          node --test tests/dashboard_app.test.mjs tests/dashboard_static.test.mjs
 
       - name: Build Sphinx documentation
         run: sphinx-build -b html -W docs docs/_build/html

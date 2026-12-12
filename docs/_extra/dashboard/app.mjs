@@ -188,7 +188,7 @@ function navMarkup(guide, lessons, currentId, completed) {
   return `<aside class="lesson-sidebar">
     <p class="eyebrow">Your learning path</p><h2>${GUIDES[guide].shortTitle}</h2>
     <div class="sidebar-progress">${done.length} of ${lessons.length} marked complete<div class="progress-track"><span style="width:${(done.length / lessons.length) * 100}%"></span></div></div>
-    <nav class="lesson-nav" aria-label="Guide lessons">${lessons.map((lesson, index) => `<a class="lesson-link ${done.includes(lesson.id) ? "done" : ""}" href="${routeFor(guide, lesson.id)}" ${lesson.id === currentId ? 'aria-current="page"' : ""}><span class="lesson-number">${done.includes(lesson.id) ? "✓" : index + 1}</span><span>${escapeHtml(lesson.title)}</span></a>`).join("")}</nav>
+    <nav class="lesson-nav" aria-label="Guide lessons">${lessons.map((lesson, index) => `<a class="lesson-link ${done.includes(lesson.id) ? "done" : ""}" href="${routeFor(guide, lesson.id)}" aria-label="${escapeHtml(lesson.title)}${done.includes(lesson.id) ? " (completed)" : ""}" ${lesson.id === currentId ? 'aria-current="page"' : ""}><span class="lesson-number">${done.includes(lesson.id) ? "✓" : index + 1}</span><span>${escapeHtml(lesson.title)}</span></a>`).join("")}</nav>
     <a class="reference-link" href="${GUIDES[guide].reference}">Read the reference chapter ↗</a>
   </aside>`;
 }
@@ -268,7 +268,8 @@ function bindLesson(guide, lessons, lesson, data) {
 
 async function renderRoute() {
   const app = document.getElementById("app");
-  const { guide, lessonId } = parseRoute(window.location.hash);
+  const requestedHash = window.location.hash;
+  const { guide, lessonId } = parseRoute(requestedHash);
   if (guide === "home") {
     app.innerHTML = homeMarkup();
     document.title = "Learn GAMs from the ground up · magli";
@@ -278,6 +279,7 @@ async function renderRoute() {
   app.innerHTML = loadingMarkup(guide);
   try {
     const { lessons, data } = await loadGuide(guide);
+    if (window.location.hash !== requestedHash) return;
     const lesson = lessons.find((item) => item.id === lessonId) || lessons[0];
     if (lesson.id !== lessonId) {
       window.location.replace(routeFor(guide, lesson.id));
@@ -288,6 +290,7 @@ async function renderRoute() {
     bindLesson(guide, lessons, lesson, data);
     typesetMath();
   } catch (error) {
+    if (window.location.hash !== requestedHash) return;
     guideCache.delete(guide);
     app.innerHTML = `<article class="error-card"><p class="eyebrow">Could not open this lesson</p><h1>Something did not load</h1><p>${escapeHtml(error.message)}</p><p>Serve the built documentation over HTTP rather than opening the HTML file directly, then try again.</p><p><a class="button" href="#/">Return to learning home</a> <a class="button secondary" href="../index.html">Open documentation</a></p></article>`;
   }

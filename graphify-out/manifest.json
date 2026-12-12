@@ -252,9 +252,9 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1797050153.7461295,
-    "seen": 1797050775.607586,
-    "ast_hash": "1c4a083df95abc852b2ce69eff864274",
+    "mtime": 1797051421.2468598,
+    "seen": 1797051897.3709924,
+    "ast_hash": "f66d39b553a08540969d9f410c2fb2a8",
     "semantic_hash": ""
   },
   "docs/api.rst": {
@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "docs/gridsearch.rst": {
-    "mtime": 1797049226.9998913,
-    "seen": 1797050775.6076028,
-    "ast_hash": "a5e7d65f038a3ae6595db964c0fc5ab0",
+    "mtime": 1797051421.2468598,
+    "seen": 1797051897.3710084,
+    "ast_hash": "536ca909b27e336cfb8ea076f38f598a",
     "semantic_hash": ""
   },
   "docs/index.rst": {
@@ -336,9 +336,9 @@
     "semantic_hash": ""
   },
   "docs/math/wood.rst": {
-    "mtime": 1797050163.8820133,
-    "seen": 1797050775.6076105,
-    "ast_hash": "41a83dca6d6fadb5de4123fb77dbddc0",
+    "mtime": 1797051421.2468598,
+    "seen": 1797051897.3710165,
+    "ast_hash": "e9858874aceb7df643d557a0728166fb",
     "semantic_hash": ""
   },
   "docs/quickstart.rst": {
@@ -426,9 +426,9 @@
     "semantic_hash": "1ccfd4a1f625e194b2410497d180b31b"
   },
   ".github/workflows/test.yml": {
-    "mtime": 1797050153.7640626,
-    "seen": 1797050775.6074722,
-    "ast_hash": "eec884fd30c4247281be7bcf5c70c851",
+    "mtime": 1797051557.7830975,
+    "seen": 1797051897.370888,
+    "ast_hash": "be04d2e9cc4b61e126c52d1e1cf8be87",
     "semantic_hash": ""
   },
   "tests/test_blind_spot_parity.py": {
@@ -444,9 +444,9 @@
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/app.mjs": {
-    "mtime": 1797050280.5674324,
-    "seen": 1797050775.6074822,
-    "ast_hash": "8154e6360922cd06ad7e71f5b1337117",
+    "mtime": 1797051461.1286068,
+    "seen": 1797051897.370898,
+    "ast_hash": "c127ef242cd5dba7bf81964170d752a0",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/content/eilers.mjs": {
@@ -462,39 +462,39 @@
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/content/wood.mjs": {
-    "mtime": 1797049993.321406,
-    "seen": 1797050775.607488,
-    "ast_hash": "05d10918d16e2633a45f001c39afb718",
+    "mtime": 1797051421.2468598,
+    "seen": 1797051897.370904,
+    "ast_hash": "d7b8dbdb222d25b12388ffde10cd389b",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/data/eilers.json": {
-    "mtime": 1797049461.4208026,
-    "seen": 1797050775.60749,
-    "ast_hash": "41a7c8e021bc4a08896b132fd9206905",
+    "mtime": 1797051817.6522658,
+    "seen": 1797051897.3709056,
+    "ast_hash": "eb376f038290797dafeacad4738a8f45",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/data/foundations.json": {
-    "mtime": 1797049461.408985,
-    "seen": 1797050775.6074915,
+    "mtime": 1797051817.6507587,
+    "seen": 1797051897.3709073,
     "ast_hash": "c4307425cdbadd39dcff0786e8b31f9a",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/data/wood.json": {
-    "mtime": 1797049461.4218178,
-    "seen": 1797050775.6074936,
+    "mtime": 1797051817.6522658,
+    "seen": 1797051897.370909,
     "ast_hash": "bf54f0ad481a3269215fbb55362d308d",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/plots.mjs": {
-    "mtime": 1797050367.2251093,
-    "seen": 1797050775.6074953,
-    "ast_hash": "81ec983112a74058931638c797e37e87",
+    "mtime": 1797051389.113562,
+    "seen": 1797051897.3709104,
+    "ast_hash": "812df16dd6ae9cf4ad12c47470c8f23a",
     "semantic_hash": ""
   },
   "docs/generate_dashboard_data.py": {
-    "mtime": 1797049455.130826,
-    "seen": 1797050775.6074998,
-    "ast_hash": "538c0f1211b2144a88fe3a9e99782959",
+    "mtime": 1797051382.7862713,
+    "seen": 1797051897.3709137,
+    "ast_hash": "f7e52199193e6a585a26632481873fa0",
     "semantic_hash": ""
   },
   "tests/dashboard_app.test.mjs": {
@@ -504,15 +504,15 @@
     "semantic_hash": ""
   },
   "tests/test_dashboard_data.py": {
-    "mtime": 1797049412.1820462,
-    "seen": 1797050775.607578,
-    "ast_hash": "e5f68070bfd275d2b167524af4effb7e",
+    "mtime": 1797051305.058226,
+    "seen": 1797051897.3709826,
+    "ast_hash": "b13849e721e47f14964dec196e6eb25c",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/index.html": {
-    "mtime": 1797049654.454252,
-    "seen": 1797050775.6075876,
-    "ast_hash": "bed8f8d6b2f32ea8d85a706e6bcc8a5e",
+    "mtime": 1797051774.8202088,
+    "seen": 1797051897.3709939,
+    "ast_hash": "e7a056daec6865527701b05ad49f5c54",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-12-11-interactive-learning-dashboard.md": {
@@ -525,6 +525,24 @@
     "mtime": 1797049031.1328282,
     "seen": 1797050775.607615,
     "ast_hash": "7dd50118b3b38ad092a919a230c05850",
+    "semantic_hash": ""
+  },
+  "docs/render_dashboard_fallback.mjs": {
+    "mtime": 1797051763.9934888,
+    "seen": 1797051897.3709164,
+    "ast_hash": "896654c1b55c235ee9b4761027a60de0",
+    "semantic_hash": ""
+  },
+  "tests/dashboard_static.test.mjs": {
+    "mtime": 1797051763.8602083,
+    "seen": 1797051897.3709779,
+    "ast_hash": "87b70c5b6403cfd31cb5fb016886ff76",
+    "semantic_hash": ""
+  },
+  "HANDOFF.md": {
+    "mtime": 1797051618.451493,
+    "seen": 1797051897.3709908,
+    "ast_hash": "bb56e9b663b97b57b0f92302a5d6495a",
     "semantic_hash": ""
   }
 }
