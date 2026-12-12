@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Learn generalized additive models, regression, linear algebra, and magli's Eilers and Wood workflows through interactive visual lessons.">
+  <title>Learn GAMs from the ground up · magli</title>
+  <link rel="stylesheet" href="./dashboard.css">
+  <script>
+    window.MathJax = {
+      tex: { inlineMath: [["\\(", "\\)"]], displayMath: [["\\[", "\\]"]] },
+      options: { enableMenu: false },
+      startup: { typeset: false }
+    };
+  </script>
+  <script async src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#app">Skip to lesson</a>
+  <header class="site-header">
+    <a class="brand" href="#/" aria-label="magli learning home">
+      <span class="brand-mark" aria-hidden="true">m</span>
+      <span><strong>magli</strong><small>visual learning lab</small></span>
+    </a>
+    <nav class="header-actions" aria-label="Application links">
+      <a href="../index.html">Documentation</a>
+      <button id="theme-toggle" class="icon-button" type="button" aria-label="Switch color theme" title="Switch color theme">◐</button>
+    </nav>
+  </header>
+  <main id="app" tabindex="-1">
+    <section class="loading-screen" aria-live="polite">
+      <span class="loading-mark" aria-hidden="true"></span>
+      <p>Preparing the learning lab…</p>
+    </section>
+  </main>
+  <noscript>
+    <article class="noscript-card">
+      <p class="eyebrow">A readable starting point</p>
+      <h1>How a GAM learns from data</h1>
+      <p>A generalized additive model predicts an outcome by adding an intercept and several learned smooth effects. Instead of forcing every relationship to be a straight line, it combines small basis functions and penalizes unnecessary wiggliness.</p>
+      <h2>Regression in one paragraph</h2>
+      <p>Regression chooses coefficients that make predictions close to observed responses. For least squares, closeness is measured by the sum of squared residuals—the vertical gaps between observations and predictions. Vectors collect numbers, matrices arrange them in rows and columns, and matrix multiplication forms weighted sums.</p>
+      <h2>Continue with executable lessons</h2>
+      <p>Enable JavaScript for the interactive plots and guided checkpoints. You can also use the <a href="../math/foundations.html">mathematical foundations</a>, the <a href="../math/eilers.html">Eilers &amp; Marx chapter</a>, or the <a href="../math/wood.html">Wood chapter</a>.</p>
+    </article>
+  </noscript>
+</body>
+</html>
