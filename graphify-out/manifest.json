@@ -468,21 +468,21 @@
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/data/eilers.json": {
-    "mtime": 1797052080.5327773,
-    "seen": 1797052182.9155622,
+    "mtime": 1797052357.6155653,
+    "seen": 1797052374.0786574,
     "ast_hash": "eb376f038290797dafeacad4738a8f45",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/data/foundations.json": {
-    "mtime": 1797052080.5250275,
-    "seen": 1797052182.9155638,
+    "mtime": 1797052357.6134453,
+    "seen": 1797052374.078659,
     "ast_hash": "c4307425cdbadd39dcff0786e8b31f9a",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/data/wood.json": {
-    "mtime": 1797052080.5348403,
-    "seen": 1797052182.9155653,
-    "ast_hash": "2b95e4ef4273dc8eea76e423aa5752ba",
+    "mtime": 1797052357.6155653,
+    "seen": 1797052374.0786612,
+    "ast_hash": "aeed37532e7228af9987c8a775373167",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/plots.mjs": {
@@ -492,9 +492,9 @@
     "semantic_hash": ""
   },
   "docs/generate_dashboard_data.py": {
-    "mtime": 1797052053.6219423,
-    "seen": 1797052182.9155703,
-    "ast_hash": "b6abdbefc1f1c570272c935cc9fa25a1",
+    "mtime": 1797052349.3564768,
+    "seen": 1797052374.0786667,
+    "ast_hash": "4442e76ca3e94d4dd2ebe7b95c153418",
     "semantic_hash": ""
   },
   "tests/dashboard_app.test.mjs": {
@@ -504,14 +504,14 @@
     "semantic_hash": ""
   },
   "tests/test_dashboard_data.py": {
-    "mtime": 1797052053.6507354,
-    "seen": 1797052182.9156296,
-    "ast_hash": "985ee0c6b8ca24f8a3230923e3a5e239",
+    "mtime": 1797052349.5070622,
+    "seen": 1797052374.078735,
+    "ast_hash": "d30d5e0e23af95581122f199c203ce91",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/index.html": {
-    "mtime": 1797052081.832092,
-    "seen": 1797052182.9156418,
+    "mtime": 1797052357.965661,
+    "seen": 1797052374.0787485,
     "ast_hash": "dafa372628c99194f341d4cb20231a3c",
     "semantic_hash": ""
   },

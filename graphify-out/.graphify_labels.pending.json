@@ -20,7 +20,7 @@
   "23": "Generalized Additive Models (GAMs)",
   "24": "_WoodSplineTerm",
   "25": "magli: Generalized Additive Models (GAMs) in Python",
-  "26": "_pirls_factors",
+  "26": "parse_formula",
   "30": "pytest",
   "31": "_SplineTerm",
   "32": "Review Focus",
@@ -31,7 +31,6 @@
   "37": "b_spline_basis",
   "38": "build_tp_basis",
   "39": "instantiate_wood_terms",
-  "40": "parse_formula",
   "41": "Unified Dispatch API (GAM / LinGAM / GAMCore)",
   "42": "GAMCore Additive Term Decomposition Plot",
   "43": "_pair_m"

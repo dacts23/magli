@@ -219,13 +219,19 @@ def _wood(dataset):
     small_x = x[:12]
     small_y = y[:12]
     spline = _bsplines(small_x, count=6)
-    X = np.column_stack([np.ones(small_x.size), spline])
+    C_small = np.ones((1, small_x.size)) @ spline
+    Q_small, _ = np.linalg.qr(C_small.T, mode="complete")
+    Z_small = Q_small[:, 1:]
+    spline_c = spline @ Z_small
+    X = np.column_stack([np.ones(small_x.size), spline_c])
     D = np.diff(np.eye(6), n=2, axis=0)
-    S = np.zeros((7, 7))
-    S[1:, 1:] = D.T @ D
+    S_c = Z_small.T @ (D.T @ D) @ Z_small
+    S = np.zeros((6, 6))
+    S[1:, 1:] = 0.5 * (S_c + S_c.T)
     _, R = np.linalg.qr(X, mode="reduced")
     lam = 0.5
-    H = R.T @ R + lam * S + np.finfo(float).eps * np.eye(7)
+    H = R.T @ R + lam * S
+    H = 0.5 * (H + H.T)
     L = np.linalg.cholesky(H)
     beta = np.linalg.solve(H, X.T @ small_y)
     np.testing.assert_allclose(H @ beta, X.T @ small_y, rtol=1e-8, atol=1e-8)

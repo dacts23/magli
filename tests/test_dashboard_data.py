@@ -65,6 +65,12 @@ def test_wood_reml_curve_contains_real_fitted_states():
     np.testing.assert_array_less(
         states["inference"]["prediction"], states["inference"]["upper"]
     )
+    solver = states["solver"]
+    R = np.asarray(solver["r"])
+    S = np.asarray(solver["penalty"])
+    L = np.asarray(solver["cholesky"])
+    assert np.min(np.diag(L)) > 1e-2
+    np.testing.assert_allclose(L @ L.T, R.T @ R + 0.5 * S, rtol=1e-10, atol=1e-10)
 
 
 def test_eilers_basis_reconstructs_the_magli_partial_effect():
