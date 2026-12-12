@@ -2,6 +2,8 @@ Examples
 ========
 
 This chapter collects end-to-end examples demonstrating common use cases.
+For interactive explanations of the underlying workflow, open the
+`visual learning dashboard <dashboard/index.html>`_.
 
 Runnable notebooks
 ------------------

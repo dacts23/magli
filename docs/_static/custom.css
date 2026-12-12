@@ -22,12 +22,25 @@ body {
 }
 
 /* Keep wide math and tables inside their containers instead of the page. */
-.math,
 .mathjax-wrapper,
-div.math {
+div.math,
+mjx-container[jax="CHTML"][display="true"] {
     max-width: 100%;
+    min-width: 0;
     overflow-x: auto;
     overflow-y: hidden;
+}
+
+div.math,
+mjx-container[jax="CHTML"][display="true"] {
+    display: block;
+}
+
+span.math {
+    display: inline-block;
+    max-width: 100%;
+    overflow-x: auto;
+    vertical-align: middle;
 }
 
 table.docutils {

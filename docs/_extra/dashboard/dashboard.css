@@ -113,6 +113,7 @@ button { color: inherit; }
 .lesson-number { display: grid; place-items: center; flex: 0 0 25px; height: 25px; border: 1px solid var(--line); border-radius: 50%; background: var(--surface); font-size: 11px; }
 .lesson-link.done .lesson-number { border-color: var(--success); background: var(--success); color: var(--surface); }
 .sidebar-progress { padding: 0 10px; margin: 20px 0 10px; color: var(--muted); font-size: 12px; }
+.reference-link { display: block; padding: 16px 10px 4px; color: var(--brand); font-size: 12px; }
 .progress-track { height: 5px; overflow: hidden; border-radius: 5px; background: var(--line); }
 .progress-track span { display: block; height: 100%; border-radius: inherit; background: var(--brand); }
 

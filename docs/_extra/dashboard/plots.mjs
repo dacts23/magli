@@ -34,8 +34,11 @@ function scatterSvg({ x, y, lines = [], residuals = false, basis = [], grid = nu
   const width = 620;
   const height = 310;
   const padding = 42;
+  const basisColumns = grid && basis.length === grid.length
+    ? basis[0].map((_, column) => basis.map((row) => row[column]))
+    : basis;
   const allX = [...x, ...(grid || [])];
-  const allY = [...y, ...lines.flatMap((line) => line.values), ...basis.flat()];
+  const allY = [...y, ...lines.flatMap((line) => line.values), ...basisColumns.flat()];
   const xDomain = extent(allX);
   const yDomain = extent(allY);
   const sx = (value) => padding + ((value - xDomain[0]) / (xDomain[1] - xDomain[0])) * (width - 2 * padding);
@@ -49,7 +52,7 @@ function scatterSvg({ x, y, lines = [], residuals = false, basis = [], grid = nu
     return `${residual}<circle class="data-point" cx="${sx(value)}" cy="${sy(y[index])}" r="4"><title>x=${value.toFixed(3)}, y=${y[index].toFixed(3)}</title></circle>`;
   }).join("");
   const curves = lines.map((line) => `<path d="${linePath((line.grid || grid || x).map((gx, i) => ({ x: gx, y: line.values[i] })), xDomain, yDomain)}" fill="none" class="${line.className || "fit-line"}" stroke-width="${line.width || 4}" stroke-linecap="round" ${line.dash ? `stroke-dasharray="${line.dash}"` : ""}/>`).join("");
-  const basisCurves = grid ? basis.map((column) => `<path d="${linePath(grid.map((gx, i) => ({ x: gx, y: column[i] })), xDomain, yDomain)}" fill="none" class="basis-line" stroke-width="3"/>`).join("") : "";
+  const basisCurves = grid ? basisColumns.map((column) => `<path d="${linePath(grid.map((gx, i) => ({ x: gx, y: column[i] })), xDomain, yDomain)}" fill="none" class="basis-line" stroke-width="3"/>`).join("") : "";
   return `<svg class="plot" viewBox="0 0 ${width} ${height}" role="img" aria-label="${labels.aria || "Observations and fitted curves"}">
     <rect x="${padding}" y="${padding}" width="${width - 2 * padding}" height="${height - 2 * padding}" fill="none" class="axis"/>
     ${horizontal}${basisCurves}${curves}${points}

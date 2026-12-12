@@ -8,6 +8,9 @@ Generalized Additive Models supporting both **Eilers & Marx (1996)** and **Wood 
 `PyPI <https://pypi.org/project/magli/>`_ ·
 `Getting-started notebook <https://github.com/dacts23/magli/blob/main/examples/gam_tutorial.ipynb>`_
 
+**New to GAMs or linear algebra?** Open the
+`interactive learning dashboard <dashboard/index.html>`_ for guided visual lessons.
+
 Backend notebooks:
 `Wood <https://github.com/dacts23/magli/blob/main/examples/wood_backend_math_tutorial.ipynb>`_ ·
 `Eilers & Marx <https://github.com/dacts23/magli/blob/main/examples/eilers_backend_math_tutorial.ipynb>`_

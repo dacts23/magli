@@ -84,6 +84,7 @@ viewcode_follow_imported_members = True
 html_show_sourcelink = True
 
 html_static_path = ['_static']
+html_extra_path = ['_extra']
 html_css_files = ['custom.css']
 
 mathjax3_config = {

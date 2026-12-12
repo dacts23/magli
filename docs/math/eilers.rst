@@ -5,7 +5,8 @@ Part II — The Eilers & Marx Backend
 
 .. tip::
 
-   A runnable companion to this chapter ships with the repository:
+   Start with the `interactive Eilers & Marx guide <../dashboard/index.html#/eilers/workflow>`_
+   for visual lessons. A runnable companion to this chapter also ships with the repository:
    `examples/eilers_backend_math_tutorial.ipynb`_. It follows the same order,
    rebuilds the Cox-de Boor recursion by hand, checks the difference penalty and
    the singular normal equations (``X^T X + P`` has a one-dimensional null space

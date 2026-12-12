@@ -8,6 +8,7 @@ const GUIDES = {
     start: "data",
     module: "./content/foundations.mjs",
     data: "./data/foundations.json",
+    reference: "../math/foundations.html",
   },
   eilers: {
     title: "Eilers & Marx",
@@ -16,6 +17,7 @@ const GUIDES = {
     start: "workflow",
     module: "./content/eilers.mjs",
     data: "./data/eilers.json",
+    reference: "../math/eilers.html",
   },
   wood: {
     title: "Wood",
@@ -24,6 +26,7 @@ const GUIDES = {
     start: "workflow",
     module: "./content/wood.mjs",
     data: "./data/wood.json",
+    reference: "../math/wood.html",
   },
 };
 
@@ -186,6 +189,7 @@ function navMarkup(guide, lessons, currentId, completed) {
     <p class="eyebrow">Your learning path</p><h2>${GUIDES[guide].shortTitle}</h2>
     <div class="sidebar-progress">${done.length} of ${lessons.length} marked complete<div class="progress-track"><span style="width:${(done.length / lessons.length) * 100}%"></span></div></div>
     <nav class="lesson-nav" aria-label="Guide lessons">${lessons.map((lesson, index) => `<a class="lesson-link ${done.includes(lesson.id) ? "done" : ""}" href="${routeFor(guide, lesson.id)}" ${lesson.id === currentId ? 'aria-current="page"' : ""}><span class="lesson-number">${done.includes(lesson.id) ? "✓" : index + 1}</span><span>${escapeHtml(lesson.title)}</span></a>`).join("")}</nav>
+    <a class="reference-link" href="${GUIDES[guide].reference}">Read the reference chapter ↗</a>
   </aside>`;
 }
 
@@ -230,7 +234,7 @@ function bindLesson(guide, lessons, lesson, data) {
     else completed.delete(lesson.id);
     progress.completed[guide] = [...completed];
     saveProgress(progress);
-    renderRoute();
+    return renderRoute();
   };
 
   document.getElementById("toggle-complete")?.addEventListener("click", () => {
@@ -248,9 +252,17 @@ function bindLesson(guide, lessons, lesson, data) {
       return;
     }
     const correct = Number(selected) === lesson.check.answer;
-    feedback.className = `feedback ${correct ? "correct" : "incorrect"}`;
-    feedback.textContent = `${correct ? "Correct. " : "Not quite. "}${lesson.check.explanation}`;
-    if (correct) refreshCompletion(true);
+    const message = `${correct ? "Correct. " : "Not quite. "}${lesson.check.explanation}`;
+    if (correct) {
+      refreshCompletion(true).then(() => {
+        const updatedFeedback = document.getElementById("check-feedback");
+        updatedFeedback.className = "feedback correct";
+        updatedFeedback.textContent = message;
+      });
+    } else {
+      feedback.className = "feedback incorrect";
+      feedback.textContent = message;
+    }
   });
 }
 

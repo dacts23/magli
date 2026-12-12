@@ -28,8 +28,13 @@ Running the tutorial notebooks needs the Jupyter stack (``pip install -e .[noteb
 
 .. tip::
 
-   **Interactive Tutorials.** If you learn best by executing code cell-by-cell, the
-   repository ships three self-checking notebooks:
+   **Interactive learning.** Start with the
+   `visual learning dashboard <dashboard/index.html>`_ if you want regression,
+   linear algebra, and the fitting workflow explained step by step. It includes
+   separate Eilers & Marx and Wood guides.
+
+   If you learn best by executing code cell-by-cell, the repository also ships
+   three self-checking notebooks:
 
    * `examples/gam_tutorial.ipynb`_: a hands-on tour of underfitting vs. overfitting,
      EDF interpretation, 2-D tensor products, and physical shape constraints.

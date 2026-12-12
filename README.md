@@ -160,6 +160,7 @@ Full documentation, mathematical foundations, and end-to-end tutorials are avail
 
 ### [→ https://dacts23.github.io/magli/](https://dacts23.github.io/magli/)
 
+- **[Interactive Learning Dashboard](https://dacts23.github.io/magli/dashboard/)**: beginner-friendly visual guides to regression, linear algebra, and each backend's fitting workflow
 - **[Quick Start](https://dacts23.github.io/magli/quickstart.html)**: installation and basic workflows
 - **[Mathematical Foundations](https://dacts23.github.io/magli/math.html)**: theory behind both engines:
   - *Part I:* [Shared Foundations & Additive Decomposition](https://dacts23.github.io/magli/math/foundations.html)

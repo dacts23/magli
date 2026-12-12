@@ -7,6 +7,13 @@ This chapter explains the ideas behind magli's models and numerical methods.
 Each section begins with the problem an ingredient solves before introducing
 its equations.
 
+.. tip::
+
+   For a more guided introduction, use the
+   `interactive learning dashboard <dashboard/index.html>`_. Its foundations
+   track assumes no prior regression or linear algebra, then branches into
+   separate Eilers & Marx and Wood lessons.
+
 Reading paths
 -------------
 
