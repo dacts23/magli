@@ -182,6 +182,24 @@ pre { max-width: 100%; padding: 18px; overflow-x: auto; border-radius: 10px; bac
 .matrix td.negative { color: var(--accent); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
+.workflow-nav, .solver-nav { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 14px; }
+.workflow-nav .button, .solver-nav .button { min-height: 34px; padding: 6px 9px; font-size: 11px; }
+.workflow-nav [aria-pressed="true"], .solver-nav [aria-pressed="true"], [data-state][aria-pressed="true"] { border-color: var(--brand); background: var(--brand-soft); color: var(--brand-strong); }
+.workflow-detail, .solver-detail { padding: 16px; margin-bottom: 14px; border-left: 3px solid var(--brand); border-radius: 6px; background: var(--surface-soft); }
+.workflow-detail h3, .solver-detail h3 { margin: 0 0 5px; font-size: 16px; }
+.workflow-detail p, .solver-detail p { margin: 0; color: var(--muted); font-size: 13px; }
+.plot-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.plot-pair > div { min-width: 0; }
+details { margin-bottom: 12px; }
+summary { color: var(--brand); cursor: pointer; font-weight: 700; }
+.grid-search-table { border-collapse: collapse; width: 100%; font-size: 10px; }
+.grid-search-table th { padding: 7px; color: var(--muted); font-weight: 700; }
+.grid-search-table td { padding: 2px; }
+.grid-search-table button { width: 100%; min-width: 52px; padding: 7px 4px; border: 1px solid var(--line); border-radius: 5px; background: color-mix(in srgb, var(--brand) calc(var(--strength) * 35%), var(--surface)); color: var(--ink); cursor: pointer; font-size: 10px; }
+.grid-search-table .best-cell { outline: 2px solid var(--accent); outline-offset: -2px; }
+.solver-matrix { max-height: 460px; overflow: auto; }
+.centering-hidden { display: none; }
+
 @media (max-width: 1080px) {
   .demo-grid { grid-template-columns: 1fr; }
   .explanation-card { border-top: 1px solid var(--line); border-left: 4px solid var(--brand); }
@@ -190,7 +208,7 @@ pre { max-width: 100%; padding: 18px; overflow-x: auto; border-radius: 10px; bac
   .site-header { min-height: 62px; }
   .header-actions a { display: none; }
   .home-hero { padding-top: 46px; padding-bottom: 46px; }
-  .foundation-card, .guide-grid, .lesson-details { grid-template-columns: 1fr; }
+  .foundation-card, .guide-grid, .lesson-details, .plot-pair { grid-template-columns: 1fr; }
   .section-heading { display: block; }
   .section-heading p { margin-top: 6px; }
   .lesson-layout { grid-template-columns: 1fr; }

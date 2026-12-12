@@ -8,10 +8,13 @@ import {
   validateLessons,
 } from "../docs/_extra/dashboard/app.mjs";
 import foundations from "../docs/_extra/dashboard/content/foundations.mjs";
+import eilers from "../docs/_extra/dashboard/content/eilers.mjs";
+import wood from "../docs/_extra/dashboard/content/wood.mjs";
 import {
   SUPPORTED_VISUALS,
   leastSquares,
   sumSquaredErrors,
+  differencePenaltyNorm,
 } from "../docs/_extra/dashboard/plots.mjs";
 
 test("parseRoute accepts home and guide lessons", () => {
@@ -114,4 +117,26 @@ test("least-squares helpers match a hand-calculated exact line", () => {
 
 test("residual error is the sum of squared vertical gaps", () => {
   assert.equal(sumSquaredErrors([0, 1], [1, 4], 1, 1), 4);
+});
+
+test("backend guides contain their complete independent workflows", () => {
+  assert.deepEqual(eilers.map((lesson) => lesson.id), [
+    "workflow", "splines", "penalty", "svd", "gcv", "grid-search", "constraints", "diagnostics",
+  ]);
+  assert.deepEqual(wood.map((lesson) => lesson.id), [
+    "workflow", "basis", "null-space", "centering", "cholesky", "reml", "inference", "diagnostics",
+  ]);
+  for (const lessons of [eilers, wood]) {
+    assert.deepEqual(validateLessons(lessons), []);
+    for (const lesson of lessons) {
+      assert.ok(SUPPORTED_VISUALS.has(lesson.visual.kind), lesson.visual.kind);
+    }
+  }
+  assert.ok(!JSON.stringify([eilers, wood]).toLowerCase().includes("backend comparison"));
+});
+
+test("second differences charge curvature but leave a straight line unchanged", () => {
+  const secondDifference = [[1, -2, 1]];
+  assert.equal(differencePenaltyNorm(secondDifference, [1, 2, 3]), 0);
+  assert.equal(differencePenaltyNorm(secondDifference, [1, 2, 4]), 1);
 });
