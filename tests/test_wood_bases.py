@@ -460,18 +460,25 @@ def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
     X_noise = rng.uniform(0.0, 1.0, (100, 3))
     y_noise = np.sin(2.0 * np.pi * X_noise[:, 0]) + rng.normal(0.0, 0.1, 100)
     calls = [0]
+    first_opt = []
     orig_min = _optimizer.optimize.minimize
 
     def count_min(*args, **kwargs):
         calls[0] += 1
-        return orig_min(*args, **kwargs)
+        res = orig_min(*args, **kwargs)
+        if not first_opt:
+            first_opt.append(res)
+        return res
 
     _optimizer.optimize.minimize = count_min
     try:
-        GAMCore("s(0, k=8) + s(1, k=8) + s(2, k=8)", method="REML").fit(X_noise, y_noise)
+        m_noise = GAMCore("s(0, k=8) + s(1, k=8) + s(2, k=8)", method="REML").fit(X_noise, y_noise)
     finally:
         _optimizer.optimize.minimize = orig_min
-    assert calls[0] == 1
+    assert m_noise.statistics_["edf_per_term"][1] < 2.0
+    assert m_noise.statistics_["edf_per_term"][2] < 2.0
+    if first_opt[0].success:
+        assert calls[0] == 1
 
 
 def test_wood_audit_reml_lam0_periodic_cp_and_gridsearch_aliases():

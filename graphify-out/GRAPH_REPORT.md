@@ -1,7 +1,7 @@
 # Graph Report - magli  (2026-12-11)
 
 ## Corpus Check
-- 63 files · ~94,385 words
+- 63 files · ~94,407 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 15 file(s) not represented in the graph (top: (none) 8, .ipynb 3, .css 2)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `88ff8dec`
+- Built from commit: `5e57951d`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
