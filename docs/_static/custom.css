@@ -36,13 +36,6 @@ mjx-container[jax="CHTML"][display="true"] {
     display: block;
 }
 
-span.math {
-    display: inline-block;
-    max-width: 100%;
-    overflow-x: auto;
-    vertical-align: middle;
-}
-
 table.docutils {
     display: block;
     max-width: 100%;
