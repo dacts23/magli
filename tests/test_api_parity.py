@@ -16,7 +16,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.2.0"
+    assert magli.__version__ == "2.2.1"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -672,6 +672,10 @@ def test_lingam_conflicting_aliases_and_1d_feature_names():
         assert axes[0].get_xlabel() == "Temp"
         assert axes[1].get_xlabel() == "Temp"
         plt.close(fig)
+
+    assert "Scale est. (sd)" in EilersLinGAM().fit(x, y).summary()
+    assert "Scale est. (var)" in WoodLinGAM().fit(x, y).summary()
+
 
 
 

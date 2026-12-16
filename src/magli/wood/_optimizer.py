@@ -217,7 +217,7 @@ def _init_rho(
                 break
             def_sp /= 10.0
             ss_a /= 10.0
-    return np.clip(np.log(def_sp[free_indices]), -15.0, 25.0)
+    return np.clip(np.log(def_sp[free_indices]), -150.0, 150.0)
 
 
 def _compute_term_tests(
@@ -448,25 +448,38 @@ def _eval_wood_criterion(
             H_inv = np.linalg.pinv(H)
             edf = float(np.sum(H_inv * RtR))
 
-        denom = max(n_obs - gamma * edf, 1e-6)
-        score = (n_obs * rss) / (denom**2)
+        raw_denom = n_obs - gamma * edf
         scale_est = rss / max(n_obs - edf, 1)
-        if compute_grad and H_inv is not None and grad is not None:
-            res_grad_vec = H_inv @ (RtR @ coef - Xty)
-            H_RtR_H = (H_inv @ RtR) @ H_inv
-            for k_i, idx in enumerate(free_indices):
-                s0, s1 = pen_bounds[idx]
-                sub = pen_sub[idx]
-                lam_i = current_sp[idx]
-                drss = (
-                    -2.0
-                    * lam_i
-                    * float(res_grad_vec[s0:s1] @ (sub @ coef[s0:s1]))
-                )
-                dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
-                grad[k_i] = (n_obs / (denom**2)) * drss + (
-                    2.0 * n_obs * rss * gamma / (denom**3)
-                ) * dedf
+        if raw_denom <= 1e-6:
+            if compute_grad and H_inv is not None and grad is not None:
+                score = 1e30 * (1.0 - raw_denom)
+                H_RtR_H = (H_inv @ RtR) @ H_inv
+                for k_i, idx in enumerate(free_indices):
+                    s0, s1 = pen_bounds[idx]
+                    sub = pen_sub[idx]
+                    lam_i = current_sp[idx]
+                    dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
+                    grad[k_i] = 1e30 * gamma * dedf
+            else:
+                score = float(np.inf) if raw_denom <= 0.0 else (n_obs * rss) / (raw_denom**2)
+        else:
+            score = (n_obs * rss) / (raw_denom**2)
+            if compute_grad and H_inv is not None and grad is not None:
+                res_grad_vec = H_inv @ (RtR @ coef - Xty)
+                H_RtR_H = (H_inv @ RtR) @ H_inv
+                for k_i, idx in enumerate(free_indices):
+                    s0, s1 = pen_bounds[idx]
+                    sub = pen_sub[idx]
+                    lam_i = current_sp[idx]
+                    drss = (
+                        -2.0
+                        * lam_i
+                        * float(res_grad_vec[s0:s1] @ (sub @ coef[s0:s1]))
+                    )
+                    dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
+                    grad[k_i] = (n_obs / (raw_denom**2)) * drss + (
+                        2.0 * n_obs * rss * gamma / (raw_denom**3)
+                    ) * dedf
 
     if compute_details and H_inv is not None and edf == 0.0:
         edf = float(np.sum(H_inv * RtR))
@@ -496,16 +509,26 @@ def fit_wood_engine(
 
     y_raw = y
     if weights is not None:
-        n_obs = int(np.sum(weights > 0))
-        log_w_sum = float(np.sum(np.log(weights[weights > 0])))
-        w_sqrt = np.sqrt(weights)
+        pos_w = weights > 0
+        n_obs = int(np.sum(pos_w))
+        w_scale = float(np.mean(weights[pos_w]))
+        w_norm = weights / w_scale
+        log_w_sum = float(np.sum(np.log(w_norm[pos_w])))
+        w_sqrt = np.sqrt(w_norm)
         X_w = X * w_sqrt[:, None]
         y_w = y * w_sqrt
+        sp_fixed_norm = (
+            [None if v is None else float(v) / w_scale for v in sp_fixed]
+            if sp_fixed is not None
+            else None
+        )
     else:
         n_obs = n
+        w_scale = 1.0
         log_w_sum = 0.0
         X_w = X
         y_w = y
+        sp_fixed_norm = sp_fixed
 
     if n > p:
         R_aug = linalg.qr(
@@ -517,11 +540,12 @@ def fit_wood_engine(
     else:
         Q, R = np.linalg.qr(X_w)
         qty = Q.T @ y_w
-        ss_orth = max(0.0, float(y_w @ y_w) - float(qty @ qty))
+        r_orth = y_w - Q @ qty
+        ss_orth = float(r_orth @ r_orth)
     RtR = R.T @ R
     Xty = R.T @ qty
 
-    pen = _setup_penalties(S_list, sp_fixed, p)
+    pen = _setup_penalties(S_list, sp_fixed_norm, p)
     n_pens = pen["n_pens"]
     sp_vals = pen["sp_vals"]
     free_indices = pen["free_indices"]
@@ -546,30 +570,42 @@ def fit_wood_engine(
     else:
         n_free = len(free_indices)
         rho_init = _init_rho(RtR, pen_bounds, pen_sub, n_pens, free_indices, p)
+        rho_bounds = [
+            (
+                -15.0 if float(r0) >= -10.0 else max(-150.0, float(r0) - 20.0),
+                25.0 if float(r0) <= 20.0 else min(150.0, float(r0) + 25.0),
+            )
+            for r0 in rho_init
+        ]
+        lo = np.array([b[0] for b in rho_bounds])
+        hi = np.array([b[1] for b in rho_bounds])
         opt = optimize.minimize(
             lambda r: _eval(r, compute_grad=True),
             rho_init,
             jac=True,
             method="L-BFGS-B",
-            bounds=[(-15.0, 25.0)] * n_free,
+            bounds=rho_bounds,
             options={"ftol": 1e-14, "gtol": 1e-10},
         )
         # Skip restart when REML cleanly converges to the upper bound (noise/linear smooths).
         needs_restart = (
             not opt.success
-            or np.any(opt.x <= -14.9)
-            or (method != "REML" and np.any(opt.x >= 20.0))
-            or np.any((opt.x >= 20.0) & (opt.jac > 1e-8))
+            or np.any(opt.x <= lo + 0.1)
+            or (method != "REML" and np.any(opt.x >= hi - 5.0))
+            or np.any((opt.x >= hi - 5.0) & (opt.jac > 1e-8))
         )
         if needs_restart:
-            candidates = [np.full(n_free, v) for v in (-8.0, -4.0, 0.0, 4.0, 8.0)]
+            center = np.where((lo == -15.0) & (hi == 25.0), 0.0, rho_init)
+            candidates = [
+                np.clip(center + v, lo, hi) for v in (-8.0, -4.0, 0.0, 4.0, 8.0)
+            ]
             r_grid = min(candidates, key=lambda r: _eval(r)[0])
             opt2 = optimize.minimize(
                 lambda r: _eval(r, compute_grad=True),
                 r_grid,
                 jac=True,
                 method="L-BFGS-B",
-                bounds=[(-15.0, 25.0)] * n_free,
+                bounds=rho_bounds,
                 options={"ftol": 1e-14, "gtol": 1e-10},
             )
             if opt2.fun < opt.fun:
@@ -636,20 +672,30 @@ def fit_wood_engine(
         )
     else:
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = [], [], [], []
-    null_deviance, dev_explained, r_sq_adj, log_w_sum, _ = _fit_summary_stats(
-        y_raw, X @ best_coef, weights, best_rss, total_edf
+    best_rss_out = best_rss * w_scale
+    scale_out = scale_val * w_scale
+    best_sp_out = [s * w_scale for s in best_sp]
+
+    null_deviance, dev_explained, r_sq_adj, orig_log_w_sum, _ = _fit_summary_stats(
+        y_raw, X @ best_coef, weights, best_rss_out, total_edf
     )
 
-    gcv_score = (
-        best_score
-        if method != "REML"
-        else (n_obs * best_rss) / (max(n_obs - gamma * total_edf, 1e-6) ** 2)
-    )
+    if method == "REML":
+        score_out = best_score
+        gcv_denom = n_obs - gamma * total_edf
+        gcv_score = (
+            (n_obs * best_rss_out) / (gcv_denom**2)
+            if gcv_denom > 0.0
+            else float(np.inf)
+        )
+    else:
+        score_out = best_score * w_scale if np.isfinite(best_score) else best_score
+        gcv_score = score_out
 
     return {
         "coef": best_coef,
-        "sp": best_sp,
-        "scale": scale_val,
+        "sp": best_sp_out,
+        "scale": scale_out,
         "Vp": Vp,
         "Ve": Ve,
         "se": se,
@@ -660,14 +706,14 @@ def fit_wood_engine(
         "ref_df_per_term": ref_df_per_term,
         "edof_aic": float(np.sum(edf2_per_coef if edf2_per_coef is not None else edf_per_coef)),
         "p_values_per_term": p_values_per_term,
-        "rss": best_rss,
-        "deviance": best_rss,
+        "rss": best_rss_out,
+        "deviance": best_rss_out,
         "null_deviance": null_deviance,
         "deviance_explained": dev_explained,
         "r_sq_adj": r_sq_adj,
         "GCV": gcv_score,
-        "score": best_score,
+        "score": score_out,
         "method": method,
-        "log_weights_sum": log_w_sum,
+        "log_weights_sum": orig_log_w_sum,
         "n_samples": n_obs,
     }

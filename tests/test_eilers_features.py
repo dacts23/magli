@@ -390,5 +390,35 @@ def test_eilers_audit_weighted_constraints_periodic_k_and_nested_grids():
         GAMCore("s(0) + s(1)").gridsearch(X2, y2, n_splines=[[6, 8]])
 
 
+def test_eilers_audit4_offset_cancellation_gcv_saturation_and_nested_lam():
+    """Verify gridsearch stability under large y offset, GCV inf on saturation, and length-1 nested lam checks."""
+    rng = np.random.default_rng(7)
+    x = np.linspace(0.0, 1.0, 100)
+    y0 = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, 100)
+
+    m0 = LinGAM().gridsearch(x, y0, lam=np.logspace(-3, 3, 11), n_splines=[6, 10, 14])
+    mb = LinGAM().gridsearch(x, y0 + 1e8, lam=np.logspace(-3, 3, 11), n_splines=[6, 10, 14])
+    assert mb.n_splines == m0.n_splines
+    assert mb.lam == pytest.approx(m0.lam)
+    m_direct = LinGAM(n_splines=m0.n_splines, lam=m0.lam).fit(x, y0 + 1e8)
+    assert np.allclose(mb.predict(x), m_direct.predict(x), atol=1e-10)
+
+    x15 = np.linspace(0.0, 1.0, 15)
+    y15 = np.sin(2.0 * np.pi * x15) + rng.normal(0.0, 0.3, 15)
+    m_sat = LinGAM(n_splines=15, lam=1e-8).fit(x15, y15)
+    assert np.isinf(m_sat.statistics_["GCV"])
+    m_gs = LinGAM().gridsearch(x15, y15, n_splines=[5, 8, 15], lam=[1e-8, 1e-3, 0.1, 1.0, 10.0])
+    assert not (m_gs.n_splines == 15 and m_gs.lam == 1e-8)
+
+    X2 = rng.uniform(0.0, 1.0, (50, 2))
+    y2 = np.sin(2.0 * np.pi * X2[:, 0]) + X2[:, 1]
+    with pytest.raises(ValueError, match="slots"):
+        GAMCore("s(0) + s(1)").gridsearch(X2, y2, lam=[[0.1, 1.0]])
+    m_pin = GAMCore("s(0) + s(1, lam=5.0)").gridsearch(X2, y2, lam=[[0.1, 1.0]], search_terms=[0])
+    assert m_pin._terms[0].lam in (0.1, 1.0)
+    assert m_pin._terms[1].lam == 5.0
+
+
+
 
 

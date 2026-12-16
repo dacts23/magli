@@ -198,6 +198,7 @@ class GAMCore(_GAMBase):
             p_values_per_term.append(pval)
             ref_df_per_term.append(rank)
 
+        gcv_denom = n_obs - gamma * edof
         self.statistics_ = {
             "edof": edof,
             "edof_per_coef": edof_per_coef,
@@ -215,7 +216,7 @@ class GAMCore(_GAMBase):
             "deviance_explained": dev_explained,
             "r_sq_adj": r_sq_adj,
             "n_samples": n_obs,
-            "GCV": (n_obs * rss) / max(n_obs - gamma * edof, 1) ** 2,
+            "GCV": (n_obs * rss) / (gcv_denom**2) if gcv_denom > 0.0 else float(np.inf),
             "log_weights_sum": log_w_sum,
         }
 
@@ -302,6 +303,36 @@ class GAMCore(_GAMBase):
                 full.extend([np.array([v]) for v in vals])
         return full
 
+    def _normalize_nested_grids(
+        self,
+        grids: Any,
+        n_slots: int,
+        n_searched: int,
+        search_idx: Set[int],
+        grid_type: str,
+        name: str,
+    ) -> list:
+        if len(grids) == n_searched and n_searched != n_slots:
+            return self._expand_partial_grids(list(grids), search_idx, grid_type)
+        if len(grids) != n_slots:
+            slot_lbl = "n_splines" if grid_type == "nsp" else "lam"
+            raise ValueError(
+                f"{name} has {len(grids)} elements, "
+                f"but model requires {n_slots} {slot_lbl} slots "
+                f"({self.formula})."
+            )
+        return list(grids)
+
+    @staticmethod
+    def _check_nonempty_nested(grids: Any, name: str) -> bool:
+        if (isinstance(grids, np.ndarray) and grids.size == 0) or (
+            isinstance(grids, (list, tuple)) and len(grids) == 0
+        ):
+            raise ValueError(f"{name} must not be empty.")
+        return isinstance(grids, (list, tuple)) and any(
+            isinstance(v, (list, tuple, np.ndarray)) for v in grids
+        )
+
     def _build_k_combos(
         self,
         n_splines_grids: Optional[Union[List[ArrayLike], ArrayLike]],
@@ -330,15 +361,10 @@ class GAMCore(_GAMBase):
             if i in search_idx and isinstance(t, (_SplineTerm, _TensorTerm))
         )
 
-        if isinstance(n_splines_grids, np.ndarray) and n_splines_grids.size == 0:
-            raise ValueError("n_splines_grids must not be empty.")
-        if isinstance(n_splines_grids, (list, tuple)) and len(n_splines_grids) == 0:
-            raise ValueError("n_splines_grids must not be empty.")
+        is_nested_nsp = self._check_nonempty_nested(n_splines_grids, "n_splines_grids")
         if isinstance(n_splines_grids, np.ndarray) and n_splines_grids.ndim == 2:
             n_splines_grids = [row for row in n_splines_grids]
-        is_nested_nsp = isinstance(n_splines_grids, (list, tuple)) and any(
-            isinstance(v, (list, tuple, np.ndarray)) for v in n_splines_grids
-        )
+            is_nested_nsp = True
         if not is_nested_nsp:
             shared = np.atleast_1d(n_splines_grids)
             if n_nsp_searched and n_nsp_searched != n_nsp_slots:
@@ -347,18 +373,9 @@ class GAMCore(_GAMBase):
                 )
             else:
                 n_splines_grids = [shared] * max(n_nsp_slots, 1)
-        elif (
-            len(n_splines_grids) == n_nsp_searched
-            and n_nsp_searched != n_nsp_slots
-        ):
-            n_splines_grids = self._expand_partial_grids(
-                n_splines_grids, search_idx, "nsp"
-            )
-        elif len(n_splines_grids) != n_nsp_slots:
-            raise ValueError(
-                f"n_splines_grids has {len(n_splines_grids)} elements, "
-                f"but model requires {n_nsp_slots} n_splines slots "
-                f"({self.formula})."
+        else:
+            n_splines_grids = self._normalize_nested_grids(
+                n_splines_grids, n_nsp_slots, n_nsp_searched, search_idx, "nsp", "n_splines_grids"
             )
 
         nsp_idx = 0
@@ -444,13 +461,7 @@ class GAMCore(_GAMBase):
         if lam_grids is None:
             lam_grids = np.logspace(-3, 3, 11)
 
-        if (isinstance(lam_grids, np.ndarray) and lam_grids.size == 0) or (
-            isinstance(lam_grids, (list, tuple)) and len(lam_grids) == 0
-        ):
-            raise ValueError("lam_grids must not be empty.")
-        is_nested_lam = isinstance(lam_grids, (list, tuple)) and any(
-            isinstance(v, (list, tuple, np.ndarray)) for v in lam_grids
-        )
+        is_nested_lam = self._check_nonempty_nested(lam_grids, "lam_grids")
 
         if isinstance(lam_grids, np.ndarray) and lam_grids.ndim == 2:
             n_cols = lam_grids.shape[1]
@@ -474,18 +485,10 @@ class GAMCore(_GAMBase):
                     f"2D lam_grids has {n_cols} columns, expected {len(searched_slot_indices)} "
                     f"for searched slots or {total_slots} for all slots."
                 )
-        elif is_nested_lam and len(lam_grids) > 1:
-            n_searched = len(searched_slot_indices)
-            if len(lam_grids) == n_searched and n_searched != total_slots:
-                lam_grids = self._expand_partial_grids(
-                    lam_grids, search_idx, "lam"
-                )
-            elif len(lam_grids) != total_slots:
-                raise ValueError(
-                    f"lam_grids has {len(lam_grids)} elements, "
-                    f"but model requires {total_slots} lam slots "
-                    f"({self.formula})."
-                )
+        elif is_nested_lam:
+            lam_grids = self._normalize_nested_grids(
+                lam_grids, total_slots, len(searched_slot_indices), search_idx, "lam", "lam_grids"
+            )
             raw_combos = list(
                 cartesian_product(*[np.atleast_1d(g) for g in lam_grids])
             )
@@ -498,9 +501,8 @@ class GAMCore(_GAMBase):
                 final_combos.append(tuple(float(v) for v in combo))
             lam_combos = list(dict.fromkeys(final_combos))
         else:
-            sub = lam_grids[0] if is_nested_lam else lam_grids
             lam_combos = []
-            for val in np.atleast_1d(sub):
+            for val in np.atleast_1d(lam_grids):
                 combo = list(default_fixed)
                 for si in searched_slot_indices:
                     combo[si] = float(val)
@@ -514,7 +516,6 @@ class GAMCore(_GAMBase):
 
     def _build_combos(
         self,
-        x: np.ndarray,
         lam_grids: Optional[Union[List[ArrayLike], ArrayLike]],
         n_splines_grids: Optional[Union[List[ArrayLike], ArrayLike]],
         search_terms: Optional[Union[List[Union[int, str]], str]] = None,
@@ -522,7 +523,6 @@ class GAMCore(_GAMBase):
         search_idx = self._resolve_search_terms(search_terms)
         all_k_combos = self._build_k_combos(n_splines_grids, search_idx)
         lam_combos = self._build_lam_combos(lam_grids, search_idx)
-        self._compile(x)
         return all_k_combos, lam_combos
 
     def _gridsearch(
@@ -538,13 +538,12 @@ class GAMCore(_GAMBase):
     ) -> "GAMCore":
         x_compile = x[weights > 0] if (weights is not None and np.any(weights == 0)) else x
         all_k_combos, lam_combos = self._build_combos(
-            x_compile, lam, n_splines, search_terms
+            lam, n_splines, search_terms
         )
         n_obs = int(np.sum(weights > 0)) if weights is not None else len(y)
         w_scale = float(np.mean(weights[weights > 0])) if weights is not None else 1.0
         w_sqrt = np.sqrt(weights) if weights is not None else None
         y_w = y * w_sqrt if w_sqrt is not None else y
-        yty = float(np.dot(y_w, y_w))
 
         def _precompute_k(k_combo):
             configs_copy = [
@@ -571,7 +570,8 @@ class GAMCore(_GAMBase):
             qty = Q.T @ y_w
             RtR = R.T @ R
             Rt_qty = R.T @ qty
-            ss_orth = max(0.0, yty - float(np.dot(qty, qty)))
+            r_orth = y_w - Q @ qty
+            ss_orth = float(np.dot(r_orth, r_orth))
             bases_list, m = _precompute_penalty_bases(
                 terms_copy, self.fit_intercept
             )
@@ -641,7 +641,12 @@ class GAMCore(_GAMBase):
                 r_diff = qty - R @ coef
                 rss = max(0.0, ss_orth + float(np.dot(r_diff, r_diff)))
 
-                gcv = (n_obs * rss) / max(n_obs - gamma * edf, 1) ** 2
+                gcv_denom = n_obs - gamma * edf
+                gcv = (
+                    (n_obs * rss) / (gcv_denom**2)
+                    if gcv_denom > 0.0
+                    else float(np.inf)
+                )
                 if gcv < best_gcv_k:
                     best_gcv_k = gcv
                     best_l_idx = l_idx
@@ -663,7 +668,7 @@ class GAMCore(_GAMBase):
         _, best_k_idx, best_l_idx = min(k_results, key=lambda r: r[0])
         self._terms = precomputed[best_k_idx][-1]
         _set_lams_from_combo(self._terms, lam_combos[best_l_idx])
-        self._compile(x_compile)
+        self.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
         self._fit_internal(x, y, weights=weights, gamma=gamma)
         return self
 

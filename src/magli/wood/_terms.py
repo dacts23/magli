@@ -251,12 +251,23 @@ class _WoodTensorTerm(_WoodTerm):
         self._cached_X: Optional[np.ndarray] = None
         self.n_coefs = 0
 
+    def _extract_cols(self, x: np.ndarray) -> np.ndarray:
+        cols = self.features + ([self.by] if self.by is not None else [])
+        return (
+            np.asarray(x[:, cols])
+            if "re" in self.bs_per
+            else np.asarray(x[:, cols], dtype=float)
+        )
+
     def compile(self, x: np.ndarray) -> None:
         marg_X, marg_S = [], []
         self._marginal_meta, self._marginal_Z, self._marginal_Xp_inv = [], [], []
-        cols = np.asarray(x[:, self.features], dtype=float)
         for i in range(self.d):
-            col = cols[:, i].ravel()
+            col = (
+                np.asarray(x[:, self.features[i]]).ravel()
+                if self.bs_per[i] == "re"
+                else np.asarray(x[:, self.features[i]], dtype=float).ravel()
+            )
             Xi, Si, meta_i = build_smooth_basis(
                 col,
                 bs=self.bs_per[i],
@@ -266,9 +277,12 @@ class _WoodTensorTerm(_WoodTerm):
             )
             Zi = None
             if self.interaction:  # mgcv ti(): absorb marginal constraint before np=TRUE reparameterization
-                Xi, Si, Zi = absorb_sum_to_zero_constraint(Xi, Si)
+                if self.bs_per[i] == "re":
+                    Zi = np.eye(Xi.shape[1])
+                else:
+                    Xi, Si, Zi = absorb_sum_to_zero_constraint(Xi, Si)
                 self._marginal_Z.append(Zi)
-            if self.bs_per[i] not in ("cr", "cs", "cc"):  # cr/cs/cc set noterp=TRUE in mgcv
+            if self.bs_per[i] not in ("cr", "cs", "cc", "re"):  # cr/cs/cc set noterp=TRUE in mgcv; re is unordered factor
                 x_p = np.linspace(float(col.min()), float(col.max()), Xi.shape[1])
                 X_p = predict_smooth_basis(x_p, meta_i)
                 if Zi is not None:
@@ -298,7 +312,7 @@ class _WoodTensorTerm(_WoodTerm):
             by_col = np.asarray(x[:, self.by], dtype=float).ravel()
             X_te = X_te * by_col[:, None]
 
-        if self.interaction or self.by is not None or not self.absorb_cons:
+        if self.interaction or self.by is not None or not self.absorb_cons or "re" in self.bs_per:
             X_abs, self._penalties = X_te, S_scaled
             self._Z = np.eye(X_te.shape[1])
         else:
@@ -308,19 +322,23 @@ class _WoodTensorTerm(_WoodTerm):
         if self.select:
             _append_select_null_penalty(self._penalties)
         self.n_coefs = X_abs.shape[1]
-        self._cached_cols = np.asarray(x[:, self.features + ([self.by] if self.by is not None else [])], dtype=float)
+        self._cached_cols = self._extract_cols(x)
         self._cached_X = X_abs
 
     def build_columns(self, x: np.ndarray) -> np.ndarray:
         if self._Z is None:
             self.compile(x)
-        curr_cols = np.asarray(x[:, self.features + ([self.by] if self.by is not None else [])], dtype=float)
+        curr_cols = self._extract_cols(x)
         cached = _cached_columns(self, curr_cols)
         if cached is not None:
             return cached
-        cols = np.asarray(x[:, self.features], dtype=float)
         marg_X = [
-            predict_smooth_basis(cols[:, i].ravel(), self._marginal_meta[i])
+            predict_smooth_basis(
+                np.asarray(x[:, self.features[i]]).ravel()
+                if self.bs_per[i] == "re"
+                else np.asarray(x[:, self.features[i]], dtype=float).ravel(),
+                self._marginal_meta[i],
+            )
             for i in range(self.d)
         ]
         if self.interaction:

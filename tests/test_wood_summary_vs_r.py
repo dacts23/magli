@@ -262,3 +262,92 @@ def test_select_shrinkage_smooths():
         assert np.allclose(st_cyc["ref_df_per_term"], r["refdf"], rtol=1e-3)
         assert np.allclose(st_cyc["f_stat_per_term"], r["F"], rtol=2e-3)
         assert np.allclose(st_cyc["p_values_per_term"], r["p"], atol=1e-4)
+
+
+def test_audit4_fixed_cases_vs_r():
+    """Verify audit fixes (extreme weights, large by, te/ti with string re, _liu2) against R mgcv."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+    from magli.wood import LinGAM
+    from magli.wood._tests import _liu2
+
+    rng = np.random.default_rng(42)
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+
+    x50 = np.linspace(0.0, 1.0, 50)
+    y50 = (np.sin(2.0 * np.pi * x50) + rng.normal(0.0, 0.2, 50)) * 1e4
+    w_var = rng.uniform(0.5, 2.0, 50)
+    z_unit = rng.uniform(1.0, 5.0, 50)
+    y_by = np.sin(2.0 * np.pi * x50) * z_unit + rng.normal(0.0, 0.2, 50)
+
+    x40 = np.linspace(0.0, 1.0, 40)
+    g40_str = np.tile(["a", "b", "c", "d"], 10)
+    g_eff = {"a": 1.0, "b": -0.5, "c": 0.2, "d": -0.8}
+    y40 = (
+        np.array([np.sin(2.0 * np.pi * xi) * g_eff[gi] + g_eff[gi] for xi, gi in zip(x40, g40_str)])
+        + rng.normal(0.0, 0.1, 40)
+    )
+    g_r = ",".join(f'"{s}"' for s in g40_str)
+
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        d50 <- data.frame(
+          x=c({f(x50)}), y=c({f(y50)}),
+          w_lo=rep(1e-8, 50), w_hi=rep(1e12, 50),
+          w_vlo=c({f(w_var * 1e-8)}), z_hi=c({f(z_unit * 1e6)}), y_by=c({f(y_by)})
+        )
+        pack <- function(m) {{
+          sm <- summary(m)
+          list(
+            fit=as.numeric(fitted(m)), edf=sum(m$edf), sp=as.numeric(m$sp),
+            sig2=as.numeric(m$sig2), score=as.numeric(m$gcv.ubre),
+            ll=as.numeric(logLik(m)), p=as.numeric(sm$s.table[,4])
+          )
+        }}
+        d40 <- data.frame(x=c({f(x40)}), g=factor(c({g_r})), y=c({f(y40)}))
+        out <- list(
+          w_lo_reml  = pack(gam(y ~ s(x, bs="cr", k=10), data=d50, method="REML", weights=w_lo)),
+          w_hi_reml  = pack(gam(y ~ s(x, bs="cr", k=10), data=d50, method="REML", weights=w_hi)),
+          w_vlo_reml = pack(gam(y ~ s(x, bs="cr", k=10), data=d50, method="REML", weights=w_vlo)),
+          w_vlo_gcv  = pack(gam(y ~ s(x, bs="cr", k=10), data=d50, method="GCV.Cp", weights=w_vlo)),
+          by_hi      = pack(gam(y_by ~ s(x, by=z_hi, bs="cr", k=8), data=d50, method="REML")),
+          te_re      = pack(gam(y ~ te(x, g, bs=c("cr", "re"), k=c(5, 4)), data=d40, method="REML")),
+          ti_re      = pack(gam(y ~ s(x, bs="cr", k=5) + s(g, bs="re") + ti(x, g, bs=c("cr", "re"), k=c(5, 4)), data=d40, method="REML")),
+          liu_pos    = mgcv:::liu2(2.0, c(1.0, 0.8, 0.5), c(1, 1, 1))
+        )
+        cat(toJSON(out, digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    def assert_parity(model, X_in, ro, *, fit_atol=1e-4, tol=1e-4, sp_start=0):
+        st = model.statistics_
+        assert np.allclose(model.predict(X_in), ro["fit"], atol=fit_atol)
+        assert np.isclose(st["edof"], ro["edf"], atol=tol)
+        assert np.allclose(st["sp"][sp_start:], np.atleast_1d(ro["sp"])[sp_start:], rtol=tol)
+        assert np.isclose(st["scale"], ro["sig2"], rtol=tol)
+        assert np.isclose(st["score"], ro["score"], atol=tol)
+        assert np.isclose(model.loglikelihood(), ro["ll"], atol=tol)
+        assert np.allclose(st["p_values_per_term"], np.atleast_1d(ro["p"]), atol=tol)
+
+    assert_parity(LinGAM(k=10, bs="cr", method="REML").fit(x50, y50, weights=np.full(50, 1e-8)), x50, r["w_lo_reml"])
+    assert_parity(LinGAM(k=10, bs="cr", method="REML").fit(x50, y50, weights=np.full(50, 1e12)), x50, r["w_hi_reml"])
+    assert_parity(LinGAM(k=10, bs="cr", method="REML").fit(x50, y50, weights=w_var * 1e-8), x50, r["w_vlo_reml"])
+    assert_parity(LinGAM(k=10, bs="cr", method="GCV.Cp").fit(x50, y50, weights=w_var * 1e-8), x50, r["w_vlo_gcv"])
+    X_by = np.column_stack([x50, z_unit * 1e6])
+    assert_parity(GAMCore("s(0, by=1, bs='cr', k=8)", method="REML").fit(X_by, y_by), X_by, r["by_hi"], fit_atol=1e-5)
+
+    X40 = np.empty((40, 2), dtype=object)
+    X40[:, 0] = x40
+    X40[:, 1] = g40_str
+    m_te_re = GAMCore("te(0, 1, bs=['cr', 're'], k=[5, 4])", method="REML").fit(X40, y40)
+    assert m_te_re._terms[0].n_coefs == 20
+    assert_parity(m_te_re, X40, r["te_re"], fit_atol=5e-4, tol=1e-3)
+
+    m_ti_re = GAMCore("s(0, bs='cr', k=5) + s(1, bs='re') + ti(0, 1, bs=['cr', 're'], k=[5, 4])", method="REML").fit(X40, y40)
+    assert m_ti_re._terms[2].n_coefs == 16
+    assert m_ti_re.statistics_["sp"][0] > 1e5 and r["ti_re"]["sp"][0] > 1e5
+    assert_parity(m_ti_re, X40, r["ti_re"], fit_atol=5e-4, tol=1e-3, sp_start=1)
+
+    assert np.isclose(_liu2(2.0, np.array([1.0, 0.8, 0.5]), np.array([1.0, 1.0, 1.0])), r["liu_pos"], atol=1e-12)
+

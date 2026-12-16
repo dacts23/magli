@@ -135,16 +135,47 @@ def plot_gamcore_decomposition(
             ax.legend(fontsize=7)
         elif "TensorTerm" in tname:
             if term.d == 2:
-                ng2d = min(n_grid, 60 if model._scale_is_var else 75)
                 f0_idx, f1_idx = term.features[0], term.features[1]
-                g0 = np.linspace(feat_grids[f0_idx][0], feat_grids[f0_idx][-1], ng2d)
-                g1 = np.linspace(feat_grids[f1_idx][0], feat_grids[f1_idx][-1], ng2d)
-                f0, f1 = np.meshgrid(g0, g1, indexing="ij")
-                x_2d = np.tile(medians, (ng2d * ng2d, 1))
-                x_2d[:, f0_idx], x_2d[:, f1_idx] = f0.ravel(), f1.ravel()
-                im = ax.pcolormesh(f0, f1, model.partial_dependence(i, x_2d).reshape(ng2d, ng2d), shading="auto", cmap="RdBu_r")
-                plt.colorbar(im, ax=ax, label="Contribution")
-                ax.set(xlabel=_fname(f0_idx), ylabel=_fname(f1_idx))
+                num0, num1 = is_numeric[f0_idx], is_numeric[f1_idx]
+                if num0 and num1:
+                    ng2d = min(n_grid, 60 if model._scale_is_var else 75)
+                    g0 = np.linspace(feat_grids[f0_idx][0], feat_grids[f0_idx][-1], ng2d)
+                    g1 = np.linspace(feat_grids[f1_idx][0], feat_grids[f1_idx][-1], ng2d)
+                    f0, f1 = np.meshgrid(g0, g1, indexing="ij")
+                    x_2d = np.tile(medians, (ng2d * ng2d, 1))
+                    x_2d[:, f0_idx], x_2d[:, f1_idx] = f0.ravel(), f1.ravel()
+                    im = ax.pcolormesh(f0, f1, model.partial_dependence(i, x_2d).reshape(ng2d, ng2d), shading="auto", cmap="RdBu_r")
+                    plt.colorbar(im, ax=ax, label="Contribution")
+                    ax.set(xlabel=_fname(f0_idx), ylabel=_fname(f1_idx))
+                elif num0 != num1:
+                    num_idx, cat_idx = (f0_idx, f1_idx) if num0 else (f1_idx, f0_idx)
+                    fv = feat_grids[num_idx]
+                    unique_lvls = np.unique(np.asarray(x_arr[:, cat_idx]).ravel())
+                    for lvl in unique_lvls:
+                        x_sweep = np.tile(medians, (n_grid, 1))
+                        x_sweep[:, num_idx] = fv
+                        x_sweep[:, cat_idx] = lvl
+                        ax.plot(fv, model.partial_dependence(i, x_sweep), lw=1.5, label=str(lvl))
+                    ax.axhline(0, color="gray", ls="--", lw=0.5)
+                    ax.set(xlabel=_fname(num_idx), ylabel="Contribution")
+                    if len(unique_lvls) <= 10:
+                        ax.legend(fontsize=7)
+                else:
+                    u0 = np.unique(np.asarray(x_arr[:, f0_idx]).ravel())
+                    u1 = np.unique(np.asarray(x_arr[:, f1_idx]).ravel())
+                    g0_idx, g1_idx = np.meshgrid(np.arange(len(u0)), np.arange(len(u1)), indexing="ij")
+                    x_2d = np.tile(medians, (len(u0) * len(u1), 1))
+                    x_2d[:, f0_idx], x_2d[:, f1_idx] = u0[g0_idx.ravel()], u1[g1_idx.ravel()]
+                    im = ax.imshow(
+                        model.partial_dependence(i, x_2d).reshape(len(u0), len(u1)).T,
+                        origin="lower", aspect="auto", cmap="RdBu_r",
+                    )
+                    plt.colorbar(im, ax=ax, label="Contribution")
+                    ax.set_xticks(range(len(u0)))
+                    ax.set_xticklabels(u0, fontsize=8)
+                    ax.set_yticks(range(len(u1)))
+                    ax.set_yticklabels(u1, fontsize=8)
+                    ax.set(xlabel=_fname(f0_idx), ylabel=_fname(f1_idx))
             else:
                 fv = feat_grids[term.features[0]]
                 x_sweep = np.tile(medians, (n_grid, 1))

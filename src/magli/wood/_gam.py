@@ -58,6 +58,8 @@ class GAMCore(_GAMBase):
     ) -> None:
         self.formula = formula
         self.method = method.upper()
+        if self.method not in ("REML", "GCV.CP", "GCV"):
+            raise ValueError(f"Unknown method '{method}'. Choose 'REML' or 'GCV.Cp'.")
         self.gamma = float(gamma)
         if not np.isfinite(self.gamma) or self.gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")

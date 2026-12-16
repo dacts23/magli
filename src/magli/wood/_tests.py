@@ -19,18 +19,13 @@ def _liu2(x: float, lam: np.ndarray, df: np.ndarray) -> float:
     c3 = float(np.sum(lh))
     if c2 <= 0.0:
         return 1.0 if x <= mu_q else 0.0
-    s1, s2 = c3 / c2**1.5, float(np.sum(lh * lam)) / c2**2
+    s1 = c3 / c2**1.5
     t = (x - mu_q) / np.sqrt(2.0 * c2)
-    if s1**2 > s2:
-        a = 1.0 / (s1 - np.sqrt(s1**2 - s2))
-        delta = s1 * a**3 - a**2
-        l = a**2 - 2.0 * delta
-    else:
-        if c3 == 0.0:
-            return float(stats.norm.sf(t))
-        a, delta, l = 1.0 / abs(s1), 0.0, c2**3 / c3**2
-    q = (t if s1 >= 0 else -t) * np.sqrt(2.0) * a + l + delta
-    sf = stats.ncx2.sf(q, l, delta) if delta > 0 else stats.chi2.sf(q, l)
+    if c3 == 0.0 or s1 == 0.0:
+        return float(stats.norm.sf(t))
+    a, l = 1.0 / abs(s1), c2**3 / c3**2
+    q = (t if s1 >= 0 else -t) * np.sqrt(2.0) * a + l
+    sf = stats.chi2.sf(q, l)
     return float(sf if s1 >= 0 else 1.0 - sf)
 
 

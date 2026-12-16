@@ -204,6 +204,7 @@ class _GAMBase:
 
     @property
     def scale_(self) -> float:
+        """Estimated residual scale: variance (sigma^2) in magli.wood, standard deviation (sigma) in magli.eilers."""
         self._check_fitted()
         return float(self.statistics_["scale"])
 
@@ -737,7 +738,8 @@ class _GAMBase:
         Outputs parametric coefficient estimates (intercept, linear terms) with standard
         errors, t-statistics, and p-values, followed by smooth terms with effective degrees
         of freedom (EDF), rank, test statistics, and approximate p-values matching R's
-        ``summary.gam`` Wood (2013).
+        ``summary.gam`` Wood (2013). Reports ``Scale est. (var)`` in :mod:`magli.wood`
+        and ``Scale est. (sd)`` in :mod:`magli.eilers`.
 
         Returns
         -------
@@ -836,10 +838,11 @@ class _GAMBase:
                 )
             lines.append("")
 
+        scale_lbl = "Scale est. (var)" if self._scale_is_var else "Scale est. (sd)"
         lines.extend(
             [
                 f"R-sq.(adj) = {self.statistics_['r_sq_adj']:.4f}   Deviance explained = {self.statistics_['deviance_explained'] * 100:.1f}%",
-                f"{score_name} = {score_val:10.4f}  Scale est. = {self.statistics_['scale']:.4f}   n = {n}",
+                f"{score_name} = {score_val:10.4f}  {scale_lbl} = {self.statistics_['scale']:.4f}   n = {n}",
                 "",
             ]
         )

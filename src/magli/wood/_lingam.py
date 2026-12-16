@@ -373,7 +373,7 @@ class LinGAM(GAMCore):
             basis_title=f"Basis Functions (dim={k_smooth})",
             fit_title=fit_title,
             suptitle=f"LinGAM Decomposition (k={self.n_splines}, bs='{self.bs}', sp={self.lam:.4f}, method={self.method})",
-            knots=self.knots_,
+            knots=None if self.bs in ("tp", "ts") else self.knots_,
             show_weighted=show_weighted,
             n_grid=n_grid,
             figsize=figsize,

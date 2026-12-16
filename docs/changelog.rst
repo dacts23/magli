@@ -1,6 +1,21 @@
 Changelog
 =========
 
+Version 2.2.1
+-------------
+*Released 2026-12-15*
+
+* **Wood Backend Numerical & Parity Fixes**:
+  - Normalized positive observation weights internally by their mean in ``fit_wood_engine`` for exact invariance under extreme inverse-variance weights, and dynamically widened ``rho_bounds`` and per-coordinate restart centers for extreme ``by`` scales.
+  - Added ``np.inf`` GCV saturation handling with a smooth optimizer barrier when ``gamma * edf >= n``.
+  - Supported string ``"re"`` margins in ``te()`` and ``ti()`` with R ``mgcv``-matching constraint absorption, validated ``method`` in ``GAMCore.__init__``, skipped thin-plate knot lines in ``LinGAM.plot_decomposition(show_weighted=True)``, and removed the unreachable ``s1**2 > s2`` branch in ``_liu2``.
+* **Eilers Backend & Plotting Fixes**:
+  - Eliminated floating-point cancellation in ``eilers.GAMCore._gridsearch`` ``ss_orth`` on large-offset targets and returned ``np.inf`` for saturated GCV (``gamma * edf >= n``).
+  - Deduplicated nested grid normalization, rejected wrong-length length-1 nested ``lam`` grids, and removed redundant ``_compile()`` calls in ``_gridsearch``.
+  - Added categorical curve/grid rendering in ``plot_gamcore_decomposition`` for 2D mixed/categorical ``TensorTerm`` smooths and labeled ``summary()`` scale units (``Scale est. (var)`` vs ``Scale est. (sd)``).
+* **Interactive Learning Dashboard**:
+  - Overhauled to 27 lessons with balanced coaching checks, fixed centered Wood solver design for full-rank Cholesky, and synced the quiz solved counter when revisiting or unmarking completed lessons.
+
 Version 2.2.0
 -------------
 *Released 2026-12-11*

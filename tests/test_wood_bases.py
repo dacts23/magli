@@ -503,3 +503,118 @@ def test_wood_audit_reml_lam0_periodic_cp_and_gridsearch_aliases():
         GAMCore("s(0, bs='cr', k=8)").gridsearch(x, y, n_splines=[6, 8], k=[10, 12])
 
 
+def test_wood_audit4_weights_gcv_tensor_re_tp_plot_liu2_and_method():
+    """Verify scaled weights/by invariance, GCV saturation, te(cr, re) strings, tp weighted plot, _liu2, and method validation."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from scipy import stats as scipy_stats
+    from magli.wood._optimizer import _eval_wood_criterion, _setup_penalties
+    from magli.wood._tests import _liu2, _psum_chisq
+
+    rng = np.random.default_rng(42)
+
+    # 1. Constructor method validation
+    for bad in ("ML", "foo"):
+        with pytest.raises(ValueError, match="Unknown method"):
+            GAMCore("s(0)", method=bad)
+        with pytest.raises(ValueError, match="Unknown method"):
+            LinGAM(method=bad)
+
+    # 2. Weight-scale invariance (uniform 1e-8 / 1e12 and non-uniform w * 1e-8) & large by variable
+    x50 = np.linspace(0.0, 1.0, 50)
+    y50 = (np.sin(2.0 * np.pi * x50) + rng.normal(0.0, 0.2, 50)) * 1e4
+    m_ref = LinGAM(k=10, bs="cr", method="REML").fit(x50, y50)
+    for factor in (1e-8, 1e12):
+        m_w = LinGAM(k=10, bs="cr", method="REML").fit(x50, y50, weights=np.full(50, factor))
+        assert np.allclose(m_w.predict(x50), m_ref.predict(x50), atol=1e-4)
+        assert np.isclose(m_w.edf_, m_ref.edf_, atol=1e-4)
+        assert np.isclose(m_w.lam / factor, m_ref.lam, rtol=1e-3)
+
+    w_var = rng.uniform(0.5, 2.0, 50)
+    m_vw1 = LinGAM(k=10, bs="cr", method="REML").fit(x50, y50, weights=w_var)
+    m_vw2 = LinGAM(k=10, bs="cr", method="REML").fit(x50, y50, weights=w_var * 1e-8)
+    assert np.allclose(m_vw2.predict(x50), m_vw1.predict(x50), atol=1e-4)
+    assert np.isclose(m_vw2.edf_, m_vw1.edf_, atol=1e-4)
+    assert np.isclose(m_vw2.lam / 1e-8, m_vw1.lam, rtol=1e-3)
+    assert np.isclose(m_vw2.loglikelihood(), m_vw1.loglikelihood(), atol=1e-4)
+
+    m_fsp1 = LinGAM(k=10, bs="cr", sp=1.0).fit(x50, y50)
+    m_fsp2 = LinGAM(k=10, bs="cr", sp=1e-8).fit(x50, y50, weights=np.full(50, 1e-8))
+    assert np.allclose(m_fsp2.predict(x50), m_fsp1.predict(x50), atol=1e-8)
+    assert np.isclose(m_fsp2.edf_, m_fsp1.edf_, atol=1e-8)
+
+    z_unit = rng.uniform(1.0, 5.0, 50)
+    y_by = np.sin(2.0 * np.pi * x50) * z_unit + rng.normal(0.0, 0.2, 50)
+    m_by1 = GAMCore("s(0, by=1, bs='cr', k=8)").fit(np.column_stack([x50, z_unit]), y_by)
+    m_by2 = GAMCore("s(0, by=1, bs='cr', k=8)").fit(np.column_stack([x50, z_unit * 1e6]), y_by)
+    assert np.allclose(
+        m_by2.predict(np.column_stack([x50, z_unit * 1e6])),
+        m_by1.predict(np.column_stack([x50, z_unit])),
+        atol=1e-4,
+    )
+    assert np.isclose(m_by2.edf_, m_by1.edf_, atol=1e-4)
+
+    # 3. GCV saturation returns inf (not near-zero) and barrier gradient matches finite differences
+    x15 = np.linspace(0.0, 1.0, 15)
+    y15 = np.sin(2.0 * np.pi * x15) + rng.normal(0.0, 0.3, 15)
+    m_gs = LinGAM(k=15, bs="cr", method="GCV", gamma=1.4).gridsearch(
+        x15, y15, n_splines=[5, 8, 15], lam=[0.0, 1e-3, 1.0, 10.0]
+    )
+    assert m_gs.n_splines < 15 and m_gs.lam > 0.0
+
+    X10 = rng.uniform(0.0, 1.0, (10, 2))
+    y10 = np.sin(2.0 * np.pi * X10[:, 0]) + rng.normal(0.0, 0.2, 10)
+    m_g10 = GAMCore("s(0, bs='cr', k=8) + s(1, bs='cr', k=8)", method="GCV", gamma=1.4).fit(X10, y10)
+    assert m_g10.edf_ < 10.0 / 1.4
+    assert np.isfinite(m_g10.statistics_["GCV"])
+
+    Xd = m_g10._design_matrix_
+    p_dim = Xd.shape[1]
+    Q, R = np.linalg.qr(Xd)
+    qty = Q.T @ y10
+    S_list = []
+    for i, tm in enumerate(m_g10._terms):
+        s0, s1 = m_g10._coef_slices[i]
+        for Psub in tm.build_penalties():
+            Pf = np.zeros((p_dim, p_dim))
+            Pf[s0:s1, s0:s1] = Psub
+            S_list.append(Pf)
+    pen = _setup_penalties(S_list, None, p_dim)
+    rho_sat = np.array([-10.0, -10.0])
+    _, grad_sat = _eval_wood_criterion(
+        rho_sat, R, R.T @ R, R.T @ qty, qty, 0.0, 10, 0.0, "GCV", 1.4, pen, np.eye(p_dim), compute_grad=True
+    )
+    assert np.all(grad_sat < 0.0)  # pushes rho upward out of saturation
+
+    # 4. te(cr, re) with string group labels
+    X_tre = np.empty((40, 2), dtype=object)
+    X_tre[:, 0] = np.linspace(0.0, 1.0, 40)
+    X_tre[:, 1] = np.tile(["a", "b", "c", "d"], 10)
+    y_tre = np.sin(2.0 * np.pi * X_tre[:, 0].astype(float)) + rng.normal(0.0, 0.1, 40)
+    m_tre = GAMCore("te(0, 1, bs=['cr', 're'], k=[5, 4])").fit(X_tre, y_tre)
+    assert np.all(np.isfinite(m_tre.predict(X_tre)))
+    assert "te(0,1)" in m_tre.summary()
+    fig_tre, axes_tre = m_tre.plot_decomposition(X_tre, y_tre)
+    # 4 group curves + horizontal zero line, with non-zero curve variation
+    assert len(axes_tre[1].lines) == 5
+    assert max(np.max(np.abs(ln.get_ydata())) for ln in axes_tre[1].lines[:4]) > 0.1
+    plt.close(fig_tre)
+
+    # 5. Thin-plate weighted decomposition plot does not draw per-observation knot lines
+    x200 = np.linspace(0.0, 1.0, 200)
+    y200 = np.sin(2.0 * np.pi * x200) + rng.normal(0.0, 0.1, 200)
+    fig, axes = LinGAM(k=8, bs="tp").fit(x200, y200).plot_decomposition(x200, y200, show_weighted=True)
+    assert len(axes[0].lines) == 7
+    plt.close(fig)
+
+    # 6. Direct _liu2 tests for c3 > 0, c3 < 0, and c3 == 0
+    l_pos, d_pos = np.array([1.0, 0.8, 0.5]), np.array([1.0, 1.0, 1.0])
+    assert np.isclose(_liu2(2.0, l_pos, d_pos), _psum_chisq(2.0, l_pos, d_pos), atol=0.05)
+    l_neg, d_neg = np.array([1.0, 0.8, 0.5, -0.5]), np.array([1.0, 1.0, 1.0, 50.0])
+    p_neg = _liu2(0.0, l_neg, d_neg)
+    assert 0.0 <= p_neg <= 1.0 and np.isclose(p_neg, _psum_chisq(0.0, l_neg, d_neg), atol=0.05)
+    assert np.isclose(_liu2(1.0, np.array([1.0, -1.0]), np.array([1.0, 1.0])), scipy_stats.norm.sf(0.5))
+
+
+
