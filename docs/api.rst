@@ -7,11 +7,6 @@ examples for all public classes, methods, formula terms, and backend engines.
 
 .. currentmodule:: magli
 
-.. contents:: Table of Contents
-   :local:
-   :depth: 2
-
-
 Choose an engine explicitly by importing from :mod:`magli.wood` or
 :mod:`magli.eilers`. The formula grammar and shared model methods below apply
 to both; engine-specific options are identified in their descriptions.
