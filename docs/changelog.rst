@@ -1,6 +1,18 @@
 Changelog
 =========
 
+Version 2.2.2
+-------------
+*Released 2026-12-16*
+
+* **Wood Backend Numerical & Gridsearch Fixes**:
+  - Computed REML penalty quadratic forms via positive-eigenvalue square-root factors (``pen_sqrt``) in ``_setup_penalties``, ``_eval_wood_criterion``, and ``_edf2_per_coef``, fixing negative ``Dp`` cancellation that collapsed ``scale_`` and confidence intervals on high-scale or low-noise near-linear data.
+  - Fixed ``wood_re_test`` QR tail slicing (``_tail_r``) to zero-pad when ``LRB`` has fewer rows than columns (``n + rank(S) < p``).
+  - Fixed ``wood.GAMCore.gridsearch`` and ``wood.LinGAM.gridsearch`` when all valid candidates have ``GCV = inf``, deferred ``edf2`` and smooth p-value computation to the winning candidate via ``compute_inference``, cleared transient ``_cached_X`` / ``_cached_cols`` term caches after fit, and validated ``spline_order >= 1``.
+* **Eilers Backend & Dashboard Cleanup**:
+  - Reused the compact QR factor ``R`` instead of allocating full ``N x q`` centered blocks in ``eilers.GAMCore._fit_internal`` smooth significance tests, simplified ``penalty_bases()`` to return plain matrices, and added regression coverage for shape constraints with ``fit_intercept=False``.
+  - Deduplicated ``escapeHtml`` across ``docs/_extra/dashboard/plots.mjs``, ``app.mjs``, and ``docs/render_dashboard_fallback.mjs``.
+
 Version 2.2.1
 -------------
 *Released 2026-12-15*

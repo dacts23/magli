@@ -351,3 +351,116 @@ def test_audit4_fixed_cases_vs_r():
 
     assert np.isclose(_liu2(2.0, np.array([1.0, 0.8, 0.5]), np.array([1.0, 1.0, 1.0])), r["liu_pos"], atol=1e-12)
 
+
+def test_audit5_fixed_cases_vs_r():
+    """Verify audit5 fixes (high-scale/low-noise REML, multi-RE wood_re_test, gridsearch winner) vs R mgcv."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+    import warnings
+    from scipy import stats as scipy_stats
+    from magli.wood import LinGAM
+
+    rng = np.random.default_rng(123)
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+
+    x100 = np.linspace(0.0, 1.0, 100)
+    y_hi_cr = 1e5 * (3.0 * x100 + 2.0) + rng.normal(0.0, 10.0, 100)
+    y_lo_cr = 3.0 * x100 + 2.0 + rng.normal(0.0, 1e-4, 100)
+    y_hi_bs = 1e5 * (3.0 * x100 + 2.0) + rng.normal(0.0, 10.0, 100)
+    y_sin = np.sin(2.0 * np.pi * x100) + rng.normal(0.0, 0.2, 100)
+
+    g1 = np.tile(["a", "b", "c", "d"], 15)
+    g2 = np.tile(["u", "v", "w"], 20)
+    x60 = np.linspace(0.0, 1.0, 60)
+    y60 = (
+        np.sin(2.0 * np.pi * x60)
+        + np.where(g1 == "a", 1.2, np.where(g1 == "b", -0.8, 0.1))
+        + np.where(g2 == "u", 0.08, -0.04)
+        + rng.normal(0.0, 0.2, 60)
+    )
+    g1_r = ",".join(f'"{s}"' for s in g1)
+    g2_r = ",".join(f'"{s}"' for s in g2)
+
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        d100 <- data.frame(
+          x=c({f(x100)}), y_hi_cr=c({f(y_hi_cr)}), y_lo_cr=c({f(y_lo_cr)}),
+          y_hi_bs=c({f(y_hi_bs)}), y_sin=c({f(y_sin)})
+        )
+        d60 <- data.frame(g1=factor(c({g1_r})), g2=factor(c({g2_r})), x=c({f(x60)}), y=c({f(y60)}))
+        pack <- function(m) {{
+          sm <- summary(m)
+          pr <- predict(m, se.fit=TRUE)
+          list(
+            fit=as.numeric(pr$fit), se_fit=as.numeric(pr$se.fit),
+            edf=sum(m$edf), sp=as.numeric(m$sp),
+            sig2=as.numeric(m$sig2), score=as.numeric(m$gcv.ubre),
+            ll=as.numeric(logLik(m)), aic=as.numeric(AIC(m)),
+            refdf=as.numeric(sm$s.table[,2]),
+            F=as.numeric(sm$s.table[,3]),
+            p=as.numeric(sm$s.table[,4])
+          )
+        }}
+        out <- list(
+          hi_cr = pack(gam(y_hi_cr ~ s(x, k=10, bs="cr"), data=d100, method="REML")),
+          lo_cr = pack(gam(y_lo_cr ~ s(x, k=10, bs="cr"), data=d100, method="REML")),
+          hi_bs = pack(gam(y_hi_bs ~ s(x, k=10, bs="bs"), data=d100, method="REML")),
+          re2   = pack(gam(y ~ s(g1, bs="re") + s(g2, bs="re") + s(x, k=8, bs="cr"), data=d60, method="REML")),
+          gs6   = pack(gam(y_sin ~ s(x, k=6, bs="cr"), data=d100, method="REML")),
+          gs10  = pack(gam(y_sin ~ s(x, k=10, bs="cr"), data=d100, method="REML"))
+        )
+        cat(toJSON(out, digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    X60 = np.empty((60, 3), dtype=object)
+    X60[:, 0] = g1
+    X60[:, 1] = g2
+    X60[:, 2] = x60
+
+    with warnings.catch_warnings(record=True) as wrec:
+        warnings.simplefilter("always")
+        m_hi_cr = LinGAM(k=10, bs="cr").fit(x100, y_hi_cr)
+        m_lo_cr = LinGAM(k=10, bs="cr").fit(x100, y_lo_cr)
+        m_hi_bs = LinGAM(k=10, bs="bs").fit(x100, y_hi_bs)
+    assert not [w for w in wrec if issubclass(w.category, RuntimeWarning)]
+
+    z = float(scipy_stats.norm.ppf(0.975))
+    for model, X_in, ro in [
+        (m_hi_cr, x100, r["hi_cr"]),
+        (m_lo_cr, x100, r["lo_cr"]),
+        (m_hi_bs, x100, r["hi_bs"]),
+    ]:
+        st = model.statistics_
+        pred, se = model.predict(X_in, se_fit=True)
+        ci = model.confidence_intervals(X_in, width=0.95)
+        assert np.allclose(pred, ro["fit"], rtol=1e-5, atol=5e-3)
+        assert np.allclose(se, ro["se_fit"], rtol=2e-3, atol=1e-7)
+        assert np.allclose(ci[:, 0], np.asarray(ro["fit"]) - z * np.asarray(ro["se_fit"]), rtol=1e-4, atol=5e-3)
+        assert np.allclose(ci[:, 1], np.asarray(ro["fit"]) + z * np.asarray(ro["se_fit"]), rtol=1e-4, atol=5e-3)
+        assert np.isclose(st["edof"], ro["edf"], atol=5e-3)
+        assert np.isclose(st["scale"], ro["sig2"], rtol=1e-4)
+        assert np.isclose(st["score"], ro["score"], atol=5e-3)
+        assert np.isclose(model.loglikelihood(), ro["ll"], atol=5e-3)
+        assert np.allclose(st["p_values_per_term"], np.atleast_1d(ro["p"]), atol=1e-4)
+
+    m_re2 = GAMCore("s(0, bs='re') + s(1, bs='re') + s(2, k=8, bs='cr')").fit(X60, y60)
+    st_re2 = m_re2.statistics_
+    ro_re2 = r["re2"]
+    assert np.allclose(m_re2.predict(X60), ro_re2["fit"], atol=1e-6)
+    assert np.isclose(st_re2["edof"], ro_re2["edf"], atol=1e-5)
+    assert np.allclose(st_re2["sp"], ro_re2["sp"], rtol=1e-4)
+    assert np.isclose(st_re2["scale"], ro_re2["sig2"], rtol=1e-5)
+    assert np.allclose(st_re2["ref_df_per_term"], ro_re2["refdf"], rtol=1e-4)
+    assert np.allclose(st_re2["f_stat_per_term"], ro_re2["F"], rtol=1e-4)
+    assert np.allclose(st_re2["p_values_per_term"], ro_re2["p"], atol=1e-4)
+
+    m_gs = GAMCore("s(0, bs='cr')").gridsearch(x100, y_sin, k=[6, 10])
+    ro_gs = r[f"gs{m_gs._terms[0].k}"]
+    assert np.allclose(m_gs.predict(x100), ro_gs["fit"], atol=1e-5)
+    assert np.isclose(m_gs.aic(), ro_gs["aic"], atol=1e-3)
+    assert np.allclose(m_gs.statistics_["f_stat_per_term"], np.atleast_1d(ro_gs["F"]), rtol=1e-4)
+    assert np.allclose(m_gs.statistics_["p_values_per_term"], np.atleast_1d(ro_gs["p"]), atol=1e-4)
+
+

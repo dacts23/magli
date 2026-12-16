@@ -1,4 +1,4 @@
-import { mountVisual } from "./plots.mjs";
+import { escapeHtml, mountVisual } from "./plots.mjs";
 
 const GUIDES = {
   foundations: {
@@ -162,12 +162,6 @@ export function validateLessons(lessons) {
     if (/\b\d+\s*(minutes?|mins?|hours?)\b/.test(searchable)) errors.push(`${label}: time estimate is not allowed`);
   }
   return errors;
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;",
-  })[character]);
 }
 
 function browserProgress() {

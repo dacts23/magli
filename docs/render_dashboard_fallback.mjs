@@ -4,10 +4,9 @@ import foundations from "./_extra/dashboard/content/foundations.mjs";
 import eilers from "./_extra/dashboard/content/eilers.mjs";
 import wood from "./_extra/dashboard/content/wood.mjs";
 
+import { escapeHtml } from "./_extra/dashboard/plots.mjs";
+
 const indexPath = fileURLToPath(new URL("./_extra/dashboard/index.html", import.meta.url));
-const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (character) => ({
-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;",
-})[character]);
 
 function renderExplanation(explanation) {
   return explanation.map((chunk) => {

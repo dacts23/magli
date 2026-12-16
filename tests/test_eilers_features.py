@@ -419,6 +419,38 @@ def test_eilers_audit4_offset_cancellation_gcv_saturation_and_nested_lam():
     assert m_pin._terms[1].lam == 5.0
 
 
+def test_audit5_eilers_no_intercept_constraints_and_compact_qr_tests():
+    """Verify shape constraints with fit_intercept=False and compact-QR term tests in Eilers GAMCore."""
+    rng = np.random.default_rng(11)
+    x = np.linspace(0.0, 1.0, 40)
+
+    # 1. Shape constraints work with fit_intercept=False
+    y_dec = -2.0 * x + 1.0 + rng.normal(0.0, 0.05, 40)
+    m_mono = GAMCore("s(0, n_splines=8, constraint='mono_inc')", fit_intercept=False).fit(x, y_dec)
+    preds_mono = m_mono.predict(np.linspace(0.0, 1.0, 100))
+    assert np.all(np.diff(preds_mono) >= -1e-6)
+    assert np.all(np.isfinite(m_mono.statistics_["p_values_per_term"]))
+    assert "s(0)" in m_mono.summary()
+
+    y_conc = -4.0 * (x - 0.5) ** 2 + 1.0 + rng.normal(0.0, 0.05, 40)
+    m_conv = GAMCore("s(0, n_splines=8, constraint='convex')", fit_intercept=False).fit(x, y_conc)
+    preds_conv = m_conv.predict(np.linspace(0.0, 1.0, 100))
+    assert np.all(np.diff(preds_conv, n=2) >= -1e-6)
+    assert np.all(np.isfinite(m_conv.statistics_["f_stat_per_term"]))
+
+    # 2. Multi-term weighted/unweighted compact-QR term tests (with and without intercept)
+    X2 = rng.uniform(0.0, 1.0, (120, 2))
+    y_sig = np.sin(2.0 * np.pi * X2[:, 0]) + rng.normal(0.0, 0.15, 120)
+    w = rng.uniform(0.5, 2.0, 120)
+    for fit_int in (True, False):
+        for w_in in (None, w):
+            m = GAMCore("s(0, n_splines=8) + s(1, n_splines=8)", fit_intercept=fit_int).fit(X2, y_sig, weights=w_in)
+            pvals = m.statistics_["p_values_per_term"]
+            assert pvals[0] < 1e-6
+            assert pvals[1] > 0.05
+
+
+
 
 
 

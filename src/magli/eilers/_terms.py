@@ -1,6 +1,6 @@
 """GAM term classes: spline, tensor, factor, and linear."""
 
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Union
 
 import numpy as np
 
@@ -114,8 +114,8 @@ class _SplineTerm(_Term):
             )
         return np.zeros((self.n_coefs, self.n_coefs))
 
-    def penalty_bases(self) -> List[Tuple[np.ndarray, int]]:
-        return [(self.build_penalty(1.0), 1)]
+    def penalty_bases(self) -> List[np.ndarray]:
+        return [self.build_penalty(1.0)]
 
 
 class _TensorTerm(_Term):
@@ -210,9 +210,9 @@ class _TensorTerm(_Term):
             for i in range(self.d)
         ])
 
-    def penalty_bases(self) -> List[Tuple[np.ndarray, int]]:
+    def penalty_bases(self) -> List[np.ndarray]:
         S_list = [second_diff_penalty(sz, 1.0) for sz in self.n_splines_per]
-        return [(B, 1) for B in _kron_blocks(S_list)]
+        return _kron_blocks(S_list)
 
 
 class _FactorTerm(_Term):
@@ -262,8 +262,8 @@ class _FactorTerm(_Term):
     def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:
         return ridge_penalty(self.n_coefs, lam if lam is not None else self.lam)
 
-    def penalty_bases(self) -> List[Tuple[np.ndarray, int]]:
-        return [(np.eye(self.n_coefs), 1)]
+    def penalty_bases(self) -> List[np.ndarray]:
+        return [np.eye(self.n_coefs)]
 
 
 class _LinearTerm(_Term):
@@ -285,8 +285,8 @@ class _LinearTerm(_Term):
     def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:
         return np.array([[lam if lam is not None else self.lam]], dtype=float)
 
-    def penalty_bases(self) -> List[Tuple[np.ndarray, int]]:
-        return [(np.array([[1.0]]), 1)]
+    def penalty_bases(self) -> List[np.ndarray]:
+        return [np.array([[1.0]])]
 
 
 def instantiate_terms(

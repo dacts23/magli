@@ -11,7 +11,7 @@ from .._base import _fit_summary_stats
 from ._tests import wood_re_test, wood_test_stat
 
 def _edf2_per_coef(
-    hess, H_inv, coef, sp, free, bounds, subs, RtR, Vp, scale, df_reml, S_total
+    hess, H_inv, coef, sp, free, bounds, subs, RtR, Vp, scale, df_reml, S_total, pen_sqrt
 ) -> np.ndarray:
     """mgcv's edf2: Vc = Vp + J V_rho J' + scale * Vb.corr, using the joint (rho, log phi) REML Hessian."""
     p, m = len(coef), len(free)
@@ -23,7 +23,7 @@ def _edf2_per_coef(
         S[s0:s1, s0:s1] = sp[idx] * subs[idx]  # lambda_k * S_k
         S_full.append(S)
         J[:, k] = -H_inv @ (S @ coef)
-        b[k] = -float(coef @ S @ coef) / (2.0 * scale)
+        b[k] = -sp[idx] * float(np.sum((pen_sqrt[idx] @ coef[s0:s1]) ** 2)) / (2.0 * scale)
     c = df_reml / 2.0
     with np.errstate(over="ignore", invalid="ignore"):
         H5 = np.block([[hess + np.outer(b, b) / c, b[:, None]], [b[None, :], np.array([[c]])]])
@@ -73,6 +73,7 @@ def _setup_penalties(
     free_set = set(free_indices)
     pen_bounds: List[Tuple[int, int]] = []
     pen_sub: List[np.ndarray] = []
+    pen_sqrt: List[np.ndarray] = []
     rank_S_list: List[int] = []
     log_det_const: List[float] = []
     supports: List[np.ndarray] = []
@@ -87,13 +88,16 @@ def _setup_penalties(
         is_act = (s1 > s0) and ((idx in free_set) or sp_vals[idx] > 0.0)
         active.append(is_act)
         if is_act:
-            ev = linalg.eigvalsh(sub, check_finite=False)
-            pos = ev[ev > max(float(ev[-1]) * 1e-10, 1e-14)]
+            ev, U = linalg.eigh(sub, check_finite=False)
+            mask = ev > max(float(ev[-1]) * 1e-10, 1e-14)
+            pos = ev[mask]
             rank_S_list.append(len(pos))
             log_det_const.append(float(np.sum(np.log(pos))) if len(pos) > 0 else 0.0)
+            pen_sqrt.append(np.sqrt(pos)[:, None] * U[:, mask].T)
         else:
             rank_S_list.append(0)
             log_det_const.append(0.0)
+            pen_sqrt.append(np.zeros((0, s1 - s0), dtype=float))
 
     overlapping = [False] * n_pens
     for i in range(n_pens):
@@ -149,6 +153,7 @@ def _setup_penalties(
         "free_indices": free_indices,
         "pen_bounds": pen_bounds,
         "pen_sub": pen_sub,
+        "pen_sqrt": pen_sqrt,
         "rank_S_list": rank_S_list,
         "log_det_const": log_det_const,
         "active": active,
@@ -303,6 +308,7 @@ def _eval_wood_criterion(
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
+    pen_sqrt = pen["pen_sqrt"]
     rank_S_list = pen["rank_S_list"]
     log_det_const = pen["log_det_const"]
     active = pen["active"]
@@ -347,8 +353,8 @@ def _eval_wood_criterion(
     r_diff = qty - R @ coef
     rss = max(0.0, ss_orth + float(r_diff @ r_diff))
     Dp = rss + sum(
-        l_val * float(coef[s0:s1] @ (sub @ coef[s0:s1]))
-        for is_act, (s0, s1), sub, l_val in zip(active, pen_bounds, pen_sub, current_sp)
+        l_val * float(np.sum((r_s @ coef[s0:s1]) ** 2))
+        for is_act, (s0, s1), r_s, l_val in zip(active, pen_bounds, pen_sqrt, current_sp)
         if is_act
     )
 
@@ -412,7 +418,7 @@ def _eval_wood_criterion(
                 sub = pen_sub[idx]
                 lam_i = current_sp[idx]
                 b_sub = coef[s0:s1]
-                dDp = lam_i * float(b_sub @ sub @ b_sub)
+                dDp = lam_i * float(np.sum((pen_sqrt[idx] @ b_sub) ** 2))
                 dlogH = lam_i * float(np.sum(H_inv[s0:s1, s0:s1] * sub))
                 if not overlapping[idx]:
                     dlogS = float(rank_S_list[idx])
@@ -498,6 +504,7 @@ def fit_wood_engine(
     gamma: float = 1.0,
     coef_slices: Optional[List[Tuple[int, int]]] = None,
     weights: Optional[np.ndarray] = None,
+    compute_inference: bool = True,
 ) -> Dict[str, Any]:
     """Fit GAM using Wood (2011) REML or GCV criteria and compute full statistics."""
     n, p = X.shape
@@ -643,7 +650,7 @@ def fit_wood_engine(
                     S_unit[s0:s1, s0:s1] += sub / s_norm
 
     edf2_per_coef = None
-    if method == "REML" and free_indices:
+    if compute_inference and method == "REML" and free_indices:
         # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
         n_free = len(free_indices)
         eps = 1e-4
@@ -660,12 +667,13 @@ def fit_wood_engine(
             edf2_per_coef = _edf2_per_coef(
                 hess, best_H_inv, best_coef, best_sp, free_indices, pen_bounds,
                 pen_sub, RtR, Vp, scale_val, max(n_obs - M_p, 1), S_final,
+                pen["pen_sqrt"],
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef
         except Exception:
             edf2_per_coef = None
-    if coef_slices is not None:
+    if compute_inference and coef_slices is not None:
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
             best_coef, R, S_final, Vp, Ve, scale_val, coef_slices, pen_bounds,
             edf_per_coef, edf1_per_coef, max(n_obs - total_edf, 1.0), S_unit=S_unit,

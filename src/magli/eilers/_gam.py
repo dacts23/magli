@@ -160,10 +160,9 @@ class GAMCore(_GAMBase):
             if isinstance(t, (_SplineTerm, _TensorTerm)) and self.fit_intercept:
                 if weights is not None:
                     mean_row = (w_sqrt @ X_w[:, s0:s1])[None, :] / w_sum
-                    Xc = X_w[:, s0:s1] - np.outer(w_sqrt, mean_row[0])
                 else:
                     mean_row = X_w[:, s0:s1].mean(axis=0, keepdims=True)
-                    Xc = X_w[:, s0:s1] - mean_row
+                Rc = R[:, s0:s1] - R[:, -1:] @ mean_row
                 B_Xc = F_mat[:, s0:s1] - F_mat[:, -1:] @ mean_row
                 term_edf = float(np.trace(B_Xc[s0:s1]))
                 rank = min(
@@ -171,7 +170,7 @@ class GAMCore(_GAMBase):
                     max(0.0, float(2.0 * term_edf - np.sum(F_mat[s0:s1, :] * B_Xc.T))),
                 )
             else:
-                Xc = X_w[:, s0:s1]
+                Rc = R[:, s0:s1]
                 is_unpen = (
                     all(v == 0.0 for v in t.lam_per)
                     if isinstance(t, _TensorTerm)
@@ -189,7 +188,7 @@ class GAMCore(_GAMBase):
                     stat, pval, rank = 0.0, 1.0, float(q)
                 else:
                     stat, pval, rank = wood_test_stat(
-                        coef[s0:s1], Xc, Vp[s0:s1, s0:s1], rank, df_res
+                        coef[s0:s1], Rc, Vp[s0:s1, s0:s1], rank, df_res
                     )
                     stat = stat / rank if rank > 0.0 else 0.0
             except np.linalg.LinAlgError:
@@ -748,9 +747,9 @@ def _assemble_penalty_from_bases(
     if out is not None:
         P[:] = 0
     lam_idx = 0
-    for base_mats, (start, end), n_slots in bases_list:
-        for k in range(n_slots):
-            P[start:end, start:end] += float(l_combo[lam_idx]) * base_mats[k]
+    for base_mats, (start, end) in bases_list:
+        for mat in base_mats:
+            P[start:end, start:end] += float(l_combo[lam_idx]) * mat
             lam_idx += 1
     return P
 
@@ -763,9 +762,7 @@ def _precompute_penalty_bases(
     off = 0
     for t in terms:
         pb = t.penalty_bases()
-        bases_list.append(
-            ([b[0] for b in pb], (off, off + t.n_coefs), sum(b[1] for b in pb))
-        )
+        bases_list.append((pb, (off, off + t.n_coefs)))
         off += t.n_coefs
     return bases_list, off + (1 if fit_intercept else 0)
 

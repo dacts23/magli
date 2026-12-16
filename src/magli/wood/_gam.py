@@ -65,6 +65,8 @@ class GAMCore(_GAMBase):
             raise ValueError("gamma must be finite and positive.")
         self.fit_intercept = bool(fit_intercept)
         self.spline_order = int(spline_order)
+        if self.spline_order < 1:
+            raise ValueError("spline_order must be >= 1.")
         self.select = bool(select)
 
         configs = parse_formula(formula)
@@ -117,9 +119,14 @@ class GAMCore(_GAMBase):
         x_arr: np.ndarray,
         y_arr: np.ndarray,
         w_arr: Optional[np.ndarray],
+        compute_inference: bool = True,
     ) -> "GAMCore":
         self._compute_coef_slices()
         X = self._build_model_matrix(x_arr)
+        for term in self._terms:
+            if hasattr(term, "_cached_X"):
+                term._cached_X = None
+                term._cached_cols = None
         self._design_matrix_ = X
         p = X.shape[1]
 
@@ -156,6 +163,7 @@ class GAMCore(_GAMBase):
             gamma=self.gamma,
             coef_slices=self._coef_slices,
             weights=w_arr,
+            compute_inference=compute_inference,
         )
 
         self.coef_ = fit_res["coef"]
@@ -343,8 +351,8 @@ class GAMCore(_GAMBase):
                 cand_model.n_features_in_ = n_features
                 cand_model._terms = cand_terms
                 cand_model._term_configs = configs_copy
-                cand_model._fit_compiled(x_arr, y_arr, w_arr)
-                if cand_model.statistics_["GCV"] < best_gcv:
+                cand_model._fit_compiled(x_arr, y_arr, w_arr, compute_inference=False)
+                if best_model is None or cand_model.statistics_["GCV"] < best_gcv:
                     best_gcv = cand_model.statistics_["GCV"]
                     best_model = cand_model
             except (ValueError, np.linalg.LinAlgError) as exc:
@@ -352,6 +360,7 @@ class GAMCore(_GAMBase):
                 continue
 
         if best_model is not None:
+            best_model._fit_compiled(x_arr, y_arr, w_arr, compute_inference=True)
             self.gamma = gamma
             self.n_features_in_ = best_model.n_features_in_
             self._term_configs = best_model._term_configs

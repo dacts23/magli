@@ -617,4 +617,103 @@ def test_wood_audit4_weights_gcv_tensor_re_tp_plot_liu2_and_method():
     assert np.isclose(_liu2(1.0, np.array([1.0, -1.0]), np.array([1.0, 1.0])), scipy_stats.norm.sf(0.5))
 
 
+def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
+    """Verify audit5 Wood fixes: non-negative penalty Dp, wood_re_test m<p QR, inf-GCV gridsearch, cache cleanup, winner inference, spline_order."""
+    import warnings
+    from magli.wood._tests import _mroot_t, wood_re_test
+
+    rng = np.random.default_rng(7)
+
+    # 1. High-scale / low-noise near-linear REML keeps positive scale_, finite REML, positive CI width, zero warnings
+    x100 = np.linspace(0.0, 1.0, 100)
+    with warnings.catch_warnings(record=True) as wrec:
+        warnings.simplefilter("always")
+        m_hi = LinGAM(k=10, bs="cr").fit(x100, 1e5 * (3.0 * x100 + 2.0) + rng.normal(0.0, 10.0, 100))
+        m_lo = LinGAM(k=10, bs="cr").fit(x100, 3.0 * x100 + 2.0 + rng.normal(0.0, 1e-4, 100))
+        m_bs = LinGAM(k=10, bs="bs").fit(np.linspace(0.0, 1.0, 50), 3.0 * np.linspace(0.0, 1.0, 50) + 2.0)
+    assert not [w for w in wrec if issubclass(w.category, RuntimeWarning)]
+    assert 50.0 < m_hi.scale_ < 200.0 and np.isfinite(m_hi.statistics_["score"])
+    ci_hi = m_hi.confidence_intervals(np.array([0.5]))
+    assert ci_hi[0, 1] - ci_hi[0, 0] > 1.0
+    assert 1e-9 < m_lo.scale_ < 1e-7 and np.isfinite(m_lo.statistics_["score"])
+    ci_lo = m_lo.confidence_intervals(np.array([0.5]))
+    assert ci_lo[0, 1] - ci_lo[0, 0] > 1e-6
+    assert np.isfinite(m_bs.statistics_["score"]) and m_bs.scale_ >= 0.0
+
+    # 2. wood_re_test matches zero-padded full QR when n + rank(S) < p (both single and multi-RE)
+    n_w = 6
+    X_wide = np.empty((n_w, 7), dtype=object)
+    X_wide[:, 0] = ["a", "b", "a", "b", "a", "b"]
+    X_wide[:, 1:] = rng.normal(size=(n_w, 6))
+    y_wide = rng.normal(size=n_w)
+    m_wide = GAMCore("s(0, bs='re') + " + " + ".join(f"l({j})" for j in range(1, 7))).fit(X_wide, y_wide)
+    assert np.isfinite(m_wide.statistics_["f_stat_per_term"][0]) and m_wide.statistics_["f_stat_per_term"][0] < 1.0
+
+    R_u = rng.normal(size=(4, 7))
+    S_u = np.diag([2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    Vp_u = np.eye(7) * 0.2
+    Ve_u = np.eye(7) * 0.1
+    coef_u = np.array([0.3, -0.3, 0.1, -0.2, 0.4, 0.0, 0.5])
+    df2 = 3.0
+    stat_a, pval_a, rank_a = wood_re_test(coef_u, R_u, S_u, Vp_u, Ve_u, 0.5, 0, 2, df2)
+    cols = [2, 3, 4, 5, 6, 0, 1]
+    LRB = np.vstack([R_u, _mroot_t(S_u)])[:, cols]
+    R_pad = np.linalg.qr(np.vstack([LRB, np.zeros((max(0, 7 - LRB.shape[0]), 7))]), mode="r")[-2:, -2:]
+    d_ref = R_pad @ coef_u[:2]
+    assert np.isclose(stat_a, float(np.sum(d_ref**2)) / 0.5, rtol=1e-12)
+    assert 0.0 <= pval_a <= 1.0 and rank_a >= 1.0
+
+    # Multi-RE other_re_mask branch with m < sum(~other_re_mask) (4x5 LRB)
+    R_u2 = R_u[:2, :]
+    S_u2 = np.diag([2.0, 2.0, 3.0, 3.0, 0.0, 0.0, 0.0])
+    mask_other = np.array([False, False, True, True, False, False, False])
+    stat_b, pval_b, rank_b = wood_re_test(coef_u, R_u2, S_u2, Vp_u, Ve_u, 0.5, 0, 2, df2, other_re_mask=mask_other)
+    keep = ~mask_other
+    R1, R2 = R_u2[:, keep], R_u2[:, mask_other]
+    S1, S2 = S_u2[np.ix_(keep, keep)], S_u2[np.ix_(mask_other, mask_other)]
+    ev2, U2 = np.linalg.eigh(S2)
+    A = ((1.0 / np.sqrt(ev2))[:, None] * U2.T) @ R2.T
+    L = np.linalg.cholesky(np.eye(R_u2.shape[0]) + A.T @ A).T
+    LRB2 = np.vstack([L @ R1, _mroot_t(S1)])[:, [2, 3, 4, 0, 1]]
+    assert LRB2.shape == (4, 5)
+    R_pad2 = np.linalg.qr(np.vstack([LRB2, np.zeros((1, 5))]), mode="r")[-2:, -2:]
+    d_ref2 = R_pad2 @ coef_u[:2]
+    assert np.isclose(stat_b, float(np.sum(d_ref2**2)) / 0.5, rtol=1e-12)
+    assert 0.0 <= pval_b <= 1.0 and rank_b >= 1.0
+
+    # 3. gridsearch succeeds even when every candidate has GCV == inf, while invalid k still fails
+    xs = np.linspace(0.0, 1.0, 6)
+    ys = np.sin(xs)
+    m_inf_g = GAMCore("s(0, bs='cr')").gridsearch(xs, ys, k=[5, 6], gamma=2.0)
+    m_inf_l = LinGAM(bs="cr").gridsearch(xs, ys, n_splines=[5, 6], gamma=2.0)
+    assert m_inf_g.is_fitted and np.isinf(m_inf_g.statistics_["GCV"])
+    assert m_inf_l.is_fitted and np.isinf(m_inf_l.statistics_["GCV"])
+    with pytest.raises(ValueError, match="All gridsearch candidates failed"):
+        GAMCore("s(0, bs='cr')").gridsearch(xs, ys, k=[2])
+
+    # 4 & 5. Term training caches are cleared after fit/gridsearch, and gridsearch winner computes full inference
+    X2 = rng.uniform(0.0, 1.0, (80, 2))
+    y2 = np.sin(2.0 * np.pi * X2[:, 0]) + 0.5 * X2[:, 1] ** 2 + rng.normal(0.0, 0.1, 80)
+    m_fit = GAMCore("s(0, bs='cr', k=8) + te(0, 1, bs='cr', k=4)").fit(X2, y2)
+    m_gs = GAMCore("s(0, bs='cr') + s(1, bs='cr')").gridsearch(X2, y2, k=[6, 8])
+    m_lgs = LinGAM(bs="cr").gridsearch(x100, np.sin(2.0 * np.pi * x100) + rng.normal(0.0, 0.1, 100), n_splines=[6, 8])
+    for mdl, Xin in [(m_fit, X2), (m_gs, X2), (m_lgs, x100)]:
+        for tm in mdl._terms:
+            assert tm._cached_X is None and tm._cached_cols is None
+        assert np.allclose(mdl.predict(Xin), mdl._design_matrix_ @ mdl.coef_, atol=1e-12)
+    assert len(m_gs.statistics_["p_values_per_term"]) == 2
+    assert len(m_lgs.statistics_["p_values_per_term"]) == 1
+    assert "p-value" in m_gs.summary() and "p-value" in m_lgs.summary()
+
+    # 6. spline_order < 1 raises ValueError consistently across GAMCore and LinGAM
+    for factory in [
+        lambda: GAMCore("s(0)", spline_order=0),
+        lambda: LinGAM(bs="bs", spline_order=0),
+        lambda: LinGAM(bs="tp", spline_order=-1),
+    ]:
+        with pytest.raises(ValueError, match="spline_order"):
+            factory()
+
+
+
 

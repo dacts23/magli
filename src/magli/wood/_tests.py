@@ -62,6 +62,18 @@ def _mroot_t(A: np.ndarray) -> np.ndarray:
     return np.sqrt(ev[pos])[:, None] * U[:, pos].T
 
 
+def _tail_r(mat: np.ndarray, q: int) -> np.ndarray:
+    """Extract bottom-right (q, q) block of upper-triangular QR factor, zero-padding if m < p."""
+    R_qr = np.linalg.qr(mat, mode="r")
+    off = mat.shape[1] - q
+    sub = R_qr[off:, off:]
+    if sub.shape[0] == q:
+        return sub
+    Rm = np.zeros((q, q), dtype=float)
+    Rm[: sub.shape[0], :] = sub
+    return Rm
+
+
 def wood_re_test(
     coef: np.ndarray,
     R: np.ndarray,
@@ -79,7 +91,7 @@ def wood_re_test(
     if other_re_mask is None or not np.any(other_re_mask):
         cols = [j for j in range(p) if j < start or j >= end] + list(range(start, end))
         LRB = np.vstack([R, _mroot_t(S_total)])[:, cols]
-        Rm = np.linalg.qr(LRB, mode="r")[-q:, -q:]
+        Rm = _tail_r(LRB, q)
         Ve_m = 0.5 * (Ve[start:end, start:end] + Ve[start:end, start:end].T)
     else:
         keep = ~other_re_mask
@@ -96,7 +108,7 @@ def wood_re_test(
         tk = tk[keep]
         cols = list(np.where(~tk)[0]) + list(np.where(tk)[0])
         LRB = np.vstack([L @ R1, _mroot_t(S1)])[:, cols]
-        Rm = np.linalg.qr(LRB, mode="r")[-q:, -q:]
+        Rm = _tail_r(LRB, q)
         LRV = L @ (R @ Vp[:, start:end])
         Ve_m = (LRV.T @ LRV) / scale if scale > 0.0 else np.zeros((q, q))
 
