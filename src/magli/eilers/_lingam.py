@@ -5,7 +5,7 @@ from typing import Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _check_univariate_x
+from .._base import _check_univariate_x, _require_int, _require_nonneg_float
 from .._plotting import plot_lingam_decomposition
 from ._gam import GAMCore
 from ._terms import _SplineTerm
@@ -30,6 +30,8 @@ class LinGAM(GAMCore):
         Shape constraint enforced via active-set asymmetric difference penalties.
     """
 
+    _store_design_matrix = True
+
     def __init__(
         self,
         n_splines: Optional[int] = None,
@@ -43,13 +45,18 @@ class LinGAM(GAMCore):
             raise ValueError("Specify only one of 'n_splines' or 'k', not both.")
         if lam is not None and sp is not None:
             raise ValueError("Specify only one of 'lam' or 'sp', not both.")
-        n_splines_val = int(k if k is not None else (10 if n_splines is None else n_splines))
-        lam_f = float(sp if sp is not None else (1.0 if lam is None else lam))
-        if not np.isfinite(lam_f) or lam_f < 0:
-            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
+        n_splines_val = _require_int(
+            k if k is not None else (10 if n_splines is None else n_splines),
+            "n_splines",
+        )
+        lam_f = _require_nonneg_float(
+            sp if sp is not None else (1.0 if lam is None else lam),
+            "lam",
+        )
+        spline_order_val = _require_int(spline_order, "spline_order")
         super().__init__(
             f"s(0, n_splines={n_splines_val}, lam={lam_f!r}, constraint={constraint!r})",
-            spline_order=int(spline_order),
+            spline_order=spline_order_val,
             fit_intercept=True,
         )
 
@@ -74,7 +81,7 @@ class LinGAM(GAMCore):
 
     @n_splines.setter
     def n_splines(self, val: int) -> None:
-        val = int(val)
+        val = _require_int(val, "n_splines")
         min_k = (
             (2 * self.spline_order)
             if self.constraint == "periodic"
@@ -103,9 +110,7 @@ class LinGAM(GAMCore):
 
     @lam.setter
     def lam(self, val: float) -> None:
-        val = float(val)
-        if not np.isfinite(val) or val < 0:
-            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
+        val = _require_nonneg_float(val, "lam")
         if val != self._term.lam:
             self.coef_ = None
         self._term.lam = val

@@ -528,25 +528,35 @@ function intervalPlot(data, state, mode = "confidence") {
   });
 }
 
-function workflowModel(container, visual) {
+function stepperModel(container, steps, { navClass, prefix, detailClass, extraHtml = "", onStep = null }) {
   let current = 0;
-  const total = visual.steps.length;
-  container.innerHTML = `<div class="workflow-nav">${visual.steps.map((step, index) => `<button class="button secondary" type="button" data-step="${index}" aria-pressed="${index === 0}">${escapeHtml(step.label)}</button>`).join("")}</div>
-    <div class="control-inline"><button class="button secondary" type="button" id="wf-prev">← Prev step</button><span id="wf-counter" style="font-size:13px;color:var(--muted)"></span><button class="button secondary" type="button" id="wf-next">Next step →</button></div>
-    <div class="workflow-detail" role="status" style="margin-top:12px"></div>`;
+  const total = steps.length;
+  container.innerHTML = `<div class="${navClass}">${steps.map((step, index) => `<button class="button secondary" type="button" data-step="${index}" aria-pressed="${index === 0}">${escapeHtml(step.label)}</button>`).join("")}</div>
+    <div class="control-inline"><button class="button secondary" type="button" id="${prefix}-prev">← Prev step</button><span id="${prefix}-counter" style="font-size:13px;color:var(--muted)"></span><button class="button secondary" type="button" id="${prefix}-next">Next step →</button></div>
+    <div class="${detailClass}" role="status" style="margin-top:12px"></div>${extraHtml}`;
   const draw = (index) => {
     current = Math.max(0, Math.min(total - 1, index));
-    const step = visual.steps[current];
+    const step = steps[current];
     container.querySelectorAll("[data-step]").forEach((button) => button.setAttribute("aria-pressed", Number(button.dataset.step) === current));
-    container.querySelector("#wf-counter").textContent = `Step ${current + 1} of ${total}`;
-    container.querySelector("#wf-prev").disabled = current === 0;
-    container.querySelector("#wf-next").disabled = current === total - 1;
-    container.querySelector(".workflow-detail").innerHTML = `<h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.text)}</p>`;
+    container.querySelector(`#${prefix}-counter`).textContent = `Step ${current + 1} of ${total}`;
+    container.querySelector(`#${prefix}-prev`).disabled = current === 0;
+    container.querySelector(`#${prefix}-next`).disabled = current === total - 1;
+    const detailEl = container.querySelector(`.${detailClass}`);
+    detailEl.innerHTML = `<h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.text)}</p>`;
+    onStep?.(step, detailEl);
   };
   container.querySelectorAll("[data-step]").forEach((button) => button.addEventListener("click", () => draw(Number(button.dataset.step))));
-  container.querySelector("#wf-prev").addEventListener("click", () => draw(current - 1));
-  container.querySelector("#wf-next").addEventListener("click", () => draw(current + 1));
+  container.querySelector(`#${prefix}-prev`).addEventListener("click", () => draw(current - 1));
+  container.querySelector(`#${prefix}-next`).addEventListener("click", () => draw(current + 1));
   draw(0);
+}
+
+function workflowModel(container, visual) {
+  stepperModel(container, visual.steps, {
+    navClass: "workflow-nav",
+    prefix: "wf",
+    detailClass: "workflow-detail",
+  });
 }
 
 function fitExplorer(container, data, visual, onUpdate = null) {
@@ -634,30 +644,23 @@ function gridSearchModel(container, data) {
 
 function solverModel(container, visual, data) {
   const state = data.states.solver;
-  let current = 0;
-  const total = visual.steps.length;
-  container.innerHTML = `<div class="solver-nav">${visual.steps.map((step, index) => `<button class="button secondary" type="button" data-step="${index}" aria-pressed="${index === 0}">${escapeHtml(step.label)}</button>`).join("")}</div>
-    <div class="control-inline"><button class="button secondary" type="button" id="solver-prev">← Prev step</button><span id="solver-counter" style="font-size:13px;color:var(--muted)"></span><button class="button secondary" type="button" id="solver-next">Next step →</button></div>
-    <div class="solver-detail" role="status" style="margin-top:12px"></div><div class="solver-matrix"></div>`;
-  const draw = (index) => {
-    current = Math.max(0, Math.min(total - 1, index));
-    const step = visual.steps[current];
-    container.querySelectorAll("[data-step]").forEach((button) => button.setAttribute("aria-pressed", Number(button.dataset.step) === current));
-    container.querySelector("#solver-counter").textContent = `Step ${current + 1} of ${total}`;
-    container.querySelector("#solver-prev").disabled = current === 0;
-    container.querySelector("#solver-next").disabled = current === total - 1;
-    const extraInfo = step.key === "cholesky" && Number.isFinite(state.log_det_h)
-      ? `<p style="margin-top:6px"><strong>log|H| = 2 Σ log Lᵢᵢ =</strong> ${state.log_det_h.toFixed(4)}</p>`
-      : "";
-    container.querySelector(".solver-detail").innerHTML = `<h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.text)}</p>${extraInfo}`;
-    const values = state[step.key];
-    const matrix = Array.isArray(values[0]) ? values : values.map((value) => [value]);
-    container.querySelector(".solver-matrix").innerHTML = matrixTable(matrix, step.title);
-  };
-  container.querySelectorAll("[data-step]").forEach((button) => button.addEventListener("click", () => draw(Number(button.dataset.step))));
-  container.querySelector("#solver-prev").addEventListener("click", () => draw(current - 1));
-  container.querySelector("#solver-next").addEventListener("click", () => draw(current + 1));
-  draw(0);
+  stepperModel(container, visual.steps, {
+    navClass: "solver-nav",
+    prefix: "solver",
+    detailClass: "solver-detail",
+    extraHtml: '<div class="solver-matrix"></div>',
+    onStep: (step, detailEl) => {
+      if (step.key === "cholesky" && Number.isFinite(state.log_det_h)) {
+        detailEl.insertAdjacentHTML(
+          "beforeend",
+          `<p style="margin-top:6px"><strong>log|H| = 2 Σ log Lᵢᵢ =</strong> ${state.log_det_h.toFixed(4)}</p>`,
+        );
+      }
+      const values = state[step.key];
+      const matrix = Array.isArray(values[0]) ? values : values.map((value) => [value]);
+      container.querySelector(".solver-matrix").innerHTML = matrixTable(matrix, step.title);
+    },
+  });
 }
 
 function woodBasisModel(container, data, visual) {

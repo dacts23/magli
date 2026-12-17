@@ -6,12 +6,13 @@ import os
 import sys
 
 sys.path.insert(0, os.path.abspath('../src'))
+import magli
 
 project = 'magli'
 copyright = '2026, David Ávila Cortés'
 author = 'David Ávila Cortés'
-release = '2.2.2'
-version = '2.2'
+release = magli.__version__
+version = '.'.join(release.split('.')[:2])
 
 extensions = [
     'sphinx.ext.autodoc',

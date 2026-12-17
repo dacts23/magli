@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _GAMBase, _validate_xyw
+from .._base import _GAMBase, _active_x, _require_int, _validate_xyw
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
@@ -64,7 +64,7 @@ class GAMCore(_GAMBase):
         if not np.isfinite(self.gamma) or self.gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
         self.fit_intercept = bool(fit_intercept)
-        self.spline_order = int(spline_order)
+        self.spline_order = _require_int(spline_order, "spline_order")
         if self.spline_order < 1:
             raise ValueError("spline_order must be >= 1.")
         self.select = bool(select)
@@ -110,8 +110,7 @@ class GAMCore(_GAMBase):
             Fitted model instance.
         """
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
-        self._compile(x_compile)
+        self._compile(_active_x(x_arr, w_arr))
         return self._fit_compiled(x_arr, y_arr, w_arr)
 
     def _fit_compiled(
@@ -127,7 +126,7 @@ class GAMCore(_GAMBase):
             if hasattr(term, "_cached_X"):
                 term._cached_X = None
                 term._cached_cols = None
-        self._design_matrix_ = X
+        self._design_matrix_ = X if self._store_design_matrix else None
         p = X.shape[1]
 
         S_list: List[np.ndarray] = []
@@ -176,6 +175,7 @@ class GAMCore(_GAMBase):
 
         self.statistics_ = {
             "edof": fit_res["edof"],
+            "edof1": fit_res["edof1"],
             "edof_per_coef": fit_res["edof_per_coef"],
             "scale": fit_res["scale"],
             "cov": fit_res["Vp"],
@@ -295,7 +295,7 @@ class GAMCore(_GAMBase):
 
         # Cache compiled terms by (term_idx, k) so unchanged bases are compiled once.
         n_features = x_arr.shape[1] if x_arr.ndim > 1 else 1
-        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
+        x_compile = _active_x(x_arr, w_arr)
         searched_set = set(smooth_indices)
         term_cache: Dict[Tuple[int, Optional[int]], _WoodTerm] = {}
         for i in range(len(self._terms)):
@@ -348,6 +348,7 @@ class GAMCore(_GAMBase):
                 cand_model.fit_intercept = self.fit_intercept
                 cand_model.spline_order = self.spline_order
                 cand_model.select = self.select
+                cand_model._store_design_matrix = self._store_design_matrix
                 cand_model.n_features_in_ = n_features
                 cand_model._terms = cand_terms
                 cand_model._term_configs = configs_copy

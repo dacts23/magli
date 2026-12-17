@@ -138,7 +138,7 @@ the Eilers names (``n_splines``, ``lam``) as aliases.
 
 ``s(i, ...)``: univariate smooth
    * ``k`` / ``n_splines`` (default 10): basis dimension (max flexibility).
-   * ``sp`` / ``lam``: fixed smoothing parameter; omit to estimate it (REML/GCV).
+   * ``sp`` / ``lam``: fixed smoothing parameter; omit to estimate it (REML/GCV), or set ``0`` for an unpenalized smooth (equivalent to ``fx=TRUE`` in R's ``mgcv``).
    * ``bs`` (wood only, default ``'tp'``): ``tp``, ``ts``, ``cr``, ``cs``, ``cc``, ``ps``, ``cp``, ``bs``, ``re`` (random effects).
    * ``m`` (wood only, ``ps``/``cp``/``bs`` bases): basis and penalty order, as in mgcv.
    * ``knots`` (wood only): user-supplied knot locations.

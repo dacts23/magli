@@ -8,7 +8,13 @@ from typing import Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _check_univariate_x, _validate_xyw
+from .._base import (
+    _active_x,
+    _check_univariate_x,
+    _require_int,
+    _require_nonneg_float,
+    _validate_xyw,
+)
 from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
 from ._gam import GAMCore
 from ._terms import _WoodSplineTerm, _default_spline_m_1d
@@ -43,6 +49,8 @@ class LinGAM(GAMCore):
         GCV inflation multiplier.
     """
 
+    _store_design_matrix = True
+
     def __init__(
         self,
         n_splines: Optional[int] = None,
@@ -59,8 +67,12 @@ class LinGAM(GAMCore):
             raise ValueError("Specify only one of 'n_splines' or 'k', not both.")
         if lam is not None and sp is not None:
             raise ValueError("Specify only one of 'lam' or 'sp', not both.")
-        n_splines_val = int(k if k is not None else (10 if n_splines is None else n_splines))
+        n_splines_val = _require_int(
+            k if k is not None else (10 if n_splines is None else n_splines),
+            "n_splines",
+        )
         lam_arg = sp if sp is not None else lam
+        spline_order_val = _require_int(spline_order, "spline_order")
 
         if constraint == "periodic" and bs.lower() not in ("cc", "cp"):
             bs = "cc"
@@ -73,24 +85,20 @@ class LinGAM(GAMCore):
 
         if n_splines_val < 3:
             raise ValueError("n_splines (k) must be at least 3.")
-        if lam_arg is not None and (not np.isfinite(float(lam_arg)) or float(lam_arg) < 0):
-            raise ValueError(
-                "Smoothing parameter 'lam' / 'sp' must be finite and non-negative."
-            )
+        lam_val = _require_nonneg_float(lam_arg, "lam' / 'sp") if lam_arg is not None else None
 
         self.constraint = constraint
         self.edge_knots_: Optional[np.ndarray] = None
         self.knots_: Optional[np.ndarray] = None
 
         bs_lower = bs.lower()
-        m_param = _default_spline_m_1d(bs_lower, int(spline_order))
-        lam_val = float(lam_arg) if lam_arg is not None else None
+        m_param = _default_spline_m_1d(bs_lower, spline_order_val)
         super().__init__(
             f"s(0, k={n_splines_val}, bs={bs_lower!r}, sp={lam_val!r}, m={m_param!r})",
             method=method,
             gamma=gamma,
             fit_intercept=True,
-            spline_order=int(spline_order),
+            spline_order=spline_order_val,
         )
 
     @property
@@ -111,7 +119,7 @@ class LinGAM(GAMCore):
 
     @n_splines.setter
     def n_splines(self, val: int) -> None:
-        val = int(val)
+        val = _require_int(val, "n_splines")
         if val < 3:
             raise ValueError("n_splines (k) must be at least 3.")
         if val != self._term.k:
@@ -128,9 +136,7 @@ class LinGAM(GAMCore):
 
     @lam.setter
     def lam(self, val: Optional[float]) -> None:
-        new_val = float(val) if val is not None else None
-        if new_val is not None and (not np.isfinite(new_val) or new_val < 0):
-            raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
+        new_val = _require_nonneg_float(val, "lam' / 'sp") if val is not None else None
         if new_val != self.lam:
             self.coef_ = None
         self._term.sp = [new_val] if new_val is not None else None
@@ -216,12 +222,10 @@ class LinGAM(GAMCore):
             Fitted model instance.
         """
         _check_univariate_x(x)
-        super().fit(x, y, weights=weights)
-        if weights is not None:
-            w_arr = np.asarray(weights, dtype=float).ravel()
-            x_act = np.asarray(x)[w_arr > 0] if np.any(w_arr == 0) else x
-        else:
-            x_act = x
+        x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        x_act = _active_x(x_arr, w_arr)
+        self._compile(x_act)
+        self._fit_compiled(x_arr, y_arr, w_arr)
         self._set_knots_attrs(x_act)
         return self
 
@@ -261,7 +265,7 @@ class LinGAM(GAMCore):
             raise ValueError("gamma must be finite and positive.")
         _check_univariate_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
+        x_compile = _active_x(x_arr, w_arr)
         if self.bs == "re":
             if lam is None:
                 self.gamma = gamma
@@ -355,6 +359,7 @@ class LinGAM(GAMCore):
         show_weighted: bool = False,
     ) -> Tuple:
         """Plot basis decomposition, coefficients, and overall fit."""
+        self._check_fitted()
         if self.bs == "re":
             return plot_gamcore_decomposition(
                 self, x, y, n_grid=n_grid, extrap_frac=0.0, figsize=figsize

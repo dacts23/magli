@@ -30,7 +30,8 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
 
         - ``s(j, ...)`` : Univariate smooth of feature index `j`.
           Supports options: `k` (basis dimension), `bs` (basis family: 'tp', 'cr',
-          'cs', 'cc', 'ps', 'cp', 'bs', 're'), `sp` / `lam` (fixed smoothing parameter),
+          'cs', 'cc', 'ps', 'cp', 'bs', 're'), `sp` / `lam` (fixed smoothing parameter;
+          use ``0`` for an unpenalized smooth, equivalent to ``fx=TRUE`` in R ``mgcv``),
           `m` (penalty order tuple), `by` (varying coefficient feature index),
           `constraint` ('periodic', 'monotonic_inc', 'monotonic_dec', 'convex', 'concave').
         - ``te(j1, j2, ...)`` : Full tensor product smooth of 2 or more features.

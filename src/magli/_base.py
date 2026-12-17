@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
+from scipy.spatial import cKDTree
 
 from ._plotting import plot_diagnostics as _plot_diagnostics_fn
 
@@ -16,6 +17,28 @@ def _pop_alias(kw: Dict[str, Any], primary: str, alias: str, default: Any = None
     if primary in kw and alias in kw:
         raise ValueError(f"Specify only one of '{primary}' or '{alias}', not both.")
     return kw.pop(primary) if primary in kw else kw.pop(alias, default)
+
+
+def _active_x(x: np.ndarray, weights: Optional[np.ndarray]) -> np.ndarray:
+    """Return rows of x with positive observation weights."""
+    return x[weights > 0] if (weights is not None and np.any(weights == 0)) else x
+
+
+def _require_int(val: Any, name: str) -> int:
+    """Validate and coerce an integer parameter, rejecting bools and floats."""
+    if isinstance(val, bool) or not isinstance(val, (int, np.integer)):
+        raise ValueError(f"{name} must be an integer, got {val!r}.")
+    return int(val)
+
+
+def _require_nonneg_float(val: Any, name: str = "lam") -> float:
+    """Validate and coerce a finite non-negative float parameter, rejecting bools."""
+    if isinstance(val, bool) or not isinstance(val, (int, float, np.number)):
+        raise ValueError(f"Smoothing parameter '{name}' must be finite and non-negative.")
+    f = float(val)
+    if not np.isfinite(f) or f < 0.0:
+        raise ValueError(f"Smoothing parameter '{name}' must be finite and non-negative.")
+    return f
 
 
 def _check_univariate_x(x: ArrayLike) -> None:
@@ -181,6 +204,7 @@ class _GAMBase:
     """
 
     _scale_is_var: bool = False
+    _store_design_matrix: bool = False
     formula: str = ""
     fit_intercept: bool = True
     _terms: List[Any]
@@ -325,8 +349,10 @@ class _GAMBase:
             - 'terms' : Returns a 2D matrix of shape `(n_samples, n_terms)` containing
               the centered contribution of each individual additive term.
         se_fit : bool, default=False
-            Whether to calculate standard error estimates for each prediction based on
-            the estimated Bayesian covariance matrix :math:`V_\beta = (X^T W X + S)^{-1} \hat{\sigma}^2`.
+            Whether to calculate standard error estimates for each prediction using
+            the model covariance matrix (Bayesian :math:`V_p = (X^T W X + S)^{-1} \hat{\sigma}^2`
+            in :mod:`magli.wood`, or frequentist sandwich :math:`V_e = (X^T W X + S)^{-1} X^T W X (X^T W X + S)^{-1} \hat{\sigma}^2`
+            in :mod:`magli.eilers`).
 
         Returns
         -------
@@ -351,15 +377,19 @@ class _GAMBase:
 
         Notes
         -----
-        Standard error calculation uses the Bayesian posterior covariance matrix:
+        Standard error calculation uses the fitted parameter covariance matrix:
 
         .. math::
 
             \operatorname{SE}(\hat{y}_i) = \sqrt{X_i V_\beta X_i^T}
 
-        where :math:`X_i` is the row of the model matrix for sample :math:`i`. For individual
-        terms (:math:`type='terms'`), only the sub-block of :math:`V_\beta` corresponding to
-        that term's spline coefficients is used.
+        where :math:`X_i` is the row of the model matrix for sample :math:`i`.
+        :mod:`magli.wood` uses the Bayesian posterior covariance
+        :math:`V_p = (X^T W X + S)^{-1} \hat{\sigma}^2` (matching R ``mgcv``),
+        whereas :mod:`magli.eilers` uses the frequentist sandwich covariance
+        :math:`V_e = (X^T W X + S)^{-1} X^T W X (X^T W X + S)^{-1} \hat{\sigma}^2`
+        (matching ``pygam``). For individual terms (``type='terms'``), only the
+        sub-block of :math:`V_\beta` corresponding to that term's coefficients is used.
 
         Examples
         --------
@@ -536,9 +566,11 @@ class _GAMBase:
 
             \hat{y}(x) \pm z_{1-\alpha/2} \sqrt{X(x) V_\beta X(x)^T}
 
-        where :math:`V_\beta = (X^T W X + S)^{-1} \hat{\sigma}^2` is the Bayesian posterior
-        covariance matrix of the regression coefficients and :math:`z_{1-\alpha/2}` is the
-        normal quantile (or Student's :math:`t` quantile for small-sample models).
+        where :math:`V_\beta` is the fitted parameter covariance matrix (Bayesian
+        :math:`V_p = (X^T W X + S)^{-1} \hat{\sigma}^2` in :mod:`magli.wood`, or
+        frequentist sandwich :math:`V_e = (X^T W X + S)^{-1} X^T W X (X^T W X + S)^{-1} \hat{\sigma}^2`
+        in :mod:`magli.eilers`) and :math:`z_{1-\alpha/2}` is the normal quantile
+        (in :mod:`magli.wood`) or Student's :math:`t` quantile (in :mod:`magli.eilers`).
 
         Examples
         --------
@@ -898,3 +930,188 @@ class _GAMBase:
         plot_decomposition : Visualize individual additive term contributions.
         """
         return _plot_diagnostics_fn(self, x, y, figsize=figsize)
+
+    def check(
+        self,
+        x: ArrayLike,
+        y: ArrayLike,
+        subsample: int = 5000,
+        n_rep: int = 400,
+        seed: Optional[int] = None,
+        plot: bool = False,
+    ) -> Dict[str, Any]:
+        """Run mgcv-style basis dimension adequacy checks (k-index and permutation p-values)."""
+        self._check_fitted()
+        if subsample < 1 or n_rep < 1:
+            raise ValueError("subsample and n_rep must be >= 1.")
+        x_arr = self._reshape_x(x)
+        y_arr = np.asarray(y, dtype=float).ravel()
+        if len(x_arr) != len(y_arr):
+            raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
+
+        rsd = y_arr - self.predict(x_arr)
+        rng = np.random.default_rng(seed)
+        if len(rsd) > subsample:
+            idx = rng.choice(len(rsd), size=subsample, replace=False)
+            x_sub, rsd_sub = x_arr[idx], rsd[idx]
+        else:
+            x_sub, rsd_sub = x_arr, rsd
+        nr = len(rsd_sub)
+        ms_rsd = float(np.mean(rsd_sub**2)) if nr > 0 else 0.0
+
+        rows: List[Dict[str, Any]] = []
+        for i, t in enumerate(self._terms):
+            tname = type(t).__name__
+            if "SplineTerm" not in tname and "TensorTerm" not in tname:
+                continue
+            feats = list(getattr(t, "features", None) or [t.feature])
+            label = (
+                f"s({t.feature})"
+                if "SplineTerm" in tname
+                else f"{getattr(t, 'kind', 'te')}({','.join(str(f) for f in feats)})"
+            )
+            k_prime = int(t.n_coefs)
+            edf = float(self.statistics_["edf_per_term"][i])
+            k_index = float("nan")
+            p_val = float("nan")
+
+            if getattr(t, "bs", None) != "re" and nr >= 4:
+                try:
+                    cols = np.column_stack(
+                        [np.asarray(x_sub[:, f], dtype=float) for f in feats]
+                    )
+                    if len(feats) == 1:
+                        rsd_ord = rsd_sub[np.argsort(cols[:, 0], kind="mergesort")]
+                        v_obs = float(np.mean(np.diff(rsd_ord) ** 2) / 2.0)
+                        ve = np.empty(n_rep, dtype=float)
+                        for r_i in range(n_rep):
+                            ve[r_i] = np.mean(np.diff(rng.permutation(rsd_sub)) ** 2) / 2.0
+                    else:
+                        f0 = self.partial_dependence(i, x_sub)
+                        coords = np.empty_like(cols, dtype=float)
+                        for c_j, f_idx in enumerate(feats):
+                            col_j = cols[:, c_j]
+                            c_min, c_max = float(np.min(col_j)), float(np.max(col_j))
+                            dx = (c_max - c_min) / 1000.0
+                            if dx > 0.0:
+                                x_p = x_sub.astype(object if x_sub.dtype == object else float, copy=True)
+                                x_p[:, f_idx] = col_j + dx
+                                gr = float(np.mean(np.abs(self.partial_dependence(i, x_p) - f0))) / dx
+                                shifted = col_j - c_min
+                                span = float(np.max(shifted))
+                                coords[:, c_j] = gr * shifted / span if span > 0.0 else 0.0
+                            else:
+                                coords[:, c_j] = 0.0
+                        nn = min(3, nr - 1)
+                        ni = cKDTree(coords).query(coords, k=nn + 1)[1][:, 1:]
+                        v_obs = float(np.mean((rsd_sub[:, None] - rsd_sub[ni]) ** 2) / 2.0)
+                        ve = np.empty(n_rep, dtype=float)
+                        for r_i in range(n_rep):
+                            rsdr = rng.permutation(rsd_sub)
+                            ve[r_i] = np.mean((rsdr[:, None] - rsdr[ni]) ** 2) / 2.0
+                    p_val = float(np.mean(ve < v_obs))
+                    k_index = v_obs / ms_rsd if ms_rsd > 0.0 else float("nan")
+                except (ValueError, TypeError):
+                    pass
+
+            rows.append(
+                {
+                    "term": label,
+                    "k_prime": k_prime,
+                    "edf": edf,
+                    "k_index": k_index,
+                    "p_value": p_val,
+                }
+            )
+
+        lines = [
+            "Basis dimension (k) checking results. Low p-value (k-index < 1) may",
+            "indicate that k is too low, especially if edf is close to k'.",
+            "",
+            "          k'   edf k-index p-value",
+        ]
+        for row in rows:
+            ki = f"{row['k_index']:7.3f}" if np.isfinite(row["k_index"]) else "     NA"
+            pv = f"{row['p_value']:7.4g}" if np.isfinite(row["p_value"]) else "     NA"
+            lines.append(f"{row['term']:9s} {row['k_prime']:3d} {row['edf']:5.2f} {ki} {pv}")
+
+        if plot:
+            self.plot_diagnostics(x_arr, y_arr)
+
+        return {
+            "terms": rows,
+            "k_prime": [r["k_prime"] for r in rows],
+            "edf": [r["edf"] for r in rows],
+            "k_index": [r["k_index"] for r in rows],
+            "p_value": [r["p_value"] for r in rows],
+            "summary": "\n".join(lines),
+        }
+
+    def anova(self, *others: "_GAMBase") -> Union[str, Dict[str, Any]]:
+        """Compare nested Gaussian GAM fits via residual deviance and F-tests (or return summary() if no others)."""
+        self._check_fitted()
+        if not others:
+            return self.summary()
+
+        models: Tuple[_GAMBase, ...] = (self, *others)
+        n_samples_set = set()
+        res_dfs: List[float] = []
+        res_devs: List[float] = []
+        for m in models:
+            m._check_fitted()
+            st = m.statistics_
+            n = int(st["n_samples"])
+            n_samples_set.add(n)
+            edf1 = float(st.get("edof1", st["edof"]))
+            dfc = float(st.get("edof_aic", st["edof"])) - float(st["edof"])
+            res_dfs.append(float(n - edf1 - dfc))
+            res_devs.append(float(st["rss"]))
+        if len(n_samples_set) != 1:
+            raise ValueError("All models passed to anova() must be fitted on the same number of observations.")
+
+        big_idx = int(np.argmin(res_dfs))
+        big_m = models[big_idx]
+        big_s = float(big_m.statistics_["scale"])
+        disp = big_s if big_m._scale_is_var else big_s**2
+        disp_df = res_dfs[big_idx]
+
+        dfs: List[Optional[float]] = [None]
+        devs: List[Optional[float]] = [None]
+        f_stats: List[Optional[float]] = [None]
+        p_values: List[Optional[float]] = [None]
+        for i in range(1, len(models)):
+            df_i = res_dfs[i - 1] - res_dfs[i]
+            dev_i = res_devs[i - 1] - res_devs[i]
+            if df_i != 0.0 and disp > 0.0 and disp_df > 0.0:
+                f_i = float((dev_i / df_i) / disp)
+                p_i = float(stats.f.sf(f_i, abs(df_i), disp_df)) if f_i >= 0.0 else float("nan")
+            else:
+                f_i = p_i = float("nan")
+            dfs.append(df_i)
+            devs.append(dev_i)
+            f_stats.append(f_i)
+            p_values.append(p_i)
+
+        lines = [
+            "Analysis of Deviance Table",
+            "",
+            "Model  Resid. Df Resid. Dev      Df Deviance       F  Pr(>F)",
+        ]
+        for i, m in enumerate(models):
+            df_s = f"{dfs[i]:7.3f}" if dfs[i] is not None else "       "
+            dv_s = f"{devs[i]:8.4f}" if devs[i] is not None else "        "
+            f_s = f"{f_stats[i]:7.3f}" if f_stats[i] is not None and np.isfinite(f_stats[i]) else "       "
+            p_s = f"{p_values[i]:8.4g}" if p_values[i] is not None and np.isfinite(p_values[i]) else "        "
+            lines.append(
+                f"{i + 1:5d}  {res_dfs[i]:9.3f} {res_devs[i]:10.4f} {df_s} {dv_s} {f_s} {p_s}  # {m.formula}"
+            )
+
+        return {
+            "res_df": res_dfs,
+            "res_dev": res_devs,
+            "df": dfs,
+            "deviance": devs,
+            "f_stat": f_stats,
+            "p_value": p_values,
+            "summary": "\n".join(lines),
+        }

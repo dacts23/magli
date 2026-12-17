@@ -464,3 +464,244 @@ def test_audit5_fixed_cases_vs_r():
     assert np.allclose(m_gs.statistics_["p_values_per_term"], np.atleast_1d(ro_gs["p"]), atol=1e-4)
 
 
+def test_audit6_fixed_cases_vs_r():
+    """Verify audit6 fixes (is_re on small sp, collinear/singular H, overlapping large-by penalties) vs R mgcv."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+
+    rng = np.random.default_rng(42)
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+
+    # Shared dataset for Cases A & B (tiny sp + bs='re')
+    n_ab = 90
+    x_ab = rng.uniform(0.0, 1.0, n_ab)
+    g_ab = rng.integers(0, 5, n_ab).astype(float)
+    eff_ab = np.array([-0.6, 0.3, 0.9, -0.4, 0.0])
+    y_ab = np.sin(2.0 * np.pi * x_ab) + eff_ab[g_ab.astype(int)] + rng.normal(0.0, 0.25, n_ab)
+
+    # Shared dataset for Cases C, D, E (singular / collinear models)
+    n_cde = 60
+    g_cde = rng.integers(0, 4, n_cde).astype(float)
+    x_cde = rng.uniform(0.0, 1.0, n_cde)
+    y_g = np.array([1.0, 2.0, 3.0, 4.0])[g_cde.astype(int)] + rng.normal(0.0, 0.2, n_cde)
+    y_x = np.sin(2.0 * np.pi * x_cde) + rng.normal(0.0, 0.2, n_cde)
+
+    # Dataset for Case F (select=True with large by scale)
+    n_f = 80
+    x_f = np.linspace(0.0, 1.0, n_f)
+    z_f = rng.uniform(1.0, 5.0, n_f) * 1e6
+    y_f = np.sin(2.0 * np.pi * x_f) * (z_f / 1e6) + rng.normal(0.0, 0.1, n_f)
+
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        dab <- data.frame(x=c({f(x_ab)}), g=factor(c({f(g_ab)})), y=c({f(y_ab)}))
+        dcde <- data.frame(g=factor(c({f(g_cde)})), x=c({f(x_cde)}), x2=c({f(x_cde)}), y_g=c({f(y_g)}), y_x=c({f(y_x)}))
+        df <- data.frame(x=c({f(x_f)}), z=c({f(z_f)}), y=c({f(y_f)}))
+        pack_s <- function(m) {{
+          sm <- summary(m)
+          list(
+            fit=as.numeric(fitted(m)), edf=sum(m$edf), sp=as.numeric(m$sp),
+            sig2=as.numeric(m$sig2), score=as.numeric(m$gcv.ubre),
+            refdf=as.numeric(sm$s.table[,2]), F=as.numeric(sm$s.table[,3]),
+            p=as.numeric(sm$s.table[,4]), ptab=sm$p.table
+          )
+        }}
+        mD <- gam(y_x ~ x + x2, data=dcde, method="REML")
+        smD <- summary(mD)
+        out <- list(
+          caseA = pack_s(gam(y ~ s(x, bs="cc", k=6, sp=1e-10) + s(g, bs="re"), data=dab, method="REML")),
+          caseB = pack_s(gam(y ~ s(x, bs="ts", k=6, sp=1e-10) + s(g, bs="re"), data=dab, method="REML")),
+          caseC = pack_s(gam(y_x ~ s(x, bs="cr", k=6, sp=0) + x2, data=dcde, method="REML")),
+          caseD = list(
+            fit=as.numeric(fitted(mD)), edf=sum(mD$edf), sig2=as.numeric(mD$sig2),
+            coef=as.numeric(coef(mD)), ptab=smD$p.table
+          ),
+          caseE = pack_s(gam(y_g ~ s(g, bs="re", sp=0), data=dcde, method="REML")),
+          caseF = pack_s(gam(y ~ s(x, by=z, bs="cr", k=8), select=TRUE, data=df, method="REML"))
+        )
+        cat(toJSON(out, digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    X_ab = np.column_stack([x_ab, g_ab])
+    for key, form in [
+        ("caseA", "s(0, bs='cc', k=6, sp=1e-10) + s(1, bs='re')"),
+        ("caseB", "s(0, bs='ts', k=6, sp=1e-10) + s(1, bs='re')"),
+    ]:
+        gm = GAMCore(form, method="REML").fit(X_ab, y_ab)
+        ro = r[key]
+        st = gm.statistics_
+        assert np.max(np.abs(gm.predict(X_ab) - np.array(ro["fit"]))) < 1e-4
+        assert np.isclose(st["edof"], ro["edf"], atol=1e-4)
+        assert np.isclose(st["scale"], ro["sig2"], rtol=1e-4)
+        assert np.allclose(st["sp"][1:], np.atleast_1d(ro["sp"]), rtol=5e-2)
+        assert np.allclose(st["ref_df_per_term"], ro["refdf"], rtol=1e-3)
+        assert np.allclose(st["f_stat_per_term"], ro["F"], rtol=1e-3)
+        assert np.allclose(st["p_values_per_term"], ro["p"], atol=1e-6)
+
+    # Case C: collinear smooth (sp=0) + linear term
+    X_xx = np.column_stack([x_cde, x_cde])
+    mC = GAMCore("s(0, bs='cr', k=6, sp=0.0) + l(1)", method="REML").fit(X_xx, y_x)
+    roC = r["caseC"]
+    stC = mC.statistics_
+    assert np.max(np.abs(mC.predict(X_xx) - np.array(roC["fit"]))) < 1e-6
+    assert np.isclose(stC["edof"], roC["edf"], atol=1e-5)
+    assert np.isclose(stC["scale"], roC["sig2"], rtol=1e-5)
+    assert np.isclose(stC["ref_df_per_term"][0], roC["refdf"], rtol=1e-4)
+    # R pivoted QR zeroes x2 while magli's min-norm pseudoinverse splits the collinear slope
+    assert np.isclose(stC["f_stat_per_term"][0], roC["F"], rtol=5e-2)
+    assert np.isclose(stC["p_values_per_term"][0], roC["p"], atol=1e-6)
+
+    # Case D: collinear l(0) + l(1)
+    mD = GAMCore("l(0) + l(1)", method="REML").fit(X_xx, y_x)
+    roD = r["caseD"]
+    stD = mD.statistics_
+    assert np.max(np.abs(mD.predict(X_xx) - np.array(roD["fit"]))) < 1e-10
+    assert np.isclose(stD["edof"], roD["edf"], atol=1e-8)
+    assert np.isclose(stD["scale"], roD["sig2"], rtol=1e-8)
+    assert np.isclose(mD.coef_[0] + mD.coef_[1], roD["coef"][1], atol=1e-8)
+    assert np.isclose(mD.intercept_, roD["ptab"][0][0], atol=1e-8)
+    assert np.isclose(stD["se"][-1], roD["ptab"][0][1], rtol=1e-6)
+    assert np.all(np.isfinite(stD["se"])) and np.max(stD["se"]) < 10.0
+
+    # Case E: singular s(0, bs='re', sp=0.0)
+    mE = GAMCore("s(0, bs='re', sp=0.0)", method="REML").fit(g_cde, y_g)
+    roE = r["caseE"]
+    stE = mE.statistics_
+    assert np.max(np.abs(mE.predict(g_cde) - np.array(roE["fit"]))) < 1e-10
+    assert np.isclose(stE["edof"], roE["edf"], atol=1e-6)
+    assert np.isclose(stE["scale"], roE["sig2"], rtol=1e-6)
+    assert stE["f_stat_per_term"][0] > 100.0 and stE["p_values_per_term"][0] < 1e-10
+
+    # Case F: select=True with large by scale
+    X_f = np.column_stack([x_f, z_f])
+    mF = GAMCore("s(0, by=1, bs='cr', k=8)", select=True, method="REML").fit(X_f, y_f)
+    roF = r["caseF"]
+    stF = mF.statistics_
+    assert np.max(np.abs(mF.predict(X_f) - np.array(roF["fit"]))) < 1e-5
+    assert np.isclose(stF["edof"], roF["edf"], atol=1e-4)
+    assert np.isclose(stF["scale"], roF["sig2"], rtol=1e-4)
+    assert np.allclose(stF["sp"], roF["sp"], rtol=1e-3)
+    assert np.isclose(stF["score"], roF["score"], atol=1e-4)
+    assert np.isclose(stF["f_stat_per_term"][0], roF["F"], rtol=1e-3)
+    assert np.isclose(stF["p_values_per_term"][0], roF["p"], atol=1e-6)
+
+
+def test_check_and_anova_vs_r():
+    """Verify model.check() (mgcv::k.check) and model.anova() (mgcv::anova.gam) against R mgcv."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+
+    rng = np.random.default_rng(77)
+    n = 150
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    g = rng.integers(0, 4, n).astype(float)
+    y = np.sin(4.0 * np.pi * x0) + 0.6 * x1**2 + 0.5 * x0 * x1 + rng.normal(0.0, 0.2, n)
+    X = np.column_stack([x0, x1, g])
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        d <- data.frame(x0=c({f(x0)}), x1=c({f(x1)}), g=factor(c({f(g)})), y=c({f(y)}))
+        m0 <- gam(y ~ s(x0, bs="cr", k=4), data=d, method="REML")
+        m1 <- gam(y ~ s(x0, bs="cr", k=12), data=d, method="REML")
+        m2 <- gam(y ~ s(x0, bs="cr", k=12) + s(x1, bs="cr", k=6) + ti(x0, x1, bs="cr", k=4) + s(g, bs="re"), data=d, method="REML")
+        kc0 <- mgcv:::k.check(m0, n.rep=400)
+        kc2 <- mgcv:::k.check(m2, n.rep=400)
+        an012 <- anova(m0, m1, m2, test="F")
+        cat(toJSON(list(
+          kc0=unname(as.matrix(kc0)),
+          kc2=unname(as.matrix(kc2)),
+          res_df=an012$`Resid. Df`,
+          res_dev=an012$`Resid. Dev`,
+          df=an012$Df,
+          dev=an012$Deviance,
+          F=an012$F,
+          p=an012$`Pr(>F)`
+        ), digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    m0 = GAMCore("s(0, bs='cr', k=4)", method="REML").fit(X, y)
+    m1 = GAMCore("s(0, bs='cr', k=12)", method="REML").fit(X, y)
+    m2 = GAMCore("s(0, bs='cr', k=12) + s(1, bs='cr', k=6) + ti(0, 1, bs='cr', k=4) + s(2, bs='re')", method="REML").fit(X, y)
+
+    # 1. k-index check: low k=4 on sin(4*pi*x0) has k-index < 1 and tiny p-value; 2D ti and re match mgcv
+    c0 = m0.check(X, y, n_rep=400, seed=0)
+    assert c0["k_prime"] == [3]
+    assert np.isclose(c0["edf"][0], r["kc0"][0][1], atol=1e-4)
+    assert np.isclose(c0["k_index"][0], r["kc0"][0][2], rtol=1e-3)
+    assert c0["k_index"][0] < 0.7 and c0["p_value"][0] < 0.01
+
+    c2 = m2.check(X, y, n_rep=400, seed=0)
+    assert c2["k_prime"] == [11, 5, 9, 4]
+    assert np.allclose(c2["edf"], [row[1] for row in r["kc2"]], atol=1e-3)
+    assert np.allclose(c2["k_index"][:3], [r["kc2"][0][2], r["kc2"][1][2], r["kc2"][2][2]], rtol=5e-3)
+    assert np.isnan(c2["k_index"][3]) and np.isnan(c2["p_value"][3])
+    assert "k-index" in c2["summary"]
+
+    # 2. Multi-model anova() matches mgcv::anova.gam(..., test="F")
+    assert m0.anova() == m0.summary()
+    an = m0.anova(m1, m2)
+    assert np.allclose(an["res_df"], r["res_df"], atol=1e-3)
+    assert np.allclose(an["res_dev"], r["res_dev"], atol=1e-4)
+    assert np.allclose(an["df"][1:], r["df"][1:], atol=1e-3)
+    assert np.allclose(an["deviance"][1:], r["dev"][1:], atol=1e-4)
+    assert np.allclose(an["f_stat"][1:], r["F"][1:], rtol=1e-3)
+    assert np.allclose(an["p_value"][1:], r["p"][1:], atol=1e-6)
+    assert "Analysis of Deviance Table" in an["summary"]
+
+
+def test_review_fixes_vs_r():
+    """Verify mixed-scale singular H (balanced _eigh_pinv_solve) and integer-X te() check() against R mgcv."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+
+    rng = np.random.default_rng(42)
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+
+    # 1. Mixed-scale singular H: huge sp on s(0) + collinear small-scale l(1)+l(2)
+    n1 = 80
+    x0 = rng.uniform(0.0, 1.0, n1)
+    x1 = rng.uniform(0.0, 0.05, n1)
+    y1 = np.sin(2.0 * np.pi * x0) + 20.0 * x1 + rng.normal(0.0, 0.1, n1)
+    X1 = np.column_stack([x0, x1, x1])
+
+    # 2. Integer-X te() check() where x0 is steep and x1 is flat
+    n2 = 120
+    X_int = np.column_stack([rng.permutation(n2), rng.integers(0, 100, n2)])
+    y2 = 10.0 * np.sin(X_int[:, 0] / 12.0) + rng.normal(0.0, 0.2, n2)
+
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        d1 <- data.frame(x0=c({f(x0)}), x1=c({f(x1)}), x2=c({f(x1)}), y=c({f(y1)}))
+        m1 <- gam(y ~ s(x0, bs="cr", k=8, sp=1e12) + x1 + x2, data=d1, method="REML")
+        d2 <- data.frame(x0=c({f(X_int[:, 0])}), x1=c({f(X_int[:, 1])}), y=c({f(y2)}))
+        m2 <- gam(y ~ te(x0, x1, bs="cr", k=4), data=d2, method="REML")
+        kc2 <- mgcv:::k.check(m2, n.rep=400)
+        cat(toJSON(list(
+          m1=list(fit=as.numeric(fitted(m1)), edf=sum(m1$edf), sig2=m1$sig2, x_sum=coef(m1)[["x1"]]+coef(m1)[["x2"]]),
+          kc2=unname(as.matrix(kc2))
+        ), digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    m1 = GAMCore("s(0, bs='cr', k=8, sp=1e12) + l(1) + l(2)", method="REML").fit(X1, y1)
+    st1 = m1.statistics_
+    assert np.max(np.abs(m1.predict(X1) - np.array(r["m1"]["fit"]))) < 5e-5
+    assert np.isclose(st1["edof"], r["m1"]["edf"], atol=1e-4)
+    assert np.isclose(st1["scale"], r["m1"]["sig2"], rtol=1e-4)
+    assert np.isclose(m1.coef_[-3] + m1.coef_[-2], r["m1"]["x_sum"], rtol=1e-4)
+
+    m2 = GAMCore("te(0, 1, bs='cr', k=4)", method="REML").fit(X_int, y2)
+    c_int = m2.check(X_int, y2, n_rep=400, seed=0)
+    c_flt = m2.check(X_int.astype(float), y2, n_rep=400, seed=0)
+    assert np.isclose(c_int["k_index"][0], c_flt["k_index"][0], rtol=1e-12)
+    assert np.isclose(c_int["k_index"][0], r["kc2"][0][2], rtol=5e-3)
+    assert c_int["k_index"][0] < 0.3 and c_int["p_value"][0] < 0.01
+
+

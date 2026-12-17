@@ -4,7 +4,14 @@ from typing import Dict, List, Optional, Union
 
 import numpy as np
 
-from .._base import _khatri_rao, _kron_blocks, _kron_sum, _pop_alias
+from .._base import (
+    _khatri_rao,
+    _kron_blocks,
+    _kron_sum,
+    _pop_alias,
+    _require_int,
+    _require_nonneg_float,
+)
 from ._bspline import b_spline_basis
 from ._penalty import (
     circular_second_diff_penalty,
@@ -54,11 +61,11 @@ class _SplineTerm(_Term):
                 f"Unknown constraint '{constraint}'. "
                 f"Choose from: {sorted(c for c in _CONSTRAINTS if c is not None)}."
             )
+        spline_order = _require_int(spline_order, "spline_order")
+        n_splines = _require_int(n_splines, "n_splines")
         if spline_order < 1:
             raise ValueError("spline_order must be >= 1.")
-        lam = float(lam)
-        if not np.isfinite(lam) or lam < 0:
-            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
+        lam = _require_nonneg_float(lam, "lam")
         min_k = (2 * spline_order) if constraint == 'periodic' else (spline_order + 1)
         if n_splines < min_k:
             raise ValueError(
@@ -138,45 +145,48 @@ class _TensorTerm(_Term):
         if self.d < 2:
             raise ValueError("Tensor term requires at least 2 features.")
 
-        if isinstance(spline_order, (int, np.integer)):
+        if isinstance(spline_order, (int, np.integer)) and not isinstance(spline_order, bool):
             self.spline_order_per = [int(spline_order)] * self.d
-        elif len(spline_order) != self.d:
-            raise ValueError(
-                f"spline_order length ({len(spline_order)}) must match "
-                f"number of features ({self.d})."
-            )
+        elif isinstance(spline_order, (list, tuple, np.ndarray)):
+            if len(spline_order) != self.d:
+                raise ValueError(
+                    f"spline_order length ({len(spline_order)}) must match "
+                    f"number of features ({self.d})."
+                )
+            self.spline_order_per = [_require_int(v, "spline_order") for v in spline_order]
         else:
-            self.spline_order_per = [int(v) for v in spline_order]
+            self.spline_order_per = [_require_int(spline_order, "spline_order")] * self.d
         if any(o < 1 for o in self.spline_order_per):
             raise ValueError("spline_order must be >= 1.")
 
-        if isinstance(n_splines, (int, np.integer)):
+        if isinstance(n_splines, (int, np.integer)) and not isinstance(n_splines, bool):
             self.n_splines_per = [int(n_splines)] * self.d
-        elif len(n_splines) != self.d:
-            raise ValueError(
-                f"n_splines length ({len(n_splines)}) must match "
-                f"number of features ({self.d})."
-            )
+        elif isinstance(n_splines, (list, tuple, np.ndarray)):
+            if len(n_splines) != self.d:
+                raise ValueError(
+                    f"n_splines length ({len(n_splines)}) must match "
+                    f"number of features ({self.d})."
+                )
+            self.n_splines_per = [_require_int(v, "n_splines") for v in n_splines]
         else:
-            self.n_splines_per = [int(v) for v in n_splines]
+            self.n_splines_per = [_require_int(n_splines, "n_splines")] * self.d
 
         if any(k <= o for k, o in zip(self.n_splines_per, self.spline_order_per)):
             raise ValueError(
                 f"n_splines ({self.n_splines_per}) must be greater than spline_order ({self.spline_order_per})."
             )
 
-        if isinstance(lam, (int, float, np.number)):
-            self.lam_per = [float(lam)] * self.d
-        elif len(lam) != self.d:
-            raise ValueError(
-                f"lam length ({len(lam)}) must match "
-                f"number of features ({self.d})."
-            )
+        if isinstance(lam, (int, float, np.number)) and not isinstance(lam, bool):
+            self.lam_per = [_require_nonneg_float(lam, "lam")] * self.d
+        elif isinstance(lam, (list, tuple, np.ndarray)):
+            if len(lam) != self.d:
+                raise ValueError(
+                    f"lam length ({len(lam)}) must match "
+                    f"number of features ({self.d})."
+                )
+            self.lam_per = [_require_nonneg_float(v, "lam") for v in lam]
         else:
-            self.lam_per = [float(v) for v in lam]
-
-        if any(not np.isfinite(v) or v < 0 for v in self.lam_per):
-            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
+            self.lam_per = [_require_nonneg_float(lam, "lam")] * self.d
 
         self.lam = self.lam_per[0]
         self.spline_order = self.spline_order_per[0]
@@ -230,9 +240,7 @@ class _FactorTerm(_Term):
             raise ValueError(
                 f"Unknown coding '{coding}'. Choose 'one-hot' or 'dummy'."
             )
-        lam = float(lam)
-        if not np.isfinite(lam) or lam < 0:
-            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
+        lam = _require_nonneg_float(lam, "lam")
         self.feature = int(feature)
         self.lam = lam
         self.coding = coding
@@ -272,9 +280,7 @@ class _LinearTerm(_Term):
     __slots__ = ('feature', 'lam', 'n_coefs')
 
     def __init__(self, feature: int, lam: float = 0.0) -> None:
-        lam = float(lam)
-        if not np.isfinite(lam) or lam < 0:
-            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
+        lam = _require_nonneg_float(lam, "lam")
         self.feature = int(feature)
         self.lam = lam
         self.n_coefs = 1

@@ -11,7 +11,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
 
-from .._base import _GAMBase, _fit_summary_stats, _validate_xyw
+from .._base import _GAMBase, _active_x, _fit_summary_stats, _require_int, _validate_xyw
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ..wood._tests import wood_test_stat
@@ -51,11 +51,13 @@ class GAMCore(_GAMBase):
         fit_intercept: bool = True,
     ) -> None:
         self.formula = formula
-        self.spline_order = spline_order
+        self.spline_order = _require_int(spline_order, "spline_order")
+        if self.spline_order < 1:
+            raise ValueError("spline_order must be >= 1.")
         self.fit_intercept = fit_intercept
 
         configs = parse_formula(formula)
-        self._terms: List[_Term] = instantiate_terms(configs, spline_order)
+        self._terms: List[_Term] = instantiate_terms(configs, self.spline_order)
         self._term_configs = configs
 
         self._coef_slices: List[Tuple[int, int]] = []
@@ -96,8 +98,7 @@ class GAMCore(_GAMBase):
             Fitted model instance.
         """
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        x_compile = x_arr[w_arr > 0] if (w_arr is not None and np.any(w_arr == 0)) else x_arr
-        self._compile(x_compile)
+        self._compile(_active_x(x_arr, w_arr))
         self._fit_internal(x_arr, y_arr, weights=w_arr)
         return self
 
@@ -110,7 +111,7 @@ class GAMCore(_GAMBase):
     ) -> None:
         n = len(x)
         X = self._build_model_matrix(x)
-        self._design_matrix_ = X
+        self._design_matrix_ = X if self._store_design_matrix else None
         P = self._build_penalty()
         self._compute_coef_slices()
 
@@ -200,6 +201,7 @@ class GAMCore(_GAMBase):
         gcv_denom = n_obs - gamma * edof
         self.statistics_ = {
             "edof": edof,
+            "edof1": float(np.sum(edf1_per_coef)),
             "edof_per_coef": edof_per_coef,
             "edf_per_term": edf_per_term,
             "ref_df_per_term": ref_df_per_term,
@@ -535,7 +537,7 @@ class GAMCore(_GAMBase):
         n_jobs: int = 1,
         weights: Optional[np.ndarray] = None,
     ) -> "GAMCore":
-        x_compile = x[weights > 0] if (weights is not None and np.any(weights == 0)) else x
+        x_compile = _active_x(x, weights)
         all_k_combos, lam_combos = self._build_combos(
             lam, n_splines, search_terms
         )

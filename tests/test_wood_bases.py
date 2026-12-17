@@ -187,7 +187,7 @@ def test_ti_pure_interaction():
     gam = GAMCore("s(0, bs='cr', k=8) + s(1, bs='cr', k=8) + ti(0, 1, bs='cr', k=5)").fit(X, y)
     ti = gam._terms[2]
     assert ti.n_coefs == 16
-    D = gam._design_matrix_
+    D = gam._build_model_matrix(gam._reshape_x(X))
     assert np.linalg.matrix_rank(D) == D.shape[1]  # no collinearity with s(0)+s(1)
     assert np.all(np.isfinite(gam.predict(X)))
     assert "ti(0,1)" in gam.summary()
@@ -569,7 +569,7 @@ def test_wood_audit4_weights_gcv_tensor_re_tp_plot_liu2_and_method():
     assert m_g10.edf_ < 10.0 / 1.4
     assert np.isfinite(m_g10.statistics_["GCV"])
 
-    Xd = m_g10._design_matrix_
+    Xd = m_g10._build_model_matrix(m_g10._reshape_x(X10))
     p_dim = Xd.shape[1]
     Q, R = np.linalg.qr(Xd)
     qty = Q.T @ y10
@@ -700,7 +700,8 @@ def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
     for mdl, Xin in [(m_fit, X2), (m_gs, X2), (m_lgs, x100)]:
         for tm in mdl._terms:
             assert tm._cached_X is None and tm._cached_cols is None
-        assert np.allclose(mdl.predict(Xin), mdl._design_matrix_ @ mdl.coef_, atol=1e-12)
+        dm = mdl._design_matrix_ if isinstance(mdl, LinGAM) else mdl._build_model_matrix(mdl._reshape_x(Xin))
+        assert np.allclose(mdl.predict(Xin), dm @ mdl.coef_, atol=1e-12)
     assert len(m_gs.statistics_["p_values_per_term"]) == 2
     assert len(m_lgs.statistics_["p_values_per_term"]) == 1
     assert "p-value" in m_gs.summary() and "p-value" in m_lgs.summary()
@@ -713,6 +714,68 @@ def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
     ]:
         with pytest.raises(ValueError, match="spline_order"):
             factory()
+
+
+def test_audit6_overlap_scale_and_optimizer_helpers():
+    """Verify overlapping penalty normalization, zero RuntimeWarnings on extreme knots, and split optimizer helpers."""
+    import warnings
+    from magli.wood._optimizer import (
+        _gcv_score_and_grad,
+        _reml_score_and_grad,
+        _setup_penalties,
+        _solve_penalized_system,
+        fit_wood_engine,
+    )
+
+    rng = np.random.default_rng(7)
+    x5 = np.linspace(0.0, 1e6, 80)
+    y5 = np.sin(2.0 * np.pi * x5 / 1e6) + rng.normal(0.0, 0.1, 80)
+    with warnings.catch_warnings(record=True) as wrec:
+        warnings.simplefilter("always")
+        m5 = GAMCore("s(0, bs='bs', k=8, knots=[0.0, 1.0])", select=True).fit(x5, y5)
+    assert not [w for w in wrec if issubclass(w.category, RuntimeWarning)]
+    assert np.isfinite(m5.statistics_["score"])
+    p_list = m5._terms[0].build_penalties()
+    pen_info = _setup_penalties([np.pad(P, ((0, 1), (0, 1))) for P in p_list], None, p_list[0].shape[0] + 1)
+    assert pen_info["M_p"] == 1
+
+    # Direct fit_wood_engine with 1e12 vs 1.0 overlapping penalty scale matches unit-scaled penalties
+    x_u = np.linspace(0.0, 1.0, 60)
+    y_u = np.sin(2.0 * np.pi * x_u) + rng.normal(0.0, 0.15, 60)
+    m_base = GAMCore("s(0, bs='cr', k=8)", select=True).fit(x_u, y_u)
+    X_u = m_base._build_model_matrix(m_base._reshape_x(x_u))
+    p_u = X_u.shape[1]
+    S0, S1 = [np.pad(P, ((0, 1), (0, 1))) for P in m_base._terms[0].build_penalties()]
+    res_unit = fit_wood_engine(X_u, y_u, [S0, S1], coef_slices=m_base._coef_slices)
+    res_skew = fit_wood_engine(X_u, y_u, [S0 * 1e12, S1], coef_slices=m_base._coef_slices)
+    assert np.allclose(res_unit["coef"], res_skew["coef"], atol=1e-6)
+    assert np.isclose(res_unit["edof"], res_skew["edof"], atol=1e-5)
+    assert np.isclose(res_unit["scale"], res_skew["scale"], rtol=1e-6)
+    assert np.isclose(res_unit["score"], res_skew["score"], atol=1e-5)
+    assert np.allclose(res_unit["f_stat_per_term"], res_skew["f_stat_per_term"], rtol=1e-4)
+    assert np.allclose(res_unit["p_values_per_term"], res_skew["p_values_per_term"], atol=1e-5)
+
+    # Direct checks for split helpers (_solve_penalized_system, _reml_score_and_grad, _gcv_score_and_grad)
+    Q, R = np.linalg.qr(X_u)
+    qty = Q.T @ y_u
+    RtR = R.T @ R
+    Xty = R.T @ qty
+    ss_orth = float(np.sum((y_u - Q @ qty) ** 2))
+    eye_p = np.eye(p_u)
+    pen = _setup_penalties([S0, S1], None, p_u)
+    coef, log_det_H, c, lower, H_inv = _solve_penalized_system(RtR + S0 + S1, Xty, eye_p, need_inv=True)
+    assert np.allclose((RtR + S0 + S1) @ coef, Xty, atol=1e-10)
+    assert H_inv is not None and np.allclose(H_inv @ (RtR + S0 + S1), eye_p, atol=1e-10)
+    rss = ss_orth + float(np.sum((qty - R @ coef) ** 2))
+    Dp = rss + float(coef @ (S0 + S1) @ coef)
+    score_reml, scale_reml, grad_reml = _reml_score_and_grad(
+        Dp, log_det_H, len(y_u), 0.0, [1.0, 1.0], coef, H_inv, pen, compute_grad=True
+    )
+    assert np.isfinite(score_reml) and scale_reml > 0.0 and grad_reml.shape == (2,)
+    score_gcv, scale_gcv, edf_gcv, _, grad_gcv = _gcv_score_and_grad(
+        R, RtR, Xty, coef, rss, len(y_u), 1.0, [1.0, 1.0], c, lower, H_inv, pen, eye_p, compute_grad=True
+    )
+    assert np.isfinite(score_gcv) and scale_gcv > 0.0 and 0.0 < edf_gcv < p_u and grad_gcv.shape == (2,)
 
 
 

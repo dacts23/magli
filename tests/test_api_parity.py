@@ -16,7 +16,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.2.2"
+    assert magli.__version__ == "2.3.0"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -485,7 +485,8 @@ def test_wood_gridsearch_preserves_gamma_and_validates_nested_grids():
         X, y, n_splines_grids=[[5, 6], [5, 6]]
     )
     assert [t.absorb_cons for t in m_noint._terms] == [False, True]
-    assert np.linalg.matrix_rank(m_noint._design_matrix_) == m_noint._design_matrix_.shape[1]
+    dm_noint = m_noint._build_model_matrix(m_noint._reshape_x(X))
+    assert np.linalg.matrix_rank(dm_noint) == dm_noint.shape[1]
 
 
 @pytest.mark.parametrize("GAMCls", [EilersGAMCore, WoodGAMCore])
@@ -675,6 +676,85 @@ def test_lingam_conflicting_aliases_and_1d_feature_names():
 
     assert "Scale est. (sd)" in EilersLinGAM().fit(x, y).summary()
     assert "Scale est. (var)" in WoodLinGAM().fit(x, y).summary()
+
+
+def test_audit6_validation_plot_guard_and_design_matrix_retention():
+    """Verify strict int/bool validation, unfitted WoodLinGAM plot guard, and GAMCore memory retention."""
+    bad_factories = [
+        lambda: EilersGAMCore("s(0, k=10.5)"),
+        lambda: EilersGAMCore("s(0, spline_order=2.5)"),
+        lambda: EilersGAMCore("s(0, sp=True)"),
+        lambda: EilersGAMCore("te(0, 1, k=5.5)"),
+        lambda: EilersGAMCore("te(0, 1, k=[5, True])"),
+        lambda: EilersGAMCore("l(0)", spline_order=0),
+        lambda: EilersLinGAM(n_splines=10.5),
+        lambda: EilersLinGAM(spline_order=True),
+        lambda: EilersLinGAM(lam=False),
+        lambda: WoodGAMCore("s(0, k=10.5)"),
+        lambda: WoodGAMCore("s(0, sp=True)"),
+        lambda: WoodGAMCore("te(0, 1, k=5.5)"),
+        lambda: WoodGAMCore("te(0, 1, sp=[1.0, False])"),
+        lambda: WoodGAMCore("s(0)", spline_order=1.5),
+        lambda: WoodLinGAM(k=10.5),
+        lambda: WoodLinGAM(sp=True),
+        lambda: WoodLinGAM(spline_order=2.5),
+    ]
+    for factory in bad_factories:
+        with pytest.raises(ValueError):
+            factory()
+
+    x = np.linspace(0.0, 1.0, 30)
+    y = np.sin(2.0 * np.pi * x)
+    with pytest.raises(RuntimeError, match="not fitted"):
+        WoodLinGAM().plot_decomposition(x, y)
+
+    for GamCls, LinCls in ((EilersGAMCore, EilersLinGAM), (WoodGAMCore, WoodLinGAM)):
+        gm_fit = GamCls("s(0, k=6)").fit(x, y)
+        gm_gs = GamCls("s(0)").gridsearch(x, y, n_splines=[6, 8])
+        assert gm_fit._design_matrix_ is None
+        assert gm_gs._design_matrix_ is None
+        lg_fit = LinCls(k=6).fit(x, y)
+        lg_gs = LinCls().gridsearch(x, y, n_splines=[6, 8])
+        assert lg_fit.design_matrix_ is not None
+        assert lg_gs.design_matrix_ is not None
+
+
+def test_check_and_anova_both_backends():
+    """Verify check() and anova() work cleanly on both Eilers and Wood backends."""
+    rng = np.random.default_rng(19)
+    n = 80
+    X = rng.uniform(0.0, 1.0, (n, 2))
+    y = np.sin(2.0 * np.pi * X[:, 0]) + 0.5 * X[:, 1] ** 2 + rng.normal(0.0, 0.15, n)
+
+    for GamCls in (EilersGAMCore, WoodGAMCore):
+        m0 = GamCls("s(0, k=6)").fit(X, y)
+        m1 = GamCls("s(0, k=6) + s(1, k=6)").fit(X, y)
+
+        chk = m1.check(X, y, n_rep=100, seed=42, plot=True)
+        assert len(chk["terms"]) == 2
+        assert all(np.isfinite(chk["k_index"]))
+        assert all(0.0 <= p <= 1.0 for p in chk["p_value"])
+        assert "Basis dimension (k) checking results" in chk["summary"]
+        plt.close("all")
+
+        assert m0.anova() == m0.summary()
+        an = m0.anova(m1)
+        assert len(an["res_df"]) == 2
+        assert an["deviance"][1] > 0.0
+        assert an["f_stat"][1] > 1.0
+        assert an["p_value"][1] < 0.05
+
+        m_other = GamCls("s(0, k=6)").fit(X[:40], y[:40])
+        with pytest.raises(ValueError, match="same number of observations"):
+            m0.anova(m_other)
+
+        X_int = rng.integers(0, 10, (80, 2))
+        y_int = 8.0 * np.sin(X_int[:, 0] / 2.0) + rng.normal(0.0, 0.2, 80)
+        m_int = GamCls("te(0, 1, k=4)").fit(X_int, y_int)
+        c_int = m_int.check(X_int, y_int, n_rep=100, seed=0)
+        c_flt = m_int.check(X_int.astype(float), y_int, n_rep=100, seed=0)
+        assert np.isclose(c_int["k_index"][0], c_flt["k_index"][0], rtol=1e-12)
+        assert c_int["p_value"][0] == c_flt["p_value"][0]
 
 
 

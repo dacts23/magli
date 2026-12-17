@@ -6,7 +6,13 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 
-from .._base import _khatri_rao, _kron_blocks, _pop_alias
+from .._base import (
+    _khatri_rao,
+    _kron_blocks,
+    _pop_alias,
+    _require_int,
+    _require_nonneg_float,
+)
 from ..eilers._terms import _FactorTerm, _LinearTerm, _Term as _WoodTerm
 from ._smooths import (
     absorb_sum_to_zero_constraint,
@@ -66,7 +72,7 @@ class _WoodSplineTerm(_WoodTerm):
         absorb_cons: bool = True,
     ) -> None:
         self.feature = int(feature)
-        self.k = int(k)
+        self.k = _require_int(k, "n_splines (k)")
         if self.k < 3:
             raise ValueError("n_splines (k) must be at least 3.")
         self.bs = bs.lower()
@@ -80,9 +86,7 @@ class _WoodSplineTerm(_WoodTerm):
             )
         if constraint == "periodic" and self.bs not in ("cc", "cp"):
             self.bs = "cc"
-        if sp is not None and (not np.isfinite(float(sp)) or float(sp) < 0):
-            raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
-        self.sp = [float(sp)] if sp is not None else None
+        self.sp = [_require_nonneg_float(sp, "lam' / 'sp")] if sp is not None else None
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
@@ -181,14 +185,16 @@ class _WoodTensorTerm(_WoodTerm):
                 "Tensor product term requires at least 2 features."
             )
 
-        if isinstance(k, (int, np.integer)):
+        if isinstance(k, (int, np.integer)) and not isinstance(k, bool):
             self.k_per = [int(k)] * self.d
-        else:
-            self.k_per = [int(v) for v in k]
-            if len(self.k_per) != self.d:
+        elif isinstance(k, (list, tuple, np.ndarray)):
+            if len(k) != self.d:
                 raise ValueError(
-                    f"k length ({len(self.k_per)}) must match number of features ({self.d})."
+                    f"k length ({len(k)}) must match number of features ({self.d})."
                 )
+            self.k_per = [_require_int(v, "n_splines (k)") for v in k]
+        else:
+            self.k_per = [_require_int(k, "n_splines (k)")] * self.d
         if any(v < 3 for v in self.k_per):
             raise ValueError("n_splines (k) must be at least 3.")
 
@@ -203,18 +209,19 @@ class _WoodTensorTerm(_WoodTerm):
 
         if sp is None:
             self.sp = None
-        elif isinstance(sp, (int, float, np.number)):
-            self.sp = [float(sp)] * self.d
-        else:
-            self.sp = [float(v) if v is not None else None for v in sp]
-            if len(self.sp) != self.d:
+        elif isinstance(sp, (int, float, np.number)) and not isinstance(sp, bool):
+            self.sp = [_require_nonneg_float(sp, "lam' / 'sp")] * self.d
+        elif isinstance(sp, (list, tuple, np.ndarray)):
+            if len(sp) != self.d:
                 raise ValueError(
-                    f"sp length ({len(self.sp)}) must match number of features ({self.d})."
+                    f"sp length ({len(sp)}) must match number of features ({self.d})."
                 )
-        if self.sp is not None and any(
-            v is not None and (not np.isfinite(v) or v < 0) for v in self.sp
-        ):
-            raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
+            self.sp = [
+                _require_nonneg_float(v, "lam' / 'sp") if v is not None else None
+                for v in sp
+            ]
+        else:
+            self.sp = [_require_nonneg_float(sp, "lam' / 'sp")] * self.d
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
@@ -396,7 +403,7 @@ def instantiate_wood_terms(
         )
     terms: List[_WoodTerm] = []
     has_dropped_cons = fit_intercept or (n_onehot > 0)
-    spline_order = int(spline_order)
+    spline_order = _require_int(spline_order, "spline_order")
     for cfg in configs:
         kind = cfg["type"]
         feats = cfg["features"]

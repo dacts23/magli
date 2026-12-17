@@ -133,7 +133,10 @@ def _setup_penalties(
             S_sum = np.zeros((g_s1 - g_s0, g_s1 - g_s0), dtype=float)
             for g_i in grp:
                 s0, s1 = pen_bounds[g_i]
-                S_sum[s0 - g_s0 : s1 - g_s0, s0 - g_s0 : s1 - g_s0] += pen_sub[g_i]
+                sub_g = pen_sub[g_i]
+                s_norm = float(np.max(np.abs(sub_g)))
+                if s_norm > 0.0:
+                    S_sum[s0 - g_s0 : s1 - g_s0, s0 - g_s0 : s1 - g_s0] += sub_g / s_norm
             ev0, U0 = linalg.eigh(S_sum, check_finite=False)
             U_pos = U0[:, ev0 > max(float(ev0[-1]) * 1e-10, 1e-14)]
             proj_subs = {
@@ -249,8 +252,8 @@ def _compute_term_tests(
     is_re = [
         s1 > s0
         and sum(1 for b0, b1 in pen_bounds if b0 >= s0 and b1 <= s1 and b1 > b0) == 1
-        and S_final[s0, s0] > 0
-        and np.allclose(S_final[s0:s1, s0:s1], S_final[s0, s0] * np.eye(s1 - s0))
+        and S_rank[s0, s0] > 0
+        and np.allclose(S_rank[s0:s1, s0:s1], S_rank[s0, s0] * np.eye(s1 - s0), atol=1e-12)
         for s0, s1 in coef_slices
     ]
     for ti, (start, end) in enumerate(coef_slices):
@@ -286,6 +289,273 @@ def _compute_term_tests(
     return edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term
 
 
+def _eigh_pinv_solve(
+    H: np.ndarray, Xty: np.ndarray
+) -> Tuple[np.ndarray, float, np.ndarray]:
+    """Pseudoinverse solve, log-determinant, and inverse via diagonally balanced eigendecomposition."""
+    H_sym = 0.5 * (H + H.T)
+    d = np.sqrt(np.maximum(np.diag(H_sym), np.finfo(float).tiny))
+    H_bal = H_sym / (d[:, None] * d[None, :])
+    ev_b, U_b = linalg.eigh(H_bal, check_finite=False)
+    if ev_b.size > 0 and ev_b[-1] > 0.0:
+        pos = ev_b > max(float(ev_b[-1]) * 1e-12, np.finfo(float).tiny)
+        U_pos = U_b[:, pos]
+        ev_pos = ev_b[pos]
+        coef = (U_pos @ ((U_pos.T @ (Xty / d)) / ev_pos)) / d
+        R_d = linalg.qr(d[:, None] * U_pos, mode="r", check_finite=False)[0]
+        log_det_H = float(
+            np.sum(np.log(ev_pos)) + 2.0 * np.sum(np.log(np.maximum(np.abs(np.diag(R_d)), np.finfo(float).tiny)))
+        )
+        H_inv = ((U_pos / ev_pos) @ U_pos.T) / (d[:, None] * d[None, :])
+        return coef, log_det_H, H_inv
+    return np.zeros(H.shape[0], dtype=float), 0.0, np.zeros_like(H)
+
+
+def _solve_penalized_system(
+    H: np.ndarray,
+    Xty: np.ndarray,
+    eye_p: np.ndarray,
+    need_inv: bool,
+) -> Tuple[np.ndarray, float, Optional[np.ndarray], bool, Optional[np.ndarray]]:
+    """Solve H coef = Xty and compute log|H| (plus H^{-1} when needed)."""
+    try:
+        c, lower = linalg.cho_factor(H, check_finite=False)
+        if np.any(np.diag(c) ** 2 <= 1e-12 * np.maximum(np.diag(H), np.finfo(float).tiny)):
+            raise linalg.LinAlgError("Numerically rank-deficient normal matrix.")
+        coef = linalg.cho_solve((c, lower), Xty, check_finite=False)
+        log_det_H = 2.0 * float(np.sum(np.log(np.diag(c))))
+        H_inv = None
+        if need_inv:
+            try:
+                H_inv = linalg.cho_solve((c, lower), eye_p, check_finite=False)
+            except linalg.LinAlgError:
+                coef, log_det_H, H_inv = _eigh_pinv_solve(H, Xty)
+                return coef, log_det_H, None, False, H_inv
+        return coef, log_det_H, c, lower, H_inv
+    except linalg.LinAlgError:
+        coef, log_det_H, H_inv = _eigh_pinv_solve(H, Xty)
+        return coef, log_det_H, None, False, H_inv
+
+
+def _overlap_log_det_and_grad(
+    grp: List[int],
+    r_dim: int,
+    proj_subs: Dict[int, np.ndarray],
+    current_sp: List[float],
+    compute_grad: bool,
+) -> Tuple[float, Dict[int, float]]:
+    """Wood (2011) Appendix B similarity transform for log|sum lam_i S_i| and derivatives."""
+    items = sorted(
+        grp,
+        key=lambda g_i: current_sp[g_i] * float(np.max(np.abs(proj_subs[g_i]))),
+        reverse=True,
+    )
+    Q = np.eye(r_dim, dtype=float)
+    start = 0
+    clean_blocks: Dict[int, int] = {}
+    for g_i in items:
+        if start >= r_dim:
+            clean_blocks[g_i] = r_dim
+            continue
+        Q_rem = Q[:, start:]
+        sub = Q_rem.T @ proj_subs[g_i] @ Q_rem
+        sub = 0.5 * (sub + sub.T)
+        ev, U = linalg.eigh(sub, check_finite=False)
+        order = np.argsort(ev)[::-1]
+        ev, U = ev[order], U[:, order]
+        Q[:, start:] = Q_rem @ U
+        rank_i = (
+            int(np.sum(ev > max(float(ev[0]) * 1e-10, 1e-14)))
+            if ev.size and ev[0] > 0.0
+            else 0
+        )
+        start += rank_i
+        clean_blocks[g_i] = start
+
+    S_rot = np.zeros((r_dim, r_dim), dtype=float)
+    P_rots: Dict[int, np.ndarray] = {}
+    for g_i in items:
+        P_rot = Q.T @ proj_subs[g_i] @ Q
+        cut = clean_blocks[g_i]
+        if cut < r_dim:
+            P_rot[cut:, :] = 0.0
+            P_rot[:, cut:] = 0.0
+        P_rots[g_i] = P_rot
+        S_rot += current_sp[g_i] * P_rot
+    S_rot = 0.5 * (S_rot + S_rot.T)
+
+    diag_s = np.diag(S_rot)
+    if diag_s.size and float(np.min(diag_s)) > 1e-200:
+        d = np.sqrt(diag_s)
+        S_bal = S_rot / (d[:, None] * d[None, :])
+        try:
+            c_s, low_s = linalg.cho_factor(S_bal, check_finite=False)
+            ldS = 2.0 * float(np.sum(np.log(np.diag(c_s))) + np.sum(np.log(d)))
+            dlogS_map: Dict[int, float] = {}
+            if compute_grad:
+                S_bal_inv = linalg.cho_solve(
+                    (c_s, low_s), np.eye(r_dim), check_finite=False
+                )
+                S_inv_rot = S_bal_inv / (d[:, None] * d[None, :])
+                dlogS_map = {
+                    g_i: current_sp[g_i] * float(np.sum(S_inv_rot * P_rots[g_i]))
+                    for g_i in grp
+                }
+            return ldS, dlogS_map
+        except Exception:
+            pass
+
+    ev_s, u_s = linalg.eigh(S_rot, check_finite=False)
+    pos_s = np.maximum(ev_s, 1e-300)
+    ldS = float(np.sum(np.log(pos_s)))
+    dlogS_map = {}
+    if compute_grad:
+        S_inv_rot = (u_s / pos_s[None, :]) @ u_s.T
+        dlogS_map = {
+            g_i: current_sp[g_i] * float(np.sum(S_inv_rot * P_rots[g_i]))
+            for g_i in grp
+        }
+    return ldS, dlogS_map
+
+
+def _reml_score_and_grad(
+    Dp: float,
+    log_det_H: float,
+    n_obs: int,
+    log_w_sum: float,
+    current_sp: List[float],
+    coef: np.ndarray,
+    H_inv: Optional[np.ndarray],
+    pen: Dict[str, Any],
+    compute_grad: bool,
+) -> Tuple[float, float, Optional[np.ndarray]]:
+    """Evaluate REML objective and optional gradient wrt log smoothing parameters."""
+    n_pens = pen["n_pens"]
+    free_indices = pen["free_indices"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+    pen_sqrt = pen["pen_sqrt"]
+    rank_S_list = pen["rank_S_list"]
+    log_det_const = pen["log_det_const"]
+    active = pen["active"]
+    overlapping = pen["overlapping"]
+    overlap_groups = pen["overlap_groups"]
+
+    df_reml = max(n_obs - pen["M_p"], 1)
+    scale_est = max(Dp / df_reml, np.finfo(float).tiny)
+    log_det_S = sum(
+        rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
+        for i in range(n_pens)
+        if active[i] and not overlapping[i]
+    )
+    dlogS_overlap: Dict[int, float] = {}
+    for grp, r_dim, proj_subs in overlap_groups:
+        ld_grp, dlogS_grp = _overlap_log_det_and_grad(
+            grp, r_dim, proj_subs, current_sp, compute_grad
+        )
+        log_det_S += ld_grp
+        dlogS_overlap.update(dlogS_grp)
+
+    score = (
+        Dp / (2.0 * scale_est)
+        + 0.5 * df_reml * np.log(2.0 * np.pi * scale_est)
+        + 0.5 * log_det_H
+        - 0.5 * log_det_S
+        - 0.5 * log_w_sum
+    )
+    grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
+    if compute_grad and H_inv is not None and grad is not None:
+        for k_i, idx in enumerate(free_indices):
+            s0, s1 = pen_bounds[idx]
+            sub = pen_sub[idx]
+            lam_i = current_sp[idx]
+            b_sub = coef[s0:s1]
+            dDp = lam_i * float(np.sum((pen_sqrt[idx] @ b_sub) ** 2))
+            dlogH = lam_i * float(np.sum(H_inv[s0:s1, s0:s1] * sub))
+            dlogS = (
+                dlogS_overlap[idx]
+                if overlapping[idx]
+                else float(rank_S_list[idx])
+            )
+            grad[k_i] = 0.5 * (dDp / scale_est + dlogH - dlogS)
+    return score, scale_est, grad
+
+
+def _gcv_score_and_grad(
+    R: np.ndarray,
+    RtR: np.ndarray,
+    Xty: np.ndarray,
+    coef: np.ndarray,
+    rss: float,
+    n_obs: int,
+    gamma: float,
+    current_sp: List[float],
+    c: Optional[np.ndarray],
+    lower: bool,
+    H_inv: Optional[np.ndarray],
+    pen: Dict[str, Any],
+    eye_p: np.ndarray,
+    compute_grad: bool,
+) -> Tuple[float, float, float, Optional[np.ndarray], Optional[np.ndarray]]:
+    """Evaluate GCV objective, scale estimate, EDF, and optional gradient."""
+    free_indices = pen["free_indices"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+
+    if H_inv is not None:
+        edf = float(np.sum(H_inv * RtR))
+    elif c is not None:
+        try:
+            Z_Rt = linalg.solve_triangular(
+                c,
+                R.T,
+                lower=lower,
+                trans="N" if lower else "T",
+                check_finite=False,
+            )
+            edf = float(np.sum(Z_Rt**2))
+        except Exception:
+            H_inv = linalg.cho_solve((c, lower), eye_p, check_finite=False)
+            edf = float(np.sum(H_inv * RtR))
+    else:
+        edf = 0.0
+
+    raw_denom = n_obs - gamma * edf
+    scale_est = rss / max(n_obs - edf, 1)
+    grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
+    if raw_denom <= 1e-6:
+        if compute_grad and H_inv is not None and grad is not None:
+            score = 1e30 * (1.0 - raw_denom)
+            H_RtR_H = (H_inv @ RtR) @ H_inv
+            for k_i, idx in enumerate(free_indices):
+                s0, s1 = pen_bounds[idx]
+                sub = pen_sub[idx]
+                lam_i = current_sp[idx]
+                dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
+                grad[k_i] = 1e30 * gamma * dedf
+        else:
+            score = float(np.inf) if raw_denom <= 0.0 else (n_obs * rss) / (raw_denom**2)
+    else:
+        score = (n_obs * rss) / (raw_denom**2)
+        if compute_grad and H_inv is not None and grad is not None:
+            res_grad_vec = H_inv @ (RtR @ coef - Xty)
+            H_RtR_H = (H_inv @ RtR) @ H_inv
+            for k_i, idx in enumerate(free_indices):
+                s0, s1 = pen_bounds[idx]
+                sub = pen_sub[idx]
+                lam_i = current_sp[idx]
+                drss = (
+                    -2.0
+                    * lam_i
+                    * float(res_grad_vec[s0:s1] @ (sub @ coef[s0:s1]))
+                )
+                dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
+                grad[k_i] = (n_obs / (raw_denom**2)) * drss + (
+                    2.0 * n_obs * rss * gamma / (raw_denom**3)
+                ) * dedf
+    return score, scale_est, edf, H_inv, grad
+
+
 def _eval_wood_criterion(
     rho_vec: np.ndarray,
     R: np.ndarray,
@@ -304,17 +574,11 @@ def _eval_wood_criterion(
 ) -> Any:
     """Evaluate REML or GCV objective (and optionally gradient or fit details) at log-sp rho_vec."""
     p = RtR.shape[0]
-    n_pens = pen["n_pens"]
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
     pen_sqrt = pen["pen_sqrt"]
-    rank_S_list = pen["rank_S_list"]
-    log_det_const = pen["log_det_const"]
     active = pen["active"]
-    overlapping = pen["overlapping"]
-    overlap_groups = pen["overlap_groups"]
-    M_p = pen["M_p"]
 
     current_sp = list(pen["sp_vals"])
     for i, idx in enumerate(free_indices):
@@ -325,30 +589,9 @@ def _eval_wood_criterion(
         if is_act:
             S_total[s0:s1, s0:s1] += l_val * sub
 
-    H = RtR + S_total
-
-    try:
-        c, lower = linalg.cho_factor(H, check_finite=False)
-        coef = linalg.cho_solve((c, lower), Xty, check_finite=False)
-        log_det_H = 2.0 * float(np.sum(np.log(np.diag(c))))
-    except linalg.LinAlgError:
-        max_d = float(np.max(np.diag(H))) if p > 0 else 0.0
-        H_reg = H.copy()
-        H_reg.flat[:: p + 1] += (max_d * 1e-12) if max_d > 0.0 else 1e-12
-        try:
-            c, lower = linalg.cho_factor(H_reg, check_finite=False)
-            coef = linalg.cho_solve((c, lower), Xty, check_finite=False)
-            log_det_H = 2.0 * float(np.sum(np.log(np.diag(c))))
-        except linalg.LinAlgError:
-            coef = np.linalg.lstsq(H, Xty, rcond=None)[0]
-            ev_h = linalg.eigvalsh(0.5 * (H + H.T), check_finite=False)
-            pos_h = (
-                ev_h[ev_h > max(float(ev_h[-1]) * 1e-12, np.finfo(float).tiny)]
-                if ev_h.size
-                else ev_h
-            )
-            log_det_H = float(np.sum(np.log(pos_h))) if pos_h.size else 0.0
-            c, lower = None, False
+    coef, log_det_H, c, lower, H_inv = _solve_penalized_system(
+        RtR + S_total, Xty, eye_p, need_inv=(compute_details or compute_grad)
+    )
 
     r_diff = qty - R @ coef
     rss = max(0.0, ss_orth + float(r_diff @ r_diff))
@@ -358,134 +601,15 @@ def _eval_wood_criterion(
         if is_act
     )
 
-    H_inv = None
-    if compute_details or compute_grad:
-        if c is not None:
-            try:
-                H_inv = linalg.cho_solve((c, lower), eye_p, check_finite=False)
-            except Exception:
-                H_inv = np.linalg.pinv(H)
-        else:
-            H_inv = np.linalg.pinv(H)
-
     edf = 0.0
-    grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
-
     if method == "REML":
-        df_reml = max(n_obs - M_p, 1)
-        scale_est = max(Dp / df_reml, np.finfo(float).tiny)
-        log_det_S = sum(
-            rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
-            for i in range(n_pens)
-            if active[i] and not overlapping[i]
+        score, scale_est, grad = _reml_score_and_grad(
+            Dp, log_det_H, n_obs, log_w_sum, current_sp, coef, H_inv, pen, compute_grad
         )
-        S_inv_proj: Dict[int, np.ndarray] = {}
-        for grp, r_dim, proj_subs in overlap_groups:
-            S_tilde = sum(current_sp[g_i] * proj_subs[g_i] for g_i in grp)
-            d = np.sqrt(np.maximum(np.diag(S_tilde), 1e-300))
-            S_bal = S_tilde / (d[:, None] * d[None, :])
-            try:
-                c_s, low_s = linalg.cho_factor(S_bal, check_finite=False)
-                log_det_S += 2.0 * float(
-                    np.sum(np.log(np.diag(c_s))) + np.sum(np.log(d))
-                )
-                if compute_grad:
-                    S_bal_inv = linalg.cho_solve(
-                        (c_s, low_s), np.eye(r_dim), check_finite=False
-                    )
-                    S_inv = S_bal_inv / (d[:, None] * d[None, :])
-                    for g_i in grp:
-                        S_inv_proj[g_i] = S_inv
-            except Exception:
-                ev_s, u_s = linalg.eigh(S_tilde, check_finite=False)
-                pos_s = np.maximum(ev_s, 1e-300)
-                log_det_S += float(np.sum(np.log(pos_s)))
-                if compute_grad:
-                    S_inv = (u_s / pos_s[None, :]) @ u_s.T
-                    for g_i in grp:
-                        S_inv_proj[g_i] = S_inv
-
-        score = (
-            Dp / (2.0 * scale_est)
-            + 0.5 * df_reml * np.log(2.0 * np.pi * scale_est)
-            + 0.5 * log_det_H
-            - 0.5 * log_det_S
-            - 0.5 * log_w_sum
-        )
-        if compute_grad and H_inv is not None and grad is not None:
-            for k_i, idx in enumerate(free_indices):
-                s0, s1 = pen_bounds[idx]
-                sub = pen_sub[idx]
-                lam_i = current_sp[idx]
-                b_sub = coef[s0:s1]
-                dDp = lam_i * float(np.sum((pen_sqrt[idx] @ b_sub) ** 2))
-                dlogH = lam_i * float(np.sum(H_inv[s0:s1, s0:s1] * sub))
-                if not overlapping[idx]:
-                    dlogS = float(rank_S_list[idx])
-                else:
-                    dlogS = lam_i * float(
-                        np.sum(
-                            S_inv_proj[idx]
-                            * next(
-                                ps[idx]
-                                for grp, _, ps in overlap_groups
-                                if idx in grp
-                            )
-                        )
-                    )
-                grad[k_i] = 0.5 * (dDp / scale_est + dlogH - dlogS)
     else:
-        if H_inv is not None:
-            edf = float(np.sum(H_inv * RtR))
-        elif c is not None:
-            try:
-                Z_Rt = linalg.solve_triangular(
-                    c,
-                    R.T,
-                    lower=lower,
-                    trans="N" if lower else "T",
-                    check_finite=False,
-                )
-                edf = float(np.sum(Z_Rt**2))
-            except Exception:
-                H_inv = linalg.cho_solve((c, lower), eye_p, check_finite=False)
-                edf = float(np.sum(H_inv * RtR))
-        else:
-            H_inv = np.linalg.pinv(H)
-            edf = float(np.sum(H_inv * RtR))
-
-        raw_denom = n_obs - gamma * edf
-        scale_est = rss / max(n_obs - edf, 1)
-        if raw_denom <= 1e-6:
-            if compute_grad and H_inv is not None and grad is not None:
-                score = 1e30 * (1.0 - raw_denom)
-                H_RtR_H = (H_inv @ RtR) @ H_inv
-                for k_i, idx in enumerate(free_indices):
-                    s0, s1 = pen_bounds[idx]
-                    sub = pen_sub[idx]
-                    lam_i = current_sp[idx]
-                    dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
-                    grad[k_i] = 1e30 * gamma * dedf
-            else:
-                score = float(np.inf) if raw_denom <= 0.0 else (n_obs * rss) / (raw_denom**2)
-        else:
-            score = (n_obs * rss) / (raw_denom**2)
-            if compute_grad and H_inv is not None and grad is not None:
-                res_grad_vec = H_inv @ (RtR @ coef - Xty)
-                H_RtR_H = (H_inv @ RtR) @ H_inv
-                for k_i, idx in enumerate(free_indices):
-                    s0, s1 = pen_bounds[idx]
-                    sub = pen_sub[idx]
-                    lam_i = current_sp[idx]
-                    drss = (
-                        -2.0
-                        * lam_i
-                        * float(res_grad_vec[s0:s1] @ (sub @ coef[s0:s1]))
-                    )
-                    dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
-                    grad[k_i] = (n_obs / (raw_denom**2)) * drss + (
-                        2.0 * n_obs * rss * gamma / (raw_denom**3)
-                    ) * dedf
+        score, scale_est, edf, H_inv, grad = _gcv_score_and_grad(
+            R, RtR, Xty, coef, rss, n_obs, gamma, current_sp, c, lower, H_inv, pen, eye_p, compute_grad
+        )
 
     if compute_details and H_inv is not None and edf == 0.0:
         edf = float(np.sum(H_inv * RtR))
@@ -708,6 +832,7 @@ def fit_wood_engine(
         "Ve": Ve,
         "se": se,
         "edof": total_edf,
+        "edof1": float(np.sum(edf1_per_coef)),
         "edof_per_coef": edf_per_coef,
         "edf_per_term": edf_per_term,
         "f_stat_per_term": f_stat_per_term,

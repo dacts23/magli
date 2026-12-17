@@ -51,7 +51,7 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
      - Spline and derivative penalty order (e.g. ``m=(3, 2)`` for cubic spline with 2nd difference penalty).
    * - ``sp`` / ``lam``
      - ``float``, optional
-     - Fixed smoothing parameter :math:`\lambda`. If omitted, estimated automatically.
+     - Fixed smoothing parameter :math:`\lambda`. If omitted, estimated automatically. Set to ``0`` to fit an unpenalized smooth with fixed degrees of freedom (equivalent to ``fx=TRUE`` in R's ``mgcv``).
    * - ``by``
      - ``int``, optional
      - Column index of a continuous covariate :math:`z` for varying-coefficient smooths :math:`z \cdot f(x_j)`.

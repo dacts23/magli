@@ -1,6 +1,18 @@
 Changelog
 =========
 
+Version 2.3.0
+-------------
+*Released 2026-12-17*
+
+* **Model Diagnostics & Comparison**:
+  - Added ``model.check(x, y, ...)`` on ``_GAMBase`` (matching ``mgcv::k.check``) for 1D smooths and gradient-rescaled 2D+ ``te()``/``ti()`` smooths, including float-safe coordinate perturbation on integer inputs.
+  - Added ``model.anova(*others)`` on ``_GAMBase`` (matching ``mgcv::anova.gam``) for nested Gaussian deviance F-tests, storing ``edof1`` in ``statistics_``.
+* **Wood & Eilers Audit Fixes**:
+  - Normalized overlapping penalty subspaces in ``_setup_penalties`` and implemented Wood (2011) Appendix B similarity-transform block rotation (``_overlap_log_det_and_grad``) for ill-conditioned multi-penalty REML.
+  - Fixed ``is_re`` random-effect misclassification on small ``sp`` in ``_compute_term_tests``, replaced the ``1e-12`` jitter fallback with diagonally balanced ``_eigh_pinv_solve``, and split ``_eval_wood_criterion`` into focused helpers.
+  - Enforced strict integer/float validation for ``k``/``n_splines``, ``spline_order``, and ``lam``/``sp``, guarded unfitted ``wood.LinGAM.plot_decomposition()``, avoided retaining ``_design_matrix_`` on ``GAMCore``, and single-sourced version metadata in ``pyproject.toml`` and ``docs/conf.py``.
+
 Version 2.2.2
 -------------
 *Released 2026-12-16*
