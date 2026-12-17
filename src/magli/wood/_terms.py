@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 
 from .._base import (
+    _expand_per_axis,
     _khatri_rao,
     _kron_blocks,
     _pop_alias,
@@ -73,8 +74,6 @@ class _WoodSplineTerm(_WoodTerm):
     ) -> None:
         self.feature = int(feature)
         self.k = _require_int(k, "n_splines (k)")
-        if self.k < 3:
-            raise ValueError("n_splines (k) must be at least 3.")
         self.bs = bs.lower()
         self.select = bool(select)
         self.absorb_cons = bool(absorb_cons)
@@ -86,6 +85,9 @@ class _WoodSplineTerm(_WoodTerm):
             )
         if constraint == "periodic" and self.bs not in ("cc", "cp"):
             self.bs = "cc"
+        min_k = 1 if self.bs == "re" else 3
+        if self.k < min_k:
+            raise ValueError(f"n_splines (k) must be at least {min_k}.")
         self.sp = [_require_nonneg_float(sp, "lam' / 'sp")] if sp is not None else None
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
@@ -185,69 +187,33 @@ class _WoodTensorTerm(_WoodTerm):
                 "Tensor product term requires at least 2 features."
             )
 
-        if isinstance(k, (int, np.integer)) and not isinstance(k, bool):
-            self.k_per = [int(k)] * self.d
-        elif isinstance(k, (list, tuple, np.ndarray)):
-            if len(k) != self.d:
-                raise ValueError(
-                    f"k length ({len(k)}) must match number of features ({self.d})."
-                )
-            self.k_per = [_require_int(v, "n_splines (k)") for v in k]
-        else:
-            self.k_per = [_require_int(k, "n_splines (k)")] * self.d
-        if any(v < 3 for v in self.k_per):
-            raise ValueError("n_splines (k) must be at least 3.")
+        self.k_per = _expand_per_axis(
+            k, self.d, "k", lambda v: _require_int(v, "n_splines (k)")
+        )
+        self.bs_per = _expand_per_axis(
+            bs, self.d, "bs", lambda v: str(v).lower()
+        )
+        for kv, bsv in zip(self.k_per, self.bs_per):
+            min_k = 1 if bsv == "re" else 3
+            if kv < min_k:
+                raise ValueError(f"n_splines (k) must be at least {min_k}.")
 
-        if isinstance(bs, str):
-            self.bs_per = [bs.lower()] * self.d
-        else:
-            self.bs_per = [str(v).lower() for v in bs]
-            if len(self.bs_per) != self.d:
-                raise ValueError(
-                    f"bs length ({len(self.bs_per)}) must match number of features ({self.d})."
-                )
-
-        if sp is None:
-            self.sp = None
-        elif isinstance(sp, (int, float, np.number)) and not isinstance(sp, bool):
-            self.sp = [_require_nonneg_float(sp, "lam' / 'sp")] * self.d
-        elif isinstance(sp, (list, tuple, np.ndarray)):
-            if len(sp) != self.d:
-                raise ValueError(
-                    f"sp length ({len(sp)}) must match number of features ({self.d})."
-                )
-            self.sp = [
-                _require_nonneg_float(v, "lam' / 'sp") if v is not None else None
-                for v in sp
-            ]
-        else:
-            self.sp = [_require_nonneg_float(sp, "lam' / 'sp")] * self.d
+        self.sp = (
+            None
+            if sp is None
+            else _expand_per_axis(
+                sp,
+                self.d,
+                "sp",
+                lambda v: _require_nonneg_float(v, "lam' / 'sp") if v is not None else None,
+            )
+        )
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
         self.by = _validate_by(by)
-        if m is None:
-            self.m_per = [None] * self.d
-        elif isinstance(m, (list, tuple)):
-            if len(m) != self.d:
-                raise ValueError(
-                    f"m length ({len(m)}) must match number of features ({self.d}); "
-                    "pass a scalar or a per-axis list of length d."
-                )
-            self.m_per = list(m)
-        else:
-            self.m_per = [m] * self.d
-
-        if knots is None:
-            self.knots_per = [None] * self.d
-        elif isinstance(knots, (list, tuple)):
-            if len(knots) != self.d:
-                raise ValueError(
-                    f"knots length ({len(knots)}) must match number of features ({self.d})."
-                )
-            self.knots_per = list(knots)
-        else:
-            self.knots_per = [knots] * self.d
+        self.m_per = _expand_per_axis(m, self.d, "m", seq_types=(list, tuple))
+        self.knots_per = _expand_per_axis(knots, self.d, "knots", seq_types=(list, tuple))
 
         self._Z: Optional[np.ndarray] = None
         self._penalties: List[np.ndarray] = []
@@ -411,6 +377,9 @@ def instantiate_wood_terms(
 
         if kind == "s":
             bs_val = str(kw.pop("bs", "tp")).lower()
+            constraint_val = kw.pop("constraint", None)
+            if constraint_val == "periodic" and bs_val not in ("cc", "cp"):
+                bs_val = "cc"
             k_val = _pop_alias(kw, "k", "n_splines", 10)
             sp_val = _pop_alias(kw, "sp", "lam", None)
             by_val = kw.pop("by", None)
@@ -429,7 +398,7 @@ def instantiate_wood_terms(
                     sp=sp_val,
                     m=m_val,
                     knots=kw.pop("knots", None),
-                    constraint=kw.pop("constraint", None),
+                    constraint=constraint_val,
                     by=by_val,
                     select=select,
                     absorb_cons=absorb,

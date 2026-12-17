@@ -64,6 +64,18 @@ function legendMarkup(items = []) {
   }).join("")}</div>`;
 }
 
+function svgGridLines(xDomain, yDomain, width, height, padding) {
+  return [0, 0.5, 1].map((fraction) => {
+    const py = padding + fraction * (height - 2 * padding);
+    const px = padding + fraction * (width - 2 * padding);
+    const xVal = xDomain[0] + fraction * (xDomain[1] - xDomain[0]);
+    const yVal = yDomain[1] - fraction * (yDomain[1] - yDomain[0]);
+    return `<line class="grid-line" x1="${padding}" y1="${py}" x2="${width - padding}" y2="${py}"/>
+      <text x="${padding - 6}" y="${py + 4}" text-anchor="end">${escapeHtml(formatTick(yVal))}</text>
+      <text x="${px}" y="${height - padding + 15}" text-anchor="middle">${escapeHtml(formatTick(xVal))}</text>`;
+  }).join("");
+}
+
 function scatterSvg({
   x = [],
   y = [],
@@ -93,16 +105,7 @@ function scatterSvg({
   const sx = (value) => padding + ((value - xDomain[0]) / (xDomain[1] - xDomain[0])) * (width - 2 * padding);
   const sy = (value) => height - padding - ((value - yDomain[0]) / (yDomain[1] - yDomain[0])) * (height - 2 * padding);
 
-  const ticks = [0, 0.5, 1];
-  const gridLines = ticks.map((fraction) => {
-    const py = padding + fraction * (height - 2 * padding);
-    const px = padding + fraction * (width - 2 * padding);
-    const xVal = xDomain[0] + fraction * (xDomain[1] - xDomain[0]);
-    const yVal = yDomain[1] - fraction * (yDomain[1] - yDomain[0]);
-    return `<line class="grid-line" x1="${padding}" y1="${py}" x2="${width - padding}" y2="${py}"/>
-      <text x="${padding - 6}" y="${py + 4}" text-anchor="end">${escapeHtml(formatTick(yVal))}</text>
-      <text x="${px}" y="${height - padding + 15}" text-anchor="middle">${escapeHtml(formatTick(xVal))}</text>`;
-  }).join("");
+  const gridLines = svgGridLines(xDomain, yDomain, width, height, padding);
 
   const zeroX = xDomain[0] <= 0 && xDomain[1] >= 0
     ? `<line class="zero-line" x1="${sx(0)}" y1="${padding}" x2="${sx(0)}" y2="${height - padding}"/>`
@@ -434,7 +437,6 @@ function basisModel(container, data, isEilers = false) {
   const slider = container.querySelector("#basis-coefficient");
   const draw = () => {
     const selected = Number(select.value);
-    coefficients[selected] = Number(slider.value);
     container.querySelector("#basis-coefficient-output").value = coefficients[selected].toFixed(2);
     const showWeighted = isEilers && container.querySelector("#weighted-basis")?.checked;
     const basisCurves = showWeighted
@@ -456,7 +458,10 @@ function basisModel(container, data, isEilers = false) {
     });
   };
   select.addEventListener("change", () => { slider.value = coefficients[Number(select.value)]; draw(); });
-  slider.addEventListener("input", draw);
+  slider.addEventListener("input", () => {
+    coefficients[Number(select.value)] = Number(slider.value);
+    draw();
+  });
   container.querySelector("#weighted-basis")?.addEventListener("change", draw);
   container.querySelector("#reset-basis").addEventListener("click", () => {
     state.coefficients.forEach((value, index) => { coefficients[index] = value; });
@@ -477,15 +482,7 @@ function curveSvg({ x, y, selectedIndex = 0, autoIndex = -1, xLabel = "λ", yLab
   const sx = (value) => padding + ((value - xDomain[0]) / (xDomain[1] - xDomain[0])) * (width - 2 * padding);
   const sy = (value) => height - padding - ((value - yDomain[0]) / (yDomain[1] - yDomain[0])) * (height - 2 * padding);
 
-  const ticks = [0, 0.5, 1].map((fraction) => {
-    const px = padding + fraction * (width - 2 * padding);
-    const py = padding + fraction * (height - 2 * padding);
-    const xVal = xDomain[0] + fraction * (xDomain[1] - xDomain[0]);
-    const yVal = yDomain[1] - fraction * (yDomain[1] - yDomain[0]);
-    return `<line class="grid-line" x1="${padding}" y1="${py}" x2="${width - padding}" y2="${py}"/>
-      <text x="${padding - 6}" y="${py + 4}" text-anchor="end">${escapeHtml(formatTick(yVal))}</text>
-      <text x="${px}" y="${height - padding + 15}" text-anchor="middle">${escapeHtml(formatTick(xVal))}</text>`;
-  }).join("");
+  const ticks = svgGridLines(xDomain, yDomain, width, height, padding);
 
   const autoLine = autoIndex >= 0 && autoIndex < points.length
     ? `<line x1="${sx(points[autoIndex].x)}" y1="${padding}" x2="${sx(points[autoIndex].x)}" y2="${height - padding}" stroke="var(--success)" stroke-width="2" stroke-dasharray="5 4"/>
@@ -803,7 +800,6 @@ function tensorHeatmapModel(container, data) {
     const minVal = Math.min(...flatAll);
     const maxVal = Math.max(...flatAll);
     const rows = matrix.length;
-    const cols = matrix[0].length;
     const size = 280;
     const padL = 44;
     const padT = 16;

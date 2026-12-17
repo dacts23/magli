@@ -5,7 +5,7 @@ from typing import Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _check_univariate_x, _require_int, _require_nonneg_float
+from .._base import _check_univariate_x, _iter_1d, _require_int, _require_nonneg_float
 from .._plotting import plot_lingam_decomposition
 from ._gam import GAMCore
 from ._terms import _SplineTerm
@@ -204,8 +204,8 @@ class LinGAM(GAMCore):
             Fitted optimal model.
         """
         _check_univariate_x(x)
-        nsp = [np.atleast_1d(n_splines)] if n_splines is not None else None
-        lam_g = np.atleast_1d(lam) if lam is not None else None
+        nsp = [_iter_1d(n_splines)] if n_splines is not None else None
+        lam_g = _iter_1d(lam) if lam is not None else None
         super().gridsearch(
             x,
             y,

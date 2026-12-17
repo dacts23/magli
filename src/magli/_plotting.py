@@ -122,21 +122,28 @@ def plot_gamcore_decomposition(
             fv = feat_grids[term.feature]
             x_sweep = np.tile(medians, (n_grid, 1))
             x_sweep[:, term.feature] = fv
+            by_idx = getattr(term, "by", None)
+            if by_idx is not None:
+                x_sweep[:, by_idx] = 1.0
+            by_str = f", by={by_idx}" if by_idx is not None else ""
             cons = getattr(term, "constraint", None)
-            ax.plot(fv, model.partial_dependence(i, x_sweep), "C1-", lw=2, label=f"s({term.feature})" + (f" [{cons}]" if cons else ""))
+            ax.plot(fv, model.partial_dependence(i, x_sweep), "C1-", lw=2, label=f"s({term.feature}{by_str})" + (f" [{cons}]" if cons else ""))
             if extrap_frac > 0:
                 _shade_extrap(ax, fv, feat_mins[term.feature], feat_maxs[term.feature])
             ax.axhline(0, color="gray", ls="--", lw=0.5)
             if hasattr(term, "n_splines"):
                 title = f"s({term.feature})   K={term.n_splines}, lam={term.lam:.3f}" + (f"  [{cons}]" if cons else "")
             else:
-                title = f"s({term.feature})  k={term.k}, sp={(term.sp[0] if term.sp else 0.0):.3g}"
+                title = f"s({term.feature}{by_str})  k={term.k}, sp={(term.sp[0] if term.sp else 0.0):.3g}"
             ax.set(xlabel=_fname(term.feature), ylabel="Contribution", title=title)
             ax.legend(fontsize=7)
         elif "TensorTerm" in tname:
+            by_idx = getattr(term, "by", None)
             if term.d == 2:
                 f0_idx, f1_idx = term.features[0], term.features[1]
-                num0, num1 = is_numeric[f0_idx], is_numeric[f1_idx]
+                bs_per = getattr(term, "bs_per", None)
+                num0 = is_numeric[f0_idx] and not (bs_per and bs_per[0] == "re")
+                num1 = is_numeric[f1_idx] and not (bs_per and bs_per[1] == "re")
                 if num0 and num1:
                     ng2d = min(n_grid, 60 if model._scale_is_var else 75)
                     g0 = np.linspace(feat_grids[f0_idx][0], feat_grids[f0_idx][-1], ng2d)
@@ -144,6 +151,8 @@ def plot_gamcore_decomposition(
                     f0, f1 = np.meshgrid(g0, g1, indexing="ij")
                     x_2d = np.tile(medians, (ng2d * ng2d, 1))
                     x_2d[:, f0_idx], x_2d[:, f1_idx] = f0.ravel(), f1.ravel()
+                    if by_idx is not None:
+                        x_2d[:, by_idx] = 1.0
                     im = ax.pcolormesh(f0, f1, model.partial_dependence(i, x_2d).reshape(ng2d, ng2d), shading="auto", cmap="RdBu_r")
                     plt.colorbar(im, ax=ax, label="Contribution")
                     ax.set(xlabel=_fname(f0_idx), ylabel=_fname(f1_idx))
@@ -155,6 +164,8 @@ def plot_gamcore_decomposition(
                         x_sweep = np.tile(medians, (n_grid, 1))
                         x_sweep[:, num_idx] = fv
                         x_sweep[:, cat_idx] = lvl
+                        if by_idx is not None:
+                            x_sweep[:, by_idx] = 1.0
                         ax.plot(fv, model.partial_dependence(i, x_sweep), lw=1.5, label=str(lvl))
                     ax.axhline(0, color="gray", ls="--", lw=0.5)
                     ax.set(xlabel=_fname(num_idx), ylabel="Contribution")
@@ -166,6 +177,8 @@ def plot_gamcore_decomposition(
                     g0_idx, g1_idx = np.meshgrid(np.arange(len(u0)), np.arange(len(u1)), indexing="ij")
                     x_2d = np.tile(medians, (len(u0) * len(u1), 1))
                     x_2d[:, f0_idx], x_2d[:, f1_idx] = u0[g0_idx.ravel()], u1[g1_idx.ravel()]
+                    if by_idx is not None:
+                        x_2d[:, by_idx] = 1.0
                     im = ax.imshow(
                         model.partial_dependence(i, x_2d).reshape(len(u0), len(u1)).T,
                         origin="lower", aspect="auto", cmap="RdBu_r",
@@ -180,14 +193,17 @@ def plot_gamcore_decomposition(
                 fv = feat_grids[term.features[0]]
                 x_sweep = np.tile(medians, (n_grid, 1))
                 x_sweep[:, term.features[0]] = fv
+                if by_idx is not None:
+                    x_sweep[:, by_idx] = 1.0
                 ax.plot(fv, model.partial_dependence(i, x_sweep), "C2-", lw=1.5)
                 ax.set_xlabel(f"{_fname(term.features[0])} (projection)")
             feats_str = ",".join(str(f) for f in term.features)
+            by_str = f", by={by_idx}" if by_idx is not None else ""
             kind = getattr(term, "kind", "te")
             title = (
-                f"{kind}({feats_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
+                f"{kind}({feats_str}{by_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
                 if hasattr(term, "n_splines_per")
-                else f"{kind}({feats_str})"
+                else f"{kind}({feats_str}{by_str})"
             )
             ax.set_title(title)
         elif "FactorTerm" in tname or getattr(term, "bs", None) == "re":

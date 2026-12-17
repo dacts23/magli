@@ -87,3 +87,27 @@ def test_eilers_basis_reconstructs_the_magli_partial_effect():
     reconstructed = np.asarray(basis["columns"]) @ np.asarray(basis["coefficients"])
     np.testing.assert_allclose(reconstructed, basis["partial_dependence"], rtol=1e-10, atol=1e-10)
     assert np.asarray(basis["columns"]).shape[1] == len(basis["coefficients"])
+
+
+def _assert_close_tree(a, b, atol=1e-10):
+    assert type(a) is type(b)
+    if isinstance(a, dict):
+        assert set(a) == set(b)
+        for k in a:
+            _assert_close_tree(a[k], b[k], atol=atol)
+    elif isinstance(a, list):
+        assert len(a) == len(b)
+        for x, y in zip(a, b):
+            _assert_close_tree(x, y, atol=atol)
+    elif isinstance(a, (int, float)):
+        assert math.isclose(a, b, rel_tol=1e-9, abs_tol=atol)
+    else:
+        assert a == b
+
+
+def test_committed_dashboard_json_matches_generator():
+    data_dir = Path(__file__).parents[1] / "docs" / "_extra" / "dashboard" / "data"
+    for name, generated in dashboard_data.generate_all().items():
+        on_disk = json.loads((data_dir / f"{name}.json").read_text(encoding="utf-8"))
+        _assert_close_tree(generated, on_disk, atol=1e-10)
+

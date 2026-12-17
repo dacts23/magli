@@ -16,7 +16,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.3.0"
+    assert magli.__version__ == "2.3.1"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -755,6 +755,68 @@ def test_check_and_anova_both_backends():
         c_flt = m_int.check(X_int.astype(float), y_int, n_rep=100, seed=0)
         assert np.isclose(c_int["k_index"][0], c_flt["k_index"][0], rtol=1e-12)
         assert c_int["p_value"][0] == c_flt["p_value"][0]
+
+
+def test_audit7_validation_check_and_plots():
+    """Verify strict gridsearch/check validation, <U32> & flat-te check(), and integer te(re, re) plot."""
+    rng = np.random.default_rng(7)
+    n = 80
+    x0 = np.linspace(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    y = np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.1, n)
+    X2 = np.column_stack([x0, x1])
+
+    # 1. gridsearch rejects float k/n_splines and bool lam (including mixed lists) across both backends
+    for LinCls, GamCls in ((EilersLinGAM, EilersGAMCore), (WoodLinGAM, WoodGAMCore)):
+        for bad_k in ([6.7], [True, 6]):
+            with pytest.raises(ValueError, match="integer"):
+                LinCls().gridsearch(x0, y, n_splines=bad_k)
+            with pytest.raises(ValueError, match="integer"):
+                GamCls("s(0)").gridsearch(x0[:, None], y, n_splines=bad_k)
+        for bad_lam in ([True], [False, 1.0]):
+            with pytest.raises(ValueError, match="finite and non-negative"):
+                LinCls().gridsearch(x0, y, n_splines=[6], lam=bad_lam)
+            if GamCls is EilersGAMCore:
+                with pytest.raises(ValueError, match="finite and non-negative"):
+                    GamCls("s(0)").gridsearch(x0[:, None], y, lam=bad_lam)
+
+    # 2. check() rejects float/bool subsample & n_rep, works on <U32> arrays, and flags flat-te waves
+    cats = np.tile(["a", "b"], n // 2)
+    X_u = np.column_stack([cats, x0, x1])
+    y_u = (cats == "b").astype(float) + np.sin(2.0 * np.pi * x0) * np.cos(2.0 * np.pi * x1) + rng.normal(0.0, 0.1, n)
+    for GamCls in (EilersGAMCore, WoodGAMCore):
+        m_u = GamCls("f(0) + te(1, 2, k=4)").fit(X_u, y_u)
+        for bad_kw in ({"subsample": 10.5}, {"n_rep": 10.5}, {"subsample": True}, {"n_rep": False}):
+            with pytest.raises(ValueError):
+                m_u.check(X_u, y_u, **bad_kw)
+        chk = m_u.check(X_u, y_u, n_rep=100, seed=0)
+        assert np.isfinite(chk["k_index"][0]) and np.isfinite(chk["p_value"][0])
+
+    y_wave = np.sin(2.0 * np.pi * x0) * np.cos(2.0 * np.pi * x1)
+    m_flat = EilersGAMCore("te(0, 1, n_splines=4, lam=1e12)").fit(X2, y_wave)
+    chk_flat = m_flat.check(X2, y_wave, n_rep=200, seed=0)
+    assert chk_flat["k_index"][0] < 0.85 and chk_flat["p_value"][0] < 0.01
+
+    # 3. Integer-coded te(re, re) uses imshow discrete heatmap; te(cr, re) check() returns NaN; te(by=) title shows by; _expand_per_axis accepts 0-D ndarray
+    from magli._base import _expand_per_axis
+    assert _expand_per_axis(np.array(5), 2, "k") == [5, 5]
+
+    X_re2 = np.column_stack([np.tile([0, 1, 2], n // 3 + 1)[:n], np.repeat([10, 20, 30], n // 3 + 1)[:n]])
+    y_re2 = X_re2[:, 0] + 0.1 * X_re2[:, 1] + rng.normal(0.0, 0.1, n)
+    m_re2 = WoodGAMCore("te(0, 1, bs=['re', 're'], k=[3, 3])").fit(X_re2, y_re2)
+    chk_re2 = m_re2.check(X_re2, y_re2, n_rep=50, seed=0)
+    assert np.isnan(chk_re2["k_index"][0]) and np.isnan(chk_re2["p_value"][0])
+    fig, axes = m_re2.plot_decomposition(X_re2, y_re2)
+    assert len(axes[1].images) == 1
+    assert axes[1].images[0].get_array().shape == (3, 3)
+    plt.close(fig)
+
+    X3 = np.column_stack([x0, x1, rng.uniform(0.5, 1.5, n)])
+    m_teby = WoodGAMCore("te(0, 1, bs='cr', k=4, by=2)").fit(X3, y)
+    fig_tb, axes_tb = m_teby.plot_decomposition(X3, y, n_grid=20)
+    assert "by=2" in axes_tb[1].get_title()
+    plt.close(fig_tb)
+
 
 
 

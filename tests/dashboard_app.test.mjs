@@ -13,6 +13,7 @@ import wood from "../docs/_extra/dashboard/content/wood.mjs";
 import {
   SUPPORTED_VISUALS,
   leastSquares,
+  mountVisual,
   sumSquaredErrors,
   differencePenaltyNorm,
 } from "../docs/_extra/dashboard/plots.mjs";
@@ -249,4 +250,61 @@ test("second differences charge curvature but leave a straight line unchanged", 
   const secondDifference = [[1, -2, 1]];
   assert.equal(differencePenaltyNorm(secondDifference, [1, 2, 3]), 0);
   assert.equal(differencePenaltyNorm(secondDifference, [1, 2, 4]), 1);
+});
+
+test("basisModel preserves exact coefficients on initial render, dropdown switch, and reset", () => {
+  const makeElement = (initialValue = "") => {
+    const listeners = {};
+    return {
+      value: initialValue,
+      innerHTML: "",
+      addEventListener(type, fn) {
+        (listeners[type] ||= []).push(fn);
+      },
+      trigger(type) {
+        for (const fn of listeners[type] || []) fn();
+      },
+    };
+  };
+  const elements = {
+    "#basis-index": makeElement("0"),
+    "#basis-coefficient": makeElement("0.5"),
+    "#basis-coefficient-output": makeElement(""),
+    "#reset-basis": makeElement(""),
+    ".plot-slot": makeElement(""),
+  };
+  const container = {
+    innerHTML: "",
+    querySelector(selector) {
+      return elements[selector] || null;
+    },
+  };
+  const exactCoefs = [0.528, -0.371];
+  const data = {
+    dataset: { x: [0, 1], y: [0.528, -0.371] },
+    states: {
+      basis: {
+        grid: [0, 1],
+        columns: [[1, 0], [0, 1]],
+        coefficients: [...exactCoefs],
+      },
+    },
+  };
+  mountVisual(container, { kind: "basis" }, data);
+  // Exact 0.528 (not snapped to 0.55) -> output shows 0.53 and SVG <path> contains 0.528
+  assert.equal(elements["#basis-coefficient-output"].value, "0.53");
+
+  // Switching dropdown without dragging slider must preserve exact -0.371
+  elements["#basis-index"].value = "1";
+  elements["#basis-index"].trigger("change");
+  assert.equal(elements["#basis-coefficient-output"].value, "-0.37");
+  assert.equal(Number(elements["#basis-coefficient"].value), -0.371);
+
+  // Dragging slider updates selected coefficient, and reset restores exact -0.371
+  elements["#basis-coefficient"].value = "1.25";
+  elements["#basis-coefficient"].trigger("input");
+  assert.equal(elements["#basis-coefficient-output"].value, "1.25");
+  elements["#reset-basis"].trigger("click");
+  assert.equal(Number(elements["#basis-coefficient"].value), -0.371);
+  assert.equal(elements["#basis-coefficient-output"].value, "-0.37");
 });

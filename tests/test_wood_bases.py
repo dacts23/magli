@@ -778,5 +778,22 @@ def test_audit6_overlap_scale_and_optimizer_helpers():
     assert np.isfinite(score_gcv) and scale_gcv > 0.0 and 0.0 < edf_gcv < p_u and grad_gcv.shape == (2,)
 
 
+def test_audit7_pair_m_and_re_min_k():
+    """_pair_m rejects floats/bools in tuples, and bs='re' accepts k=2 (including setter)."""
+    from magli.wood._smooths import _pair_m
+
+    for bad_m in ((2.7, 1), (True, 2), (2, False)):
+        with pytest.raises(ValueError, match="integer"):
+            _pair_m(bad_m, (2, 2))
+
+    g2 = np.tile(["a", "b"], 15)
+    y2 = np.tile([1.0, 3.0], 15)
+    m = LinGAM(bs="re", k=2).fit(g2, y2)
+    assert m.is_fitted
+    m.n_splines = 2
+    assert m.n_splines == 2
+
+
+
 
 

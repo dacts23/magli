@@ -11,7 +11,15 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
 
-from .._base import _GAMBase, _active_x, _fit_summary_stats, _require_int, _validate_xyw
+from .._base import (
+    _GAMBase,
+    _active_x,
+    _fit_summary_stats,
+    _iter_1d,
+    _require_int,
+    _require_nonneg_float,
+    _validate_xyw,
+)
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ..wood._tests import wood_test_stat
@@ -367,7 +375,7 @@ class GAMCore(_GAMBase):
             n_splines_grids = [row for row in n_splines_grids]
             is_nested_nsp = True
         if not is_nested_nsp:
-            shared = np.atleast_1d(n_splines_grids)
+            shared = _iter_1d(n_splines_grids)
             if n_nsp_searched and n_nsp_searched != n_nsp_slots:
                 n_splines_grids = self._expand_partial_grids(
                     [shared] * n_nsp_searched, search_idx, "nsp"
@@ -389,7 +397,7 @@ class GAMCore(_GAMBase):
                         if getattr(t, "constraint", None) == "periodic"
                         else (t.spline_order + 1)
                     )
-                    vals = [int(v) for v in np.atleast_1d(n_splines_grids[nsp_idx])]
+                    vals = [_require_int(v, "n_splines") for v in _iter_1d(n_splines_grids[nsp_idx])]
                     if not vals:
                         raise ValueError("n_splines_grids entries must not be empty.")
                     for v in vals:
@@ -414,8 +422,8 @@ class GAMCore(_GAMBase):
                         deg_i = t.spline_order_per[d_i]
                         min_k = deg_i + 1
                         g_vals = [
-                            int(v)
-                            for v in np.atleast_1d(n_splines_grids[nsp_idx + d_i])
+                            _require_int(v, "n_splines")
+                            for v in _iter_1d(n_splines_grids[nsp_idx + d_i])
                         ]
                         if not g_vals:
                             raise ValueError("n_splines_grids entries must not be empty.")
@@ -471,12 +479,12 @@ class GAMCore(_GAMBase):
                 for row in lam_grids:
                     combo = list(default_fixed)
                     for si, val in zip(searched_slot_indices, row):
-                        combo[si] = float(val)
+                        combo[si] = _require_nonneg_float(val, "lam")
                     lam_combos.append(tuple(combo))
             elif n_cols == total_slots:
                 lam_combos = list(dict.fromkeys(
                     tuple(
-                        float(row[si]) if ti in search_idx else default_fixed[si]
+                        _require_nonneg_float(row[si], "lam") if ti in search_idx else default_fixed[si]
                         for si, (ti, _) in enumerate(slot_term_map)
                     )
                     for row in lam_grids
@@ -491,7 +499,7 @@ class GAMCore(_GAMBase):
                 lam_grids, total_slots, len(searched_slot_indices), search_idx, "lam", "lam_grids"
             )
             raw_combos = list(
-                cartesian_product(*[np.atleast_1d(g) for g in lam_grids])
+                cartesian_product(*[_iter_1d(g) for g in lam_grids])
             )
             final_combos = []
             for c in raw_combos:
@@ -499,20 +507,19 @@ class GAMCore(_GAMBase):
                 for si, (ti, _) in enumerate(slot_term_map):
                     if ti not in search_idx:
                         combo[si] = default_fixed[si]
-                final_combos.append(tuple(float(v) for v in combo))
+                final_combos.append(tuple(_require_nonneg_float(v, "lam") for v in combo))
             lam_combos = list(dict.fromkeys(final_combos))
         else:
             lam_combos = []
-            for val in np.atleast_1d(lam_grids):
+            for val in _iter_1d(lam_grids):
                 combo = list(default_fixed)
+                val_f = _require_nonneg_float(val, "lam")
                 for si in searched_slot_indices:
-                    combo[si] = float(val)
+                    combo[si] = val_f
                 lam_combos.append(tuple(combo))
 
         if not lam_combos:
             raise ValueError("lam_grids must not be empty.")
-        if any(not np.isfinite(v) or v < 0.0 for combo in lam_combos for v in combo):
-            raise ValueError("Smoothing parameter 'lam' must be finite and non-negative.")
         return lam_combos
 
     def _build_combos(

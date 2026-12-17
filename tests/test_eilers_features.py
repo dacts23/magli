@@ -450,6 +450,29 @@ def test_audit5_eilers_no_intercept_constraints_and_compact_qr_tests():
             assert pvals[1] > 0.05
 
 
+def test_solve_pirls_direct():
+    """Verify public solve_pirls() directly for n > m, n < m, and large lam."""
+    from magli.eilers import solve_pirls
+    from magli.eilers._bspline import b_spline_basis
+    from magli.eilers._penalty import second_diff_penalty
+
+    rng = np.random.default_rng(13)
+    ridge = np.sqrt(np.finfo(float).eps)
+    for n, k, lam in ((60, 8, 1.0), (8, 14, 2.0), (40, 10, 1e10)):
+        x = np.linspace(0.0, 1.0, n)
+        y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, n)
+        X = np.column_stack([b_spline_basis(x, k, 3, np.array([0.0, 1.0])), np.ones(n)])
+        P = np.zeros((k + 1, k + 1))
+        P[:k, :k] = second_diff_penalty(k, lam)
+        beta, U1, B_solve = solve_pirls(X, y, P)
+        assert beta.shape == (k + 1,)
+        assert U1.shape == (min(n, k + 1), k + 1)
+        assert np.allclose(B_solve @ y, beta, atol=1e-12)
+        if lam < 1e6:
+            assert np.allclose((X.T @ X + P + ridge * np.eye(k + 1)) @ beta, X.T @ y, atol=1e-8)
+
+
+
 
 
 

@@ -41,6 +41,30 @@ def _require_nonneg_float(val: Any, name: str = "lam") -> float:
     return f
 
 
+def _expand_per_axis(
+    val: Any,
+    d: int,
+    name: str,
+    coerce: Any = None,
+    *,
+    seq_types: Tuple[type, ...] = (list, tuple, np.ndarray),
+) -> List[Any]:
+    """Expand a scalar or length-d sequence parameter into a per-axis list."""
+    if isinstance(val, seq_types) and not (isinstance(val, np.ndarray) and val.ndim == 0):
+        if len(val) != d:
+            raise ValueError(
+                f"{name} length ({len(val)}) must match number of features ({d})."
+            )
+        return [coerce(v) for v in val] if coerce is not None else list(val)
+    item = coerce(val) if coerce is not None else val
+    return [item] * d
+
+
+def _iter_1d(val: Any) -> List[Any]:
+    """Return a 1D Python list preserving raw list/tuple elements before NumPy upcasting."""
+    return list(val) if isinstance(val, (list, tuple)) else list(np.atleast_1d(val))
+
+
 def _check_univariate_x(x: ArrayLike) -> None:
     """Reject multi-column 2D inputs passed to single-term LinGAM models."""
     x_arr = np.asarray(x)
@@ -759,10 +783,7 @@ class _GAMBase:
             Proportion of deviance explained in :math:`[0, 1]`.
         """
         self._check_fitted()
-        null_dev = self.statistics_.get("null_deviance")
-        if not null_dev:
-            return 0.0
-        return float(max(0.0, 1.0 - self.statistics_["rss"] / null_dev))
+        return float(self.statistics_["deviance_explained"])
 
     def summary(self) -> str:
         r"""Generate a formatted regression table summarizing terms, significance, and fit criteria.
@@ -942,6 +963,8 @@ class _GAMBase:
     ) -> Dict[str, Any]:
         """Run mgcv-style basis dimension adequacy checks (k-index and permutation p-values)."""
         self._check_fitted()
+        subsample = _require_int(subsample, "subsample")
+        n_rep = _require_int(n_rep, "n_rep")
         if subsample < 1 or n_rep < 1:
             raise ValueError("subsample and n_rep must be >= 1.")
         x_arr = self._reshape_x(x)
@@ -975,7 +998,11 @@ class _GAMBase:
             k_index = float("nan")
             p_val = float("nan")
 
-            if getattr(t, "bs", None) != "re" and nr >= 4:
+            if (
+                getattr(t, "bs", None) != "re"
+                and "re" not in (getattr(t, "bs_per", None) or ())
+                and nr >= 4
+            ):
                 try:
                     cols = np.column_stack(
                         [np.asarray(x_sub[:, f], dtype=float) for f in feats]
@@ -987,21 +1014,31 @@ class _GAMBase:
                         for r_i in range(n_rep):
                             ve[r_i] = np.mean(np.diff(rng.permutation(rsd_sub)) ** 2) / 2.0
                     else:
-                        f0 = self.partial_dependence(i, x_sub)
+                        x_base = x_sub.astype(
+                            object if x_sub.dtype.kind not in ("i", "u", "f") else float,
+                            copy=True,
+                        )
+                        if getattr(t, "by", None) is not None:
+                            x_base[:, t.by] = 1.0
+                        f0 = self.partial_dependence(i, x_base)
                         coords = np.empty_like(cols, dtype=float)
+                        norm_cols = np.empty_like(cols, dtype=float)
                         for c_j, f_idx in enumerate(feats):
                             col_j = cols[:, c_j]
                             c_min, c_max = float(np.min(col_j)), float(np.max(col_j))
+                            shifted = col_j - c_min
+                            span = float(np.max(shifted))
+                            norm_cols[:, c_j] = shifted / span if span > 0.0 else 0.0
                             dx = (c_max - c_min) / 1000.0
                             if dx > 0.0:
-                                x_p = x_sub.astype(object if x_sub.dtype == object else float, copy=True)
+                                x_p = x_base.copy()
                                 x_p[:, f_idx] = col_j + dx
                                 gr = float(np.mean(np.abs(self.partial_dependence(i, x_p) - f0))) / dx
-                                shifted = col_j - c_min
-                                span = float(np.max(shifted))
-                                coords[:, c_j] = gr * shifted / span if span > 0.0 else 0.0
+                                coords[:, c_j] = gr * norm_cols[:, c_j]
                             else:
                                 coords[:, c_j] = 0.0
+                        if np.all(coords == 0.0):
+                            coords = norm_cols
                         nn = min(3, nr - 1)
                         ni = cKDTree(coords).query(coords, k=nn + 1)[1][:, 1:]
                         v_obs = float(np.mean((rsd_sub[:, None] - rsd_sub[ni]) ** 2) / 2.0)

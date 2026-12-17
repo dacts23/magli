@@ -41,7 +41,7 @@ def _edf2_per_coef(
         max_d = float(np.max(np.diag(H_c))) if p > 0 else 0.0
         jitter = (max_d * 1e-12) if max_d > 0.0 else 1e-12
         Rc = np.linalg.cholesky(H_c + jitter * np.eye(p)).T
-    Ri = np.linalg.inv(Rc)
+    Ri = linalg.solve_triangular(Rc, np.eye(p), check_finite=False)
     dRi = []
     for S in S_full:
         A = Ri.T @ S @ Ri

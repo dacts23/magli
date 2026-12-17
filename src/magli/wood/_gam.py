@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _GAMBase, _active_x, _require_int, _validate_xyw
+from .._base import _GAMBase, _active_x, _iter_1d, _require_int, _validate_xyw
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
@@ -278,7 +278,7 @@ class GAMCore(_GAMBase):
                 raise ValueError(
                     f"Expected {len(smooth_indices)} grids (one per smooth term), got {n_splines_grids.shape[0]}."
                 )
-            grids = [np.atleast_1d(row) for row in n_splines_grids]
+            grids = [_iter_1d(row) for row in n_splines_grids]
         elif isinstance(n_splines_grids, (list, tuple)) and any(
             isinstance(v, (list, tuple, np.ndarray)) for v in n_splines_grids
         ):
@@ -286,12 +286,16 @@ class GAMCore(_GAMBase):
                 raise ValueError(
                     f"Expected {len(smooth_indices)} grids (one per smooth term), got {len(n_splines_grids)}."
                 )
-            grids = [np.atleast_1d(g) for g in n_splines_grids]
+            grids = [_iter_1d(g) for g in n_splines_grids]
         else:
-            grids = [np.atleast_1d(n_splines_grids)] * len(smooth_indices)
+            grids = [_iter_1d(n_splines_grids)] * len(smooth_indices)
 
-        if any(g.size == 0 for g in grids):
+        if any(len(g) == 0 for g in grids):
             raise ValueError("n_splines_grids entries must be non-empty.")
+        grids = [
+            np.array([_require_int(v, "n_splines (k)") for v in g], dtype=int)
+            for g in grids
+        ]
 
         # Cache compiled terms by (term_idx, k) so unchanged bases are compiled once.
         n_features = x_arr.shape[1] if x_arr.ndim > 1 else 1

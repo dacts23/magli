@@ -11,6 +11,7 @@ from numpy.typing import ArrayLike
 from .._base import (
     _active_x,
     _check_univariate_x,
+    _iter_1d,
     _require_int,
     _require_nonneg_float,
     _validate_xyw,
@@ -83,15 +84,16 @@ class LinGAM(GAMCore):
                 "constraints (monotonicity, convexity), use magli.eilers.LinGAM."
             )
 
-        if n_splines_val < 3:
-            raise ValueError("n_splines (k) must be at least 3.")
+        bs_lower = bs.lower()
+        min_k = 1 if bs_lower == "re" else 3
+        if n_splines_val < min_k:
+            raise ValueError(f"n_splines (k) must be at least {min_k}.")
         lam_val = _require_nonneg_float(lam_arg, "lam' / 'sp") if lam_arg is not None else None
 
         self.constraint = constraint
         self.edge_knots_: Optional[np.ndarray] = None
         self.knots_: Optional[np.ndarray] = None
 
-        bs_lower = bs.lower()
         m_param = _default_spline_m_1d(bs_lower, spline_order_val)
         super().__init__(
             f"s(0, k={n_splines_val}, bs={bs_lower!r}, sp={lam_val!r}, m={m_param!r})",
@@ -120,8 +122,9 @@ class LinGAM(GAMCore):
     @n_splines.setter
     def n_splines(self, val: int) -> None:
         val = _require_int(val, "n_splines")
-        if val < 3:
-            raise ValueError("n_splines (k) must be at least 3.")
+        min_k = 1 if self.bs == "re" else 3
+        if val < min_k:
+            raise ValueError(f"n_splines (k) must be at least {min_k}.")
         if val != self._term.k:
             self.coef_ = None
             self._term._Z = None
@@ -273,20 +276,18 @@ class LinGAM(GAMCore):
             k_list = [self.n_splines]
         else:
             k_list = [
-                int(v)
-                for v in np.atleast_1d(
+                _require_int(v, "n_splines")
+                for v in _iter_1d(
                     np.arange(5, 25, 2) if n_splines is None else n_splines
                 )
             ]
         lam_list = (
             (list(self._term._user_sp[:1]) if self._term._user_sp is not None else [None])
             if lam is None
-            else [float(v) for v in np.atleast_1d(lam)]
+            else [_require_nonneg_float(v, "lam' / 'sp") for v in _iter_1d(lam)]
         )
         if not k_list or not lam_list:
             raise ValueError("n_splines and lam grids must be non-empty.")
-        if any(v is not None and (not np.isfinite(v) or v < 0.0) for v in lam_list):
-            raise ValueError("Smoothing parameter 'lam' / 'sp' must be finite and non-negative.")
 
         crit_key = (
             "GCV"

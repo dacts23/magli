@@ -705,3 +705,154 @@ def test_review_fixes_vs_r():
     assert c_int["k_index"][0] < 0.3 and c_int["p_value"][0] < 0.01
 
 
+def test_audit7_fixed_cases_vs_r():
+    """Verify audit7 edge-case fixes (periodic non-cubic GAMCore, <U32> check, by check/plot, 2-level re, bs/edf2) vs R mgcv."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from magli.wood import LinGAM
+
+    rng = np.random.default_rng(7)
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    n = 80
+    x0 = np.linspace(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    x2 = rng.uniform(0.5, 2.0, n)
+
+    y_per = np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.1, n)
+    cats = np.tile(["ctrl", "treat"], n // 2)
+    y_mix = (cats == "treat").astype(float) * 1.5 + np.sin(2 * np.pi * x0) * np.cos(2 * np.pi * x1) + rng.normal(0.0, 0.15, n)
+    y_by_te = np.sin(2 * np.pi * x0) * np.cos(2 * np.pi * x1) * x2 + rng.normal(0.0, 0.1, n)
+    grp3 = np.tile([0, 1, 2], n // 3 + 1)[:n]
+    y_gre3 = np.sin(2 * np.pi * x0) * (grp3 + 1) + rng.normal(0.0, 0.1, n)
+    by_bin = np.r_[np.zeros(50), np.ones(n - 50)]
+    y_by = np.sin(2 * np.pi * x0) * by_bin + rng.normal(0.0, 0.1, n)
+    grp2 = np.tile([0, 1], n // 2)
+    y_re2 = 2.0 * grp2 + np.sin(2 * np.pi * x0) * (grp2 + 1) + rng.normal(0.0, 0.1, n)
+    y_bs = np.sin(2 * np.pi * x0) + rng.normal(0.0, 0.1, n)
+    y_add = np.sin(2 * np.pi * x0) + 0.8 * x1**2 + rng.normal(0.0, 0.1, n)
+
+    cats_r = ",".join(f'"{c}"' for c in cats)
+    grp3_r = ",".join(str(int(v)) for v in grp3)
+    grp2_r = ",".join(str(int(v)) for v in grp2)
+
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        d <- data.frame(
+          x0=c({f(x0)}), x1=c({f(x1)}), x2=c({f(x2)}),
+          f=factor(c({cats_r})), g3=factor(c({grp3_r})), g2=factor(c({grp2_r})),
+          zbin=c({f(by_bin)}), y_per=c({f(y_per)}), y_mix=c({f(y_mix)}),
+          y_by_te=c({f(y_by_te)}), y_gre3=c({f(y_gre3)}), y_by=c({f(y_by)}),
+          y_re2=c({f(y_re2)}), y_bs=c({f(y_bs)}), y_add=c({f(y_add)})
+        )
+        pack <- function(m) list(
+          fit=as.numeric(fitted(m)), sp=as.numeric(m$sp),
+          edf=sum(m$edf), edf2=sum(m$edf2),
+          sig2=as.numeric(m$sig2), score=as.numeric(m$gcv.ubre),
+          aic=as.numeric(AIC(m)), dev_expl=summary(m)$dev.expl
+        )
+        m_mix <- gam(y_mix ~ f + te(x0, x1, bs="cr", k=4), data=d, method="REML")
+        m_byte <- gam(y_by_te ~ te(x0, x1, bs="cr", k=4, by=x2), data=d, method="REML")
+        m_gre3 <- gam(y_gre3 ~ te(x0, g3, bs=c("cr", "re"), k=c(6, 3)), data=d, method="REML")
+        m_by <- gam(y_by ~ s(x0, by=zbin, bs="cr", k=8), data=d, method="REML")
+        grid_x <- seq(0, 1, length.out=40)
+        gre3_curves <- lapply(levels(d$g3), function(lv) {{
+          as.numeric(predict(m_gre3, newdata=data.frame(x0=grid_x, g3=factor(rep(lv, 40), levels=levels(d$g3))), type="terms")[,1])
+        }})
+        by_curve <- as.numeric(predict(m_by, newdata=data.frame(x0=grid_x, zbin=rep(1, 40)), type="terms")[,1])
+        out <- list(
+          per = pack(gam(y_per ~ s(x0, bs="cc", k=10), data=d, method="REML")),
+          mix = c(pack(m_mix), list(kc=unname(as.matrix(mgcv:::k.check(m_mix, n.rep=400))))),
+          byte_kc = unname(as.matrix(mgcv:::k.check(m_byte, n.rep=400))),
+          gre3 = c(pack(m_gre3), list(curves=gre3_curves, kc=unname(as.matrix(mgcv:::k.check(m_gre3, n.rep=400))))),
+          s_by = c(pack(m_by), list(curve=by_curve)),
+          re2_s = pack(gam(y_re2 ~ s(g2, bs="re", k=2), data=d, method="REML")),
+          re2_te = pack(gam(y_re2 ~ te(x0, g2, bs=c("cr", "re"), k=c(5, 2)), data=d, method="REML")),
+          bs32 = pack(gam(y_bs ~ s(x0, bs="bs", k=8, m=c(3, 2)), data=d, method="REML")),
+          bs21 = pack(gam(y_bs ~ s(x0, bs="bs", k=8, m=c(2, 1)), data=d, method="REML")),
+          multi = pack(gam(y_add ~ s(x0, bs="cr", k=8) + s(x1, bs="ps", k=8, m=c(2, 2)), data=d, method="REML"))
+        )
+        cat(toJSON(out, digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    def check_fit(model, X_in, ro, *, fit_tol=1e-5, sp_rtol=1e-3, edf_tol=1e-4, aic_tol=1e-2):
+        assert np.allclose(model.predict(X_in), ro["fit"], atol=fit_tol)
+        assert np.allclose(model.statistics_["sp"], np.atleast_1d(ro["sp"]), rtol=sp_rtol)
+        assert np.isclose(model.edf_, ro["edf"], atol=edf_tol)
+        assert np.isclose(model.scale_, ro["sig2"], rtol=1e-4)
+        assert np.isclose(model.statistics_["score"], ro["score"], atol=1e-3)
+        assert np.isclose(model.aic(), ro["aic"], atol=aic_tol)
+        assert np.isclose(model.deviance_explained(), ro["dev_expl"], atol=1e-5)
+
+    # 1. Non-cubic periodic GAMCore (bs='ps' and bs='bs' with constraint='periodic')
+    for bs in ("ps", "bs"):
+        m_per = GAMCore(f"s(0, bs='{bs}', constraint='periodic')", spline_order=2).fit(x0, y_per)
+        check_fit(m_per, x0, r["per"])
+
+    # 2. Mixed string-typed (<U32>) array in fit() and check()
+    X_u = np.column_stack([cats, x0, x1])
+    assert X_u.dtype.kind == "U"
+    m_mix = GAMCore("f(0) + te(1, 2, bs='cr', k=4)").fit(X_u, y_mix)
+    check_fit(m_mix, X_u, r["mix"])
+    chk_mix = m_mix.check(X_u, y_mix, n_rep=400, seed=0)
+    assert np.isclose(chk_mix["k_index"][0], r["mix"]["kc"][0][2], rtol=1e-3)
+
+    # 3. te(..., by=...) check() matches R mgcv::k.check; flat zero-by te on 2D wave still detects structure
+    X_byte = np.column_stack([x0, x1, x2])
+    m_byte = GAMCore("te(0, 1, bs='cr', k=4, by=2)").fit(X_byte, y_by_te)
+    chk_byte = m_byte.check(X_byte, y_by_te, n_rep=400, seed=0)
+    assert np.isclose(chk_byte["k_index"][0], r["byte_kc"][0][2], rtol=1e-3)
+
+    y_wave = np.sin(2.0 * np.pi * x0) * np.cos(2.0 * np.pi * x1)
+    X_z0 = np.column_stack([x0, x1, np.zeros(n)])
+    chk_z0 = GAMCore("te(0, 1, bs='cr', k=4, by=2)").fit(X_z0, y_wave).check(X_z0, y_wave, n_rep=400, seed=0)
+    assert chk_z0["k_index"][0] < 0.85 and chk_z0["p_value"][0] < 0.01
+
+    # 4. Integer-coded te(cr, re) and binary s(0, by=1) parity + plot_decomposition()
+    X_gre3 = np.column_stack([x0, grp3])
+    m_gre3 = GAMCore("te(0, 1, bs=['cr', 're'], k=[6, 3])").fit(X_gre3, y_gre3)
+    check_fit(m_gre3, X_gre3, r["gre3"])
+    chk_gre3 = m_gre3.check(X_gre3, y_gre3, n_rep=400, seed=0)
+    assert r["gre3"]["kc"][0][2] == "NA" or r["gre3"]["kc"][0][2] is None or np.isnan(r["gre3"]["kc"][0][2])
+    assert np.isnan(chk_gre3["k_index"][0]) and np.isnan(chk_gre3["p_value"][0])
+    fig_g3, axes_g3 = m_gre3.plot_decomposition(X_gre3, y_gre3, n_grid=40)
+    assert len(axes_g3[1].lines) == 4  # 3 group curves + zero line
+    for lv in range(3):
+        assert np.allclose(axes_g3[1].lines[lv].get_ydata(), r["gre3"]["curves"][lv], atol=1e-5)
+    plt.close(fig_g3)
+
+    X_by = np.column_stack([x0, by_bin])
+    m_by = GAMCore("s(0, by=1, bs='cr', k=8)").fit(X_by, y_by)
+    check_fit(m_by, X_by, r["s_by"])
+    fig_by, axes_by = m_by.plot_decomposition(X_by, y_by, n_grid=40)
+    assert "by=1" in axes_by[1].get_title()
+    assert np.allclose(axes_by[1].lines[0].get_ydata(), r["s_by"]["curve"], atol=1e-5)
+    plt.close(fig_by)
+
+    # 6. 2-level random effect with k=2
+    m_re2_s = GAMCore("s(0, bs='re', k=2)").fit(grp2, y_re2)
+    check_fit(m_re2_s, grp2, r["re2_s"], sp_rtol=5e-3)
+    m_re2_l = LinGAM(bs="re", k=2).fit(grp2, y_re2)
+    check_fit(m_re2_l, grp2, r["re2_s"], sp_rtol=5e-3)
+    X_re2 = np.column_stack([x0, grp2])
+    m_re2_te = GAMCore("te(0, 1, bs=['cr', 're'], k=[5, 2])").fit(X_re2, y_re2)
+    check_fit(m_re2_te, X_re2, r["re2_te"])
+
+    # 10. bs='bs' via unified _spline_design(deriv=m2)
+    m_bs32 = GAMCore("s(0, bs='bs', k=8, m=(3, 2))").fit(x0, y_bs)
+    check_fit(m_bs32, x0, r["bs32"])
+    m_bs21 = GAMCore("s(0, bs='bs', k=8, m=(2, 1))").fit(x0, y_bs)
+    check_fit(m_bs21, x0, r["bs21"])
+
+    # 12 & 13. solve_triangular in _edf2_per_coef + deviance_explained()
+    X_multi = np.column_stack([x0, x1])
+    m_multi = GAMCore("s(0, bs='cr', k=8) + s(1, bs='ps', k=8, m=(2, 2))").fit(X_multi, y_add)
+    check_fit(m_multi, X_multi, r["multi"])
+    assert np.isclose(m_multi.statistics_["edof_aic"], r["multi"]["edf2"], atol=1e-3)
+
+
+

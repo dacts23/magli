@@ -5,6 +5,7 @@ from typing import Dict, List, Optional, Union
 import numpy as np
 
 from .._base import (
+    _expand_per_axis,
     _khatri_rao,
     _kron_blocks,
     _kron_sum,
@@ -145,48 +146,23 @@ class _TensorTerm(_Term):
         if self.d < 2:
             raise ValueError("Tensor term requires at least 2 features.")
 
-        if isinstance(spline_order, (int, np.integer)) and not isinstance(spline_order, bool):
-            self.spline_order_per = [int(spline_order)] * self.d
-        elif isinstance(spline_order, (list, tuple, np.ndarray)):
-            if len(spline_order) != self.d:
-                raise ValueError(
-                    f"spline_order length ({len(spline_order)}) must match "
-                    f"number of features ({self.d})."
-                )
-            self.spline_order_per = [_require_int(v, "spline_order") for v in spline_order]
-        else:
-            self.spline_order_per = [_require_int(spline_order, "spline_order")] * self.d
+        self.spline_order_per = _expand_per_axis(
+            spline_order, self.d, "spline_order", lambda v: _require_int(v, "spline_order")
+        )
         if any(o < 1 for o in self.spline_order_per):
             raise ValueError("spline_order must be >= 1.")
 
-        if isinstance(n_splines, (int, np.integer)) and not isinstance(n_splines, bool):
-            self.n_splines_per = [int(n_splines)] * self.d
-        elif isinstance(n_splines, (list, tuple, np.ndarray)):
-            if len(n_splines) != self.d:
-                raise ValueError(
-                    f"n_splines length ({len(n_splines)}) must match "
-                    f"number of features ({self.d})."
-                )
-            self.n_splines_per = [_require_int(v, "n_splines") for v in n_splines]
-        else:
-            self.n_splines_per = [_require_int(n_splines, "n_splines")] * self.d
-
+        self.n_splines_per = _expand_per_axis(
+            n_splines, self.d, "n_splines", lambda v: _require_int(v, "n_splines")
+        )
         if any(k <= o for k, o in zip(self.n_splines_per, self.spline_order_per)):
             raise ValueError(
                 f"n_splines ({self.n_splines_per}) must be greater than spline_order ({self.spline_order_per})."
             )
 
-        if isinstance(lam, (int, float, np.number)) and not isinstance(lam, bool):
-            self.lam_per = [_require_nonneg_float(lam, "lam")] * self.d
-        elif isinstance(lam, (list, tuple, np.ndarray)):
-            if len(lam) != self.d:
-                raise ValueError(
-                    f"lam length ({len(lam)}) must match "
-                    f"number of features ({self.d})."
-                )
-            self.lam_per = [_require_nonneg_float(v, "lam") for v in lam]
-        else:
-            self.lam_per = [_require_nonneg_float(lam, "lam")] * self.d
+        self.lam_per = _expand_per_axis(
+            lam, self.d, "lam", lambda v: _require_nonneg_float(v, "lam")
+        )
 
         self.lam = self.lam_per[0]
         self.spline_order = self.spline_order_per[0]

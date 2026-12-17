@@ -1,6 +1,18 @@
 Changelog
 =========
 
+Version 2.3.1
+-------------
+*Released 2026-12-17*
+
+* **Audit & Review Fixes**:
+  - Normalized ``bs='cc'`` before computing default ``m`` in ``instantiate_wood_terms`` for non-cubic periodic ``wood.GAMCore`` models (``bs='ps'`` / ``bs='bs'``), and allowed ``k >= 1`` on ``bs='re'`` random-effect terms.
+  - Hardened ``_GAMBase.check()`` for string-typed (``<U``) mixed arrays, ``by``-multiplied terms, flat/zero-gradient tensor smooths, ``subsample``/``n_rep`` integer validation, and ``te(..., bs=[..., 're'])`` terms (returning ``NaN``).
+  - Fixed ``plot_gamcore_decomposition()`` for integer-coded ``te(..., 're')`` heatmaps/curves and binary ``by`` smooths (evaluating at ``by=1.0`` and showing ``by=`` in titles).
+  - Enforced strict integer/float validation (rejecting floats and mixed booleans) in ``gridsearch()`` and ``_pair_m()``, extracted shared ``_expand_per_axis`` and ``_iter_1d`` helpers, unified ``_spline_design(..., deriv=m2)``, and switched ``_edf2_per_coef`` to ``scipy.linalg.solve_triangular``.
+* **Dashboard & Test Coverage**:
+  - Fixed ``basisModel`` in ``docs/_extra/dashboard/plots.mjs`` so switching basis functions or clicking Reset preserves exact generated coefficients, extracted ``svgGridLines()``, and added tests for ``solve_pirls()``, dashboard JSON sync, and R ``mgcv`` parity.
+
 Version 2.3.0
 -------------
 *Released 2026-12-17*

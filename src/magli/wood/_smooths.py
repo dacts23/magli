@@ -21,6 +21,8 @@ from scipy import linalg
 from scipy.interpolate import BSpline
 from scipy.sparse.linalg import ArpackError, eigsh
 
+from .._base import _require_int
+
 
 def _validate_strictly_increasing(xk: np.ndarray) -> None:
     if len(xk) < 2 or not np.all(np.isfinite(xk)) or not np.all(np.diff(xk) > 0):
@@ -241,8 +243,9 @@ def _spline_design(
     x: np.ndarray,
     ord: int,
     extrapolate_linear: bool = False,
+    deriv: int = 0,
 ) -> np.ndarray:
-    """Evaluate standard B-spline design matrix."""
+    """Evaluate standard B-spline design matrix (or derivative of order `deriv`)."""
     n_bases = len(knots) - ord
     k_deg = ord - 1
     k_pad = np.concatenate(
@@ -255,8 +258,8 @@ def _spline_design(
     c = np.zeros((len(k_pad) - ord, n_bases), dtype=float)
     c[k_deg : k_deg + n_bases, :] = np.eye(n_bases)
     sp = BSpline(k_pad, c, k_deg, extrapolate=False)
-    out = sp(x)
-    if extrapolate_linear and k_deg >= 1 and len(knots) > 2 * k_deg:
+    out = sp(x, nu=deriv)
+    if deriv == 0 and extrapolate_linear and k_deg >= 1 and len(knots) > 2 * k_deg:
         lo, hi = knots[k_deg], knots[-k_deg - 1]
         m_lo, m_hi = x < lo, x > hi
         if np.any(m_lo) or np.any(m_hi):
@@ -457,17 +460,7 @@ def build_bs_basis(
         pts = 0.5 * (k0[:-1] + k0[1:])
         wts = h
 
-    k_pad = np.concatenate(
-        [
-            np.repeat(knots_full[0] - 1.0, m1),
-            knots_full,
-            np.repeat(knots_full[-1] + 1.0, m1),
-        ]
-    )
-    c = np.zeros((len(k_pad) - order, k), dtype=float)
-    c[m1 : m1 + k, :] = np.eye(k)
-    G = BSpline(k_pad, c, m1, extrapolate=False)(pts, nu=m2)
-    np.nan_to_num(G, copy=False, nan=0.0)
+    G = _spline_design(knots_full, pts, order, deriv=m2)
     S = G.T @ (wts[:, None] * G)
     S = 0.5 * (S + S.T)
 
@@ -666,7 +659,7 @@ def _pair_m(
             raise ValueError(f"m must be non-negative, got {m!r}.")
         return (m_int, max(0, m_int - 1)) if bs_mode else (m_int, m_int)
     if isinstance(m, (tuple, list)) and len(m) == 2:
-        pair = (int(m[0]), int(m[1]))
+        pair = (_require_int(m[0], "m[0]"), _require_int(m[1], "m[1]"))
         if pair[0] < 0 or pair[1] < 0:
             raise ValueError(f"m entries must be non-negative, got {m!r}.")
         return pair
