@@ -7,7 +7,7 @@
   "6": "GAMCore",
   "7": "eilers/__init__.py",
   "8": "_require_int",
-  "10": "test_smoothcon_basis_and_penalty_vs_r",
+  "10": "parse_formula",
   "11": "steps",
   "12": "_optimizer.py",
   "13": "LinGAM",
@@ -35,5 +35,5 @@
   "40": "data_and_r",
   "41": "Unified Dispatch API (GAM / LinGAM / GAMCore)",
   "42": "GAMCore Additive Term Decomposition Plot",
-  "45": "parse_formula"
+  "43": "test_smoothcon_basis_and_penalty_vs_r"
 }

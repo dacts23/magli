@@ -1,7 +1,7 @@
 # Graph Report - magli  (2026-12-18)
 
 ## Corpus Check
-- 64 files · ~141,612 words
+- 64 files · ~141,885 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 15 file(s) not represented in the graph (top: (none) 8, .ipynb 3, .css 2)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f663c2a3`
+- Built from commit: `51b5452f`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -26,7 +26,7 @@
 - eilers/__init__.py
 - _require_int
 - PyPI Release Workflow
-- test_smoothcon_basis_and_penalty_vs_r
+- parse_formula
 - steps
 - _optimizer.py
 - LinGAM
@@ -59,7 +59,7 @@
 - data_and_r
 - Unified Dispatch API (GAM / LinGAM / GAMCore)
 - GAMCore Additive Term Decomposition Plot
-- parse_formula
+- test_smoothcon_basis_and_penalty_vs_r
 
 ## God Nodes (most connected - your core abstractions)
 1. `_GAMBase` - 34 edges
@@ -125,6 +125,10 @@ Nodes (4): _expand_per_axis(), _require_int(), _require_nonneg_float(), _default
 ### Community 9 - "PyPI Release Workflow"
 Cohesion: 0.11
 Nodes (17): jobs, publish, name, on, release, workflow_dispatch, permissions, contents (+9 more)
+
+### Community 10 - "parse_formula"
+Cohesion: 0.43
+Nodes (3): _eval_ast(), _flatten_plus(), parse_formula()
 
 ### Community 11 - "steps"
 Cohesion: 0.09
@@ -210,12 +214,8 @@ Nodes (6): build_tp_basis(), _eta_1d(), _top_k_eig(), test_audit_fixes_comprehen
 Cohesion: 0.29
 Nodes (3): test_all_univariate_bases(), test_cyclic_bases_reject_small_k(), test_nan_prediction_propagates_for_bspline_bases()
 
-### Community 45 - "parse_formula"
-Cohesion: 0.43
-Nodes (3): _eval_ast(), _flatten_plus(), parse_formula()
-
 ## Knowledge Gaps
-- **19 isolated node(s):** `magli`, `Discrete Difference Penalty Matrix`, `Restricted Maximum Likelihood (REML) Criterion`, `Simon Wood Penalized Regression Splines`, `Identifiability Constraints (Sum-to-Zero)` (+14 more)
+- **19 isolated node(s):** `magli`, `Discrete Difference Penalty Matrix`, `Simon Wood Penalized Regression Splines`, `Restricted Maximum Likelihood (REML) Criterion`, `Identifiability Constraints (Sum-to-Zero)` (+14 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 388 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **14 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
@@ -224,7 +224,7 @@ _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `_GAMBase` connect `_GAMBase` to `wood/_gam.py`, `GAMCore`, `_require_int`, `LinGAM`, `eilers/_lingam.py`, `eilers/_gam.py`?**
   _High betweenness centrality (0.081) - this node is a cross-community bridge._
-- **What connects `magli`, `Discrete Difference Penalty Matrix`, `Restricted Maximum Likelihood (REML) Criterion` to the rest of the system?**
+- **What connects `magli`, `Discrete Difference Penalty Matrix`, `Simon Wood Penalized Regression Splines` to the rest of the system?**
   _19 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `ndarray` be split into smaller, more focused modules?**
   _Cohesion score 0.07084785133565621 - nodes in this community are weakly interconnected._

@@ -1,6 +1,13 @@
 Changelog
 =========
 
+Version 2.3.4
+-------------
+*Released 2026-12-18*
+
+* **Cross-Platform CI Fixture Tolerance**:
+  - Updated ``test_committed_dashboard_json_matches_generator`` in ``tests/test_dashboard_data.py`` to use ``atol=1e-4, rtol=1e-4`` so Windows-generated dashboard fixtures match Linux OpenBLAS/SciPy IRLS/L-BFGS-B convergence across all CI Python versions.
+
 Version 2.3.3
 -------------
 *Released 2026-12-18*
