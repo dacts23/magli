@@ -504,9 +504,9 @@
     "semantic_hash": ""
   },
   "tests/test_dashboard_data.py": {
-    "mtime": 1797586757.3413625,
-    "seen": 1797586778.2877214,
-    "ast_hash": "0ecb9c771d1bf09a6ef32d175fe4283b",
+    "mtime": 1797586963.0694683,
+    "seen": 1797586983.6469002,
+    "ast_hash": "d55bda8e3e2dab87476810aeca1289db",
     "semantic_hash": ""
   },
   "docs/_extra/dashboard/index.html": {

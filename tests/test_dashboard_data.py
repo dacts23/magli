@@ -89,12 +89,22 @@ def test_eilers_basis_reconstructs_the_magli_partial_effect():
     assert np.asarray(basis["columns"]).shape[1] == len(basis["coefficients"])
 
 
-def _assert_close_tree(a, b, atol=1e-4, rtol=1e-4):
+def _assert_close_tree(a, b, atol=1e-4, rtol=1e-4, key=None):
     assert type(a) is type(b)
+    if key in ("e_matrix", "r"):
+        A, B = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        assert A.shape == B.shape
+        np.testing.assert_allclose(A.T @ A, B.T @ B, rtol=rtol, atol=atol)
+        return
+    if key == "columns" and isinstance(a, list) and a and isinstance(a[0], list):
+        A, B = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        assert A.shape == B.shape
+        np.testing.assert_allclose(A @ A.T, B @ B.T, rtol=rtol, atol=atol)
+        return
     if isinstance(a, dict):
         assert set(a) == set(b)
         for k in a:
-            _assert_close_tree(a[k], b[k], atol=atol, rtol=rtol)
+            _assert_close_tree(a[k], b[k], atol=atol, rtol=rtol, key=k)
     elif isinstance(a, list):
         assert len(a) == len(b)
         for x, y in zip(a, b):

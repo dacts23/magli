@@ -1,6 +1,6 @@
 {
   "0": "ndarray",
-  "1": "wood/_gam.py",
+  "1": "_base.py",
   "2": "_GAMBase",
   "3": "generate_dashboard_data.py",
   "5": "run_r_gam",
@@ -12,7 +12,7 @@
   "12": "_optimizer.py",
   "13": "LinGAM",
   "14": "numpy",
-  "15": "eilers/_lingam.py",
+  "15": "test_cyclic_bases_reject_small_k",
   "16": "numpy",
   "17": "app.mjs",
   "18": "wood/__init__.py",
@@ -23,17 +23,16 @@
   "25": "magli: Generalized Additive Models (GAMs) in Python",
   "26": "ndarray",
   "30": "pytest",
-  "31": "eilers/_gam.py",
+  "31": "eilers/_terms.py",
   "32": "Review Focus",
   "33": "plot_gamcore_decomposition",
   "34": "test_wood_bases.py",
   "35": "SKILL.md",
   "36": "Interactive Learning Dashboard and Documentation Design",
   "37": "build_tp_basis",
-  "38": "test_cyclic_bases_reject_small_k",
-  "39": "test_audit7_fixed_cases_vs_r",
-  "40": "data_and_r",
   "41": "Unified Dispatch API (GAM / LinGAM / GAMCore)",
   "42": "GAMCore Additive Term Decomposition Plot",
-  "43": "test_smoothcon_basis_and_penalty_vs_r"
+  "43": "test_smoothcon_basis_and_penalty_vs_r",
+  "47": "test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch",
+  "48": "test_audit4_fixed_cases_vs_r"
 }
