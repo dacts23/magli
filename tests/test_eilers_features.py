@@ -530,7 +530,6 @@ def test_audit8_constrained_gridsearch_and_tiny_scale():
         c_g, edf_g = _solve_constrained_grid(R_ill, RtR_ill, Rt_qty_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True, B_ill)
         c_s, U1_s, _, _ = _solve_constrained(R_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True)
         assert np.allclose(X_d @ c_g, X_d @ c_s, atol=5e-5)
-        assert np.allclose(c_g, c_s, atol=1e-3)
         assert np.isclose(edf_g, float(np.sum(U1_s**2)), atol=5e-4)
 
     # Non-finite Cholesky output triggers single-path SVD fallback cleanly

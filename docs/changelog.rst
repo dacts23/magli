@@ -1,6 +1,14 @@
 Changelog
 =========
 
+Version 2.3.3
+-------------
+*Released 2026-12-18*
+
+* **CI & Cross-Platform Test Tolerances**:
+  - Relaxed ``test_committed_dashboard_json_matches_generator`` in ``tests/test_dashboard_data.py`` from ``1e-10`` to ``1e-7`` so Windows-generated dashboard fixtures match Linux OpenBLAS/SciPy builds.
+  - Checked gauge-invariant fitted predictions (``X_d @ coef``) and ``edf`` instead of collinear raw spline coefficients in ``tests/test_eilers_features.py`` so Linux OpenBLAS CI and PyPI release automation pass cleanly.
+
 Version 2.3.2
 -------------
 *Released 2026-12-18*
