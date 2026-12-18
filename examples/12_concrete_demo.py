@@ -224,7 +224,7 @@ def _concrete_demo():
     print("\n  -- Selective grid search: only search s(0) and f(2) --")
     model_sel = EilersGAMCore(formula)
     model_sel.gridsearch(X, strength,
-                         lam_grids=[np.logspace(-2, 2, 3)],
+                         lam_grids=[np.logspace(-2, 2, 3)] * 2,
                          n_splines_grids=[np.arange(6, 13, 3)],
                          search_terms=[0, 2])  # only s(0) and f(2)
     print(f"    GCV = {model_sel.statistics_['GCV']:.3f}")

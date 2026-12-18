@@ -611,11 +611,10 @@ class GAMCore(_GAMBase):
             for l_idx, l_combo in items:
                 _assemble_penalty_from_bases(bases_list, l_combo, m, out=P_buf)
                 if has_shape:
-                    coef, U1, _, _ = _solve_constrained(
-                        R, qty, P_buf, terms_k, slices_k, self.fit_intercept,
-                        weight_scale=w_scale,
+                    coef, edf = _solve_constrained_grid(
+                        R, RtR, Rt_qty, qty, P_buf, terms_k, slices_k,
+                        self.fit_intercept, B_buf, weight_scale=w_scale,
                     )
-                    edf = float(np.sum(U1**2))
                 else:
                     np.add(RtR, P_buf, out=B_buf)
                     # shortcut: fixed 1e-8 jitter matches _pirls_factors/pygam on standard scales; scale with diag(RtR) if dropping strict pygam parity.
@@ -732,6 +731,59 @@ def _solve_constrained(
             return coef_new, U1, B_q, V_inv
         coef = coef_new
     return coef, U1, B_q, V_inv
+
+
+def _solve_constrained_grid(
+    R: np.ndarray,
+    RtR: np.ndarray,
+    Rt_qty: np.ndarray,
+    qty: np.ndarray,
+    P: np.ndarray,
+    terms: List[_Term],
+    coef_slices: List[Tuple[int, int]],
+    fit_intercept: bool,
+    B_buf: np.ndarray,
+    max_iter: int = 100,
+    tol: float = 1e-4,
+    weight_scale: float = 1.0,
+) -> Tuple[np.ndarray, float]:
+    """Cholesky fast path for shape-constrained gridsearch with SVD fallback."""
+    m = R.shape[1]
+    coef = np.ones(m) * np.sqrt(np.finfo(float).eps)
+    c_chol = None
+    lower = False
+    try:
+        for _ in range(max_iter):
+            np.add(RtR, P, out=B_buf)
+            for t, (s, e) in zip(terms, coef_slices):
+                if isinstance(t, _SplineTerm) and t.has_shape_constraint:
+                    B_buf[s:e, s:e] += t.build_constraint_penalty(coef[s:e], weight_scale=weight_scale)
+            # shortcut: fixed 1e-8 jitter matches _pirls_factors/pygam on standard scales.
+            B_buf.flat[:: m + 1] += 1e-8
+            c_chol, lower = cho_factor(B_buf, overwrite_a=True, check_finite=False)
+            coef_new = cho_solve((c_chol, lower), Rt_qty, check_finite=False)
+            if not np.all(np.isfinite(coef_new)):
+                raise np.linalg.LinAlgError("Non-finite constrained solution.")
+            if np.linalg.norm(coef - coef_new) < tol * min(
+                1.0, max(float(np.linalg.norm(coef_new)), 1e-12)
+            ):
+                coef = coef_new
+                break
+            coef = coef_new
+        Z_Rt = solve_triangular(
+            c_chol,
+            R.T,
+            lower=lower,
+            trans="N" if lower else "T",
+            check_finite=False,
+        )
+        return coef, float(np.sum(Z_Rt**2))
+    except Exception:
+        coef_fb, U1_fb, _, _ = _solve_constrained(
+            R, qty, P, terms, coef_slices, fit_intercept,
+            max_iter=max_iter, tol=tol, weight_scale=weight_scale,
+        )
+        return coef_fb, float(np.sum(U1_fb**2))
 
 
 def _set_lams_from_combo(terms: List[_Term], l_combo: tuple) -> None:

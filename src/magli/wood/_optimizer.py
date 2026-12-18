@@ -11,30 +11,78 @@ from .._base import _fit_summary_stats
 from ._tests import wood_re_test, wood_test_stat
 
 def _edf2_per_coef(
-    hess, H_inv, coef, sp, free, bounds, subs, RtR, Vp, scale, df_reml, S_total, pen_sqrt
+    H_inv: np.ndarray,
+    coef: np.ndarray,
+    sp: List[float],
+    pen: Dict[str, Any],
+    RtR: np.ndarray,
+    Vp: np.ndarray,
+    scale: float,
+    df_reml: float,
+    S_total: np.ndarray,
 ) -> np.ndarray:
-    """mgcv's edf2: Vc = Vp + J V_rho J' + scale * Vb.corr, using the joint (rho, log phi) REML Hessian."""
-    p, m = len(coef), len(free)
-    S_full, b = [], np.zeros(m)
+    """mgcv's edf2: Vc = Vp + J V_rho J' + scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
+    p = len(coef)
+    free = pen["free_indices"]
+    bounds = pen["pen_bounds"]
+    subs = pen["pen_sub"]
+    m = len(free)
+
+    d2logS: Dict[Tuple[int, int], float] = {}
+    for grp, r_dim, proj_subs in pen["overlap_groups"]:
+        _, _, d2_grp = _overlap_log_det_and_grad(
+            grp, r_dim, proj_subs, sp, compute_grad=False, compute_hess=True
+        )
+        d2logS.update(d2_grp)
+
+    u_vecs: List[np.ndarray] = []
+    B_mats: List[np.ndarray] = []
     J = np.zeros((p, m))
+    b = np.zeros(m)
+    H_rho = np.zeros((m, m))
     for k, idx in enumerate(free):
         s0, s1 = bounds[idx]
-        S = np.zeros((p, p))
-        S[s0:s1, s0:s1] = sp[idx] * subs[idx]  # lambda_k * S_k
-        S_full.append(S)
-        J[:, k] = -H_inv @ (S @ coef)
-        b[k] = -sp[idx] * float(np.sum((pen_sqrt[idx] @ coef[s0:s1]) ** 2)) / (2.0 * scale)
+        S_scaled = sp[idx] * subs[idx]
+        u_k = S_scaled @ coef[s0:s1]
+        u_vecs.append(u_k)
+        J[:, k] = -H_inv[:, s0:s1] @ u_k
+        b[k] = -float(np.dot(coef[s0:s1], u_k)) / (2.0 * scale)
+        B_mats.append(S_scaled @ H_inv[s0:s1, :])
+
+    for j, idx_j in enumerate(free):
+        s0_j, s1_j = bounds[idx_j]
+        u_j, B_j = u_vecs[j], B_mats[j]
+        for k in range(j, m):
+            idx_k = free[k]
+            s0_k, s1_k = bounds[idx_k]
+            B_k = B_mats[k]
+            d2_Dp = float(np.dot(u_j, J[s0_j:s1_j, k])) / scale
+            d2_logH = -0.5 * float(np.sum(B_j[:, s0_k:s1_k] * B_k[:, s0_j:s1_j].T))
+            if j == k:
+                d2_Dp -= b[j]
+                d2_logH += 0.5 * float(np.trace(B_j[:, s0_j:s1_j]))
+            val = d2_Dp + d2_logH - 0.5 * d2logS.get((idx_j, idx_k), 0.0)
+            H_rho[j, k] = H_rho[k, j] = val
+
     c = df_reml / 2.0
     with np.errstate(over="ignore", invalid="ignore"):
-        H5 = np.block([[hess + np.outer(b, b) / c, b[:, None]], [b[None, :], np.array([[c]])]])
+        H5 = np.block([[H_rho, b[:, None]], [b[None, :], np.array([[c]])]])
     if not np.all(np.isfinite(H5)):
         raise np.linalg.LinAlgError("Non-finite REML Hessian.")
     d, U = np.linalg.eigh(H5)
     pos = d > 0
-    V_rho = ((U[:m, pos] / d[pos]) @ U[:m, pos].T)
-    Vr = (U[:m] / (np.where(pos, d, 0.0) + 0.1)) @ U[:m].T
+    V_rho = (U[:m, pos] / d[pos]) @ U[:m, pos].T
+    W = U[:m] / np.sqrt(np.where(pos, d, 0.0) + 0.1)
 
-    H_c = RtR + S_total
+    is_pen = np.zeros(p, dtype=bool)
+    for act, (s0, s1) in zip(pen["active"], bounds):
+        if act and s1 > s0:
+            is_pen[s0:s1] = True
+    # Match mgcv:::Vb.corr's [parametric, smooths] column order for Cholesky factor differentiation.
+    perm = np.concatenate([np.flatnonzero(~is_pen), np.flatnonzero(is_pen)])
+    inv_perm = np.argsort(perm)
+
+    H_c = (RtR + S_total)[np.ix_(perm, perm)]
     try:
         Rc = np.linalg.cholesky(H_c).T
     except np.linalg.LinAlgError:
@@ -43,11 +91,14 @@ def _edf2_per_coef(
         Rc = np.linalg.cholesky(H_c + jitter * np.eye(p)).T
     Ri = linalg.solve_triangular(Rc, np.eye(p), check_finite=False)
     dRi = []
-    for S in S_full:
-        A = Ri.T @ S @ Ri
+    for idx in free:
+        s0, s1 = bounds[idx]
+        Ri_sub = Ri[inv_perm[s0:s1], :]
+        A = Ri_sub.T @ (sp[idx] * subs[idx]) @ Ri_sub
         dRc = (np.triu(A) - 0.5 * np.diag(np.diag(A))) @ Rc
         dRi.append(-Ri @ dRc @ Ri)
-    Vb_corr = sum(Vr[i, j] * dRi[i] @ dRi[j].T for i in range(m) for j in range(m))
+    A = np.tensordot(W.T, np.asarray(dRi), axes=1)
+    Vb_corr = sum(a @ a.T for a in A)[np.ix_(inv_perm, inv_perm)]
     Vc = Vp + J @ V_rho @ J.T + scale * Vb_corr
     return np.einsum("ij,ji->i", Vc, RtR) / scale
 
@@ -233,7 +284,6 @@ def _compute_term_tests(
     R: np.ndarray,
     S_final: np.ndarray,
     Vp: np.ndarray,
-    Ve: np.ndarray,
     scale_val: float,
     coef_slices: List[Tuple[int, int]],
     pen_bounds: List[Tuple[int, int]],
@@ -269,7 +319,7 @@ def _compute_term_tests(
                     if rj != ti and is_re[rj]:
                         other_re[rs0:rs1] = True
                 stat, pval, rank = wood_re_test(
-                    coef, R, S_final, Vp, Ve, scale_val, start, end, df2, other_re
+                    coef, R, S_final, Vp, scale_val, start, end, df2, other_re
                 )
             else:
                 rank = float(q) if pen_rank == 0 else min(q, float(np.sum(edf1_per_coef[start:end])))
@@ -343,7 +393,8 @@ def _overlap_log_det_and_grad(
     proj_subs: Dict[int, np.ndarray],
     current_sp: List[float],
     compute_grad: bool,
-) -> Tuple[float, Dict[int, float]]:
+    compute_hess: bool = False,
+) -> Tuple[float, Dict[int, float], Dict[Tuple[int, int], float]]:
     """Wood (2011) Appendix B similarity transform for log|sum lam_i S_i| and derivatives."""
     items = sorted(
         grp,
@@ -384,6 +435,8 @@ def _overlap_log_det_and_grad(
         S_rot += current_sp[g_i] * P_rot
     S_rot = 0.5 * (S_rot + S_rot.T)
 
+    ldS: Optional[float] = None
+    S_inv_rot: Optional[np.ndarray] = None
     diag_s = np.diag(S_rot)
     if diag_s.size and float(np.min(diag_s)) > 1e-200:
         d = np.sqrt(diag_s)
@@ -391,31 +444,43 @@ def _overlap_log_det_and_grad(
         try:
             c_s, low_s = linalg.cho_factor(S_bal, check_finite=False)
             ldS = 2.0 * float(np.sum(np.log(np.diag(c_s))) + np.sum(np.log(d)))
-            dlogS_map: Dict[int, float] = {}
-            if compute_grad:
+            if compute_grad or compute_hess:
                 S_bal_inv = linalg.cho_solve(
                     (c_s, low_s), np.eye(r_dim), check_finite=False
                 )
                 S_inv_rot = S_bal_inv / (d[:, None] * d[None, :])
-                dlogS_map = {
-                    g_i: current_sp[g_i] * float(np.sum(S_inv_rot * P_rots[g_i]))
-                    for g_i in grp
-                }
-            return ldS, dlogS_map
         except Exception:
-            pass
+            ldS = None
+            S_inv_rot = None
 
-    ev_s, u_s = linalg.eigh(S_rot, check_finite=False)
-    pos_s = np.maximum(ev_s, 1e-300)
-    ldS = float(np.sum(np.log(pos_s)))
-    dlogS_map = {}
-    if compute_grad:
-        S_inv_rot = (u_s / pos_s[None, :]) @ u_s.T
+    if ldS is None:
+        ev_s, u_s = linalg.eigh(S_rot, check_finite=False)
+        pos_s = np.maximum(ev_s, 1e-300)
+        ldS = float(np.sum(np.log(pos_s)))
+        if compute_grad or compute_hess:
+            S_inv_rot = (u_s / pos_s[None, :]) @ u_s.T
+
+    dlogS_map: Dict[int, float] = {}
+    d2logS_map: Dict[Tuple[int, int], float] = {}
+    if (compute_grad or compute_hess) and S_inv_rot is not None:
         dlogS_map = {
             g_i: current_sp[g_i] * float(np.sum(S_inv_rot * P_rots[g_i]))
             for g_i in grp
         }
-    return ldS, dlogS_map
+        if compute_hess:
+            M_mats = {
+                g_i: S_inv_rot @ (current_sp[g_i] * P_rots[g_i]) for g_i in grp
+            }
+            for g_i in grp:
+                Mi = M_mats[g_i]
+                for g_j in grp:
+                    if g_j < g_i:
+                        continue
+                    v = (dlogS_map[g_i] if g_i == g_j else 0.0) - float(
+                        np.sum(Mi * M_mats[g_j].T)
+                    )
+                    d2logS_map[(g_i, g_j)] = d2logS_map[(g_j, g_i)] = v
+    return ldS, dlogS_map, d2logS_map
 
 
 def _reml_score_and_grad(
@@ -450,7 +515,7 @@ def _reml_score_and_grad(
     )
     dlogS_overlap: Dict[int, float] = {}
     for grp, r_dim, proj_subs in overlap_groups:
-        ld_grp, dlogS_grp = _overlap_log_det_and_grad(
+        ld_grp, dlogS_grp, _ = _overlap_log_det_and_grad(
             grp, r_dim, proj_subs, current_sp, compute_grad
         )
         log_det_S += ld_grp
@@ -776,22 +841,10 @@ def fit_wood_engine(
     edf2_per_coef = None
     if compute_inference and method == "REML" and free_indices:
         # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
-        n_free = len(free_indices)
-        eps = 1e-4
-        hess = np.zeros((n_free, n_free))
-        for k_i in range(n_free):
-            e = np.zeros(n_free)
-            e[k_i] = eps
-            hess[:, k_i] = (
-                _eval(opt.x + e, compute_grad=True)[1]
-                - _eval(opt.x - e, compute_grad=True)[1]
-            ) / (2 * eps)
-        hess = 0.5 * (hess + hess.T)
         try:
             edf2_per_coef = _edf2_per_coef(
-                hess, best_H_inv, best_coef, best_sp, free_indices, pen_bounds,
-                pen_sub, RtR, Vp, scale_val, max(n_obs - M_p, 1), S_final,
-                pen["pen_sqrt"],
+                best_H_inv, best_coef, best_sp, pen, RtR, Vp,
+                scale_val, max(n_obs - M_p, 1), S_final,
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef
@@ -799,7 +852,7 @@ def fit_wood_engine(
             edf2_per_coef = None
     if compute_inference and coef_slices is not None:
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
-            best_coef, R, S_final, Vp, Ve, scale_val, coef_slices, pen_bounds,
+            best_coef, R, S_final, Vp, scale_val, coef_slices, pen_bounds,
             edf_per_coef, edf1_per_coef, max(n_obs - total_edf, 1.0), S_unit=S_unit,
         )
     else:

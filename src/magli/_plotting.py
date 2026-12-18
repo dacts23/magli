@@ -190,13 +190,37 @@ def plot_gamcore_decomposition(
                     ax.set_yticklabels(u1, fontsize=8)
                     ax.set(xlabel=_fname(f0_idx), ylabel=_fname(f1_idx))
             else:
-                fv = feat_grids[term.features[0]]
-                x_sweep = np.tile(medians, (n_grid, 1))
-                x_sweep[:, term.features[0]] = fv
-                if by_idx is not None:
-                    x_sweep[:, by_idx] = 1.0
-                ax.plot(fv, model.partial_dependence(i, x_sweep), "C2-", lw=1.5)
-                ax.set_xlabel(f"{_fname(term.features[0])} (projection)")
+                bs_per = getattr(term, "bs_per", None)
+                proj_feat = next(
+                    (
+                        f for k, f in enumerate(term.features)
+                        if is_numeric[f] and not (bs_per and bs_per[k] == "re")
+                    ),
+                    None,
+                )
+                if proj_feat is not None:
+                    fv = feat_grids[proj_feat]
+                    x_sweep = np.tile(medians, (n_grid, 1))
+                    x_sweep[:, proj_feat] = fv
+                    if by_idx is not None:
+                        x_sweep[:, by_idx] = 1.0
+                    ax.plot(fv, model.partial_dependence(i, x_sweep), "C2-", lw=1.5)
+                    ax.set_xlabel(f"{_fname(proj_feat)} (projection)")
+                else:
+                    f0_idx = term.features[0]
+                    unique_lvls = np.unique(np.asarray(x_arr[:, f0_idx]).ravel())
+                    contribs = []
+                    for lvl in unique_lvls:
+                        x_lvl = medians.copy().reshape(1, -1)
+                        x_lvl[0, f0_idx] = lvl
+                        if by_idx is not None:
+                            x_lvl[0, by_idx] = 1.0
+                        contribs.append(model.partial_dependence(i, x_lvl)[0])
+                    ax.bar(range(len(contribs)), contribs, color=["C2" if v >= 0 else "C3" for v in contribs], edgecolor="k", lw=0.5)
+                    ax.axhline(0, color="gray", ls="-", lw=0.5)
+                    ax.set_xticks(range(len(contribs)))
+                    ax.set_xticklabels(unique_lvls, fontsize=8)
+                    ax.set_xlabel(f"{_fname(f0_idx)} (projection)")
             feats_str = ",".join(str(f) for f in term.features)
             by_str = f", by={by_idx}" if by_idx is not None else ""
             kind = getattr(term, "kind", "te")
@@ -208,17 +232,21 @@ def plot_gamcore_decomposition(
             ax.set_title(title)
         elif "FactorTerm" in tname or getattr(term, "bs", None) == "re":
             unique_lvls = np.unique(np.asarray(x_arr[:, term.feature]).ravel())
+            by_idx = getattr(term, "by", None)
             contribs = []
             for lvl in unique_lvls:
                 x_lvl = medians.copy().reshape(1, -1)
                 x_lvl[0, term.feature] = lvl
+                if by_idx is not None:
+                    x_lvl[0, by_idx] = 1.0
                 contribs.append(model.partial_dependence(i, x_lvl)[0])
             ax.bar(range(len(contribs)), contribs, color=["C2" if v >= 0 else "C3" for v in contribs], edgecolor="k", lw=0.5)
             ax.axhline(0, color="gray", ls="-", lw=0.5)
             ax.set_xticks(range(len(contribs)))
             ax.set_xticklabels(unique_lvls, fontsize=8)
             if getattr(term, "bs", None) == "re":
-                title = f"s({term.feature}, bs='re')"
+                by_str = f", by={by_idx}" if by_idx is not None else ""
+                title = f"s({term.feature}{by_str}, bs='re')"
             elif model._scale_is_var:
                 title = f"f({term.feature})"
             else:

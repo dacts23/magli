@@ -109,19 +109,25 @@ def _validate_xyw(
         raise ValueError(f"x must be 1D or 2D, got {x_arr.ndim}D.")
     if x_arr.shape[0] == 0 or x_arr.shape[1] == 0:
         raise ValueError("Input x must be non-empty.")
-    for col_idx in range(x_arr.shape[1]):
-        col = x_arr[:, col_idx]
-        try:
-            col_float = np.asarray(col, dtype=float)
-        except (ValueError, TypeError):
-            if any(
-                v is None or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
-                for v in col
-            ):
-                raise ValueError("Input data contains None, NaN, or infinity.")
-            continue
-        if not np.all(np.isfinite(col_float)):
+    if x_arr.dtype.kind in ("i", "u"):
+        pass
+    elif x_arr.dtype.kind == "f":
+        if not np.all(np.isfinite(x_arr)):
             raise ValueError("Input data contains NaN or infinity.")
+    else:
+        for col_idx in range(x_arr.shape[1]):
+            col = x_arr[:, col_idx]
+            try:
+                col_float = np.asarray(col, dtype=float)
+            except (ValueError, TypeError):
+                if any(
+                    v is None or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
+                    for v in col
+                ):
+                    raise ValueError("Input data contains None, NaN, or infinity.")
+                continue
+            if not np.all(np.isfinite(col_float)):
+                raise ValueError("Input data contains NaN or infinity.")
     y_raw = np.asarray(y, dtype=float)
     if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
         raise ValueError(

@@ -8,7 +8,7 @@ and shape constraints).
 
 from . import eilers, wood
 
-__version__ = "2.3.1"
+__version__ = "2.3.2"
 
 __all__ = [
     "eilers",

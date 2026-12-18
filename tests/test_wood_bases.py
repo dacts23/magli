@@ -397,7 +397,7 @@ def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
         warnings.simplefilter("always", RuntimeWarning)
         stat, pv, rk = wood_re_test(
             np.ones(4) * 1e10, np.eye(4), np.eye(4),
-            np.eye(4) * 1e-308, np.eye(4) * 1e-308,
+            np.eye(4) * 1e-308,
             scale=1e-305, start=0, end=4, res_df=40.0,
         )
     assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
@@ -652,10 +652,9 @@ def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
     R_u = rng.normal(size=(4, 7))
     S_u = np.diag([2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
     Vp_u = np.eye(7) * 0.2
-    Ve_u = np.eye(7) * 0.1
     coef_u = np.array([0.3, -0.3, 0.1, -0.2, 0.4, 0.0, 0.5])
     df2 = 3.0
-    stat_a, pval_a, rank_a = wood_re_test(coef_u, R_u, S_u, Vp_u, Ve_u, 0.5, 0, 2, df2)
+    stat_a, pval_a, rank_a = wood_re_test(coef_u, R_u, S_u, Vp_u, 0.5, 0, 2, df2)
     cols = [2, 3, 4, 5, 6, 0, 1]
     LRB = np.vstack([R_u, _mroot_t(S_u)])[:, cols]
     R_pad = np.linalg.qr(np.vstack([LRB, np.zeros((max(0, 7 - LRB.shape[0]), 7))]), mode="r")[-2:, -2:]
@@ -667,7 +666,7 @@ def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
     R_u2 = R_u[:2, :]
     S_u2 = np.diag([2.0, 2.0, 3.0, 3.0, 0.0, 0.0, 0.0])
     mask_other = np.array([False, False, True, True, False, False, False])
-    stat_b, pval_b, rank_b = wood_re_test(coef_u, R_u2, S_u2, Vp_u, Ve_u, 0.5, 0, 2, df2, other_re_mask=mask_other)
+    stat_b, pval_b, rank_b = wood_re_test(coef_u, R_u2, S_u2, Vp_u, 0.5, 0, 2, df2, other_re_mask=mask_other)
     keep = ~mask_other
     R1, R2 = R_u2[:, keep], R_u2[:, mask_other]
     S1, S2 = S_u2[np.ix_(keep, keep)], S_u2[np.ix_(mask_other, mask_other)]

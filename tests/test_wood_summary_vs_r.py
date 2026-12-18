@@ -855,4 +855,276 @@ def test_audit7_fixed_cases_vs_r():
     assert np.isclose(m_multi.statistics_["edof_aic"], r["multi"]["edf2"], atol=1e-3)
 
 
+def test_audit8_fixes_vs_r():
+    """Verify ponytail-audit fixes against R mgcv across all edge-case configs."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+    import warnings
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from magli.wood import LinGAM
+
+    rng = np.random.default_rng(77)
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    n = 100
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    by_v = rng.uniform(10.0, 50.0, n)
+    by_bin = np.r_[np.zeros(70), np.ones(n - 70)]
+    g_re = rng.integers(0, 4, n)
+    g_col = rng.integers(0, 5, n)
+
+    y_sig = np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.1, n)
+    y_te_lin = by_v * (np.sin(2.0 * np.pi * x0) + 0.5 * x1) + rng.normal(0.0, 2.0, n)
+    y_re_by = np.array([1.5, -0.5, 2.0, -1.0])[g_re] * by_bin + rng.normal(0.0, 0.15, n)
+    y_3d = (np.array([-1.0, 0.5, 1.2])[g_re % 3] * (np.sin(2.0 * np.pi * x0) + 0.8 * x1**2)
+            + rng.normal(0.0, 0.2, n))
+    y_col = 0.5 * g_col + rng.normal(0.0, 1.0, n)
+    y_noise = rng.normal(0.0, 1.0, n)
+
+    # Concrete demo formula data
+    age = rng.uniform(1.0, 90.0, 120)
+    wc = rng.uniform(0.30, 0.60, 120)
+    cem = rng.integers(0, 3, 120)
+    temp = rng.uniform(15.0, 35.0, 120)
+    y_conc = (55.0 * (1.0 - np.exp(-0.09 * age)) - 35.0 * (wc - 0.30)
+              + np.array([0.0, 8.0, 5.0])[cem] + 0.08 * (temp - 25.0)
+              + 0.12 * age * (0.60 - wc) + rng.normal(0.0, 2.5, 120))
+
+    # Wide n < p RE + 6 linear terms
+    X_w6 = rng.uniform(0.0, 1.0, (10, 6))
+    g_w6 = np.arange(10) % 5
+    y_w6 = rng.normal(0.0, 1.0, 10)
+
+    # 12-term Wood GAM (tests _psum_chisq and _edf2_per_coef)
+    X12 = rng.uniform(0.0, 1.0, (250, 12))
+    y12 = sum(np.sin(2.0 * np.pi * X12[:, j]) / (j + 1) for j in range(12)) + rng.normal(0.0, 0.2, 250)
+
+    # Extra edge cases for ponytail-review fixes (separate RNG to preserve existing draws)
+    rng_ext = np.random.default_rng(99)
+    y_cc_small = np.sin(2.0 * np.pi * x0) + 1.25 * rng_ext.normal(0.0, 1.0, n)
+    g0_s = np.array(["a", "b", "c"])[g_re % 3]
+    g1_s = np.array(["u", "v", "w"])[rng_ext.integers(0, 3, n)]
+    g2_s = np.array(["p", "q", "r"])[rng_ext.integers(0, 3, n)]
+    eff0, eff1 = {"a": 0.8, "b": -0.6, "c": 0.2}, {"u": 0.5, "v": -0.3, "w": 0.0}
+    y_all_re = np.array([eff0[a] * eff1[b] for a, b in zip(g0_s, g1_s)]) + rng_ext.normal(0.0, 0.3, n)
+    med_g3 = int(round(float(np.median(g_re % 3))))
+    fs = lambda a: ",".join(f'"{v}"' for v in a)
+
+    r_x12 = "\n".join(f"x12_{j} <- c({f(X12[:, j])})" for j in range(12))
+    r_cols12 = ", ".join(f"x12_{j}=x12_{j}" for j in range(12))
+    r_f12 = " + ".join(f"s(x12_{j}, bs='cr', k=8)" for j in range(12))
+
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        d <- data.frame(
+          x0=c({f(x0)}), x1=c({f(x1)}), by_bin=c({f(by_bin)}),
+          g_re=factor(c({f(g_re)})), g3=factor(c({f(g_re % 3)})),
+          g_col1=factor(c({f(g_col)})), g_col2=factor(c({f(g_col)})), y_sig=c({f(y_sig)}),
+          y_te_lin=c({f(y_te_lin)}), y_re_by=c({f(y_re_by)}),
+          y_3d=c({f(y_3d)}), y_col=c({f(y_col)}), y_noise=c({f(y_noise)}),
+          y_cc_small=c({f(y_cc_small)}), idx=c({f(np.arange(n))}),
+          a0=factor(c({fs(g0_s)})), a1=factor(c({fs(g1_s)})), a2=factor(c({fs(g2_s)})),
+          y_all_re=c({f(y_all_re)})
+        )
+        dc <- data.frame(age=c({f(age)}), wc=c({f(wc)}), cem=factor(c({f(cem)})), temp=c({f(temp)}), y=c({f(y_conc)}))
+        dw <- data.frame(g=factor(c({f(g_w6)})), x1=c({f(X_w6[:, 0])}), x2=c({f(X_w6[:, 1])}),
+                         x3=c({f(X_w6[:, 2])}), x4=c({f(X_w6[:, 3])}), x5=c({f(X_w6[:, 4])}),
+                         x6=c({f(X_w6[:, 5])}), y=c({f(y_w6)}))
+        {r_x12}
+        d12 <- data.frame({r_cols12}, y12=c({f(y12)}))
+        pack <- function(m) {{
+          sm <- summary(m)
+          list(
+            fit=as.numeric(fitted(m)), sp=as.numeric(m$sp),
+            edf=sum(m$edf), edf2=sum(m$edf2),
+            sig2=as.numeric(m$sig2), aic=as.numeric(AIC(m)),
+            refdf=as.numeric(sm$s.table[, 2]),
+            F=as.numeric(sm$s.table[, 3]),
+            p=as.numeric(sm$s.table[, 4])
+          )
+        }}
+        m_re_by <- gam(y_re_by ~ s(g_re, bs="re", by=by_bin), data=d, method="REML")
+        re_lvls <- lapply(levels(d$g_re), function(lv) {{
+          as.numeric(predict(m_re_by, newdata=data.frame(g_re=factor(lv, levels=levels(d$g_re)), by_bin=1.0), type="terms")[, 1])
+        }})
+        m_te3d <- gam(y_3d ~ te(g3, x0, x1, bs=c("re", "cr", "cr"), k=c(3, 4, 4)), data=d, method="REML")
+        te3d_slice <- as.numeric(predict(
+          m_te3d,
+          newdata=data.frame(g3=factor("{med_g3}", levels=levels(d$g3)),
+                             x0=seq(min(d$x0), max(d$x0), length.out=30),
+                             x1=median(d$x1)),
+          type="terms"
+        )[, 1])
+        m_all_re <- gam(y_all_re ~ te(a0, a1, a2, bs=c("re", "re", "re")), data=d, method="REML")
+        bars_all_re <- as.numeric(predict(
+          m_all_re,
+          newdata=data.frame(a0=factor(sort(unique(c({fs(g0_s)}))), levels=levels(d$a0)),
+                             a1=factor("{g1_s[0]}", levels=levels(d$a1)),
+                             a2=factor("{g2_s[0]}", levels=levels(d$a2))),
+          type="terms"
+        )[, 1])
+        out <- list(
+          sig=pack(gam(y_sig ~ s(x0, bs="cr", k=8), data=d, method="REML")),
+          te_sel=pack(gam(y_te_lin ~ te(x0, x1, bs="cr", k=4), data=d, method="REML", select=TRUE)),
+          re_col=pack(gam(y_col ~ s(g_col1, bs="re") + s(g_col2, bs="re"), data=d, method="REML")),
+          cc_noise=pack(gam(y_noise ~ s(x0, bs="cc", k=6), data=d, method="REML")),
+          cc_small_p=pack(gam(y_cc_small ~ s(x0, bs="cc", k=6), data=d, method="REML")),
+          re_by=c(pack(m_re_by), list(bars=unlist(re_lvls))),
+          te3d=c(pack(m_te3d), list(slice=te3d_slice)),
+          all_re=c(pack(m_all_re), list(bars=bars_all_re)),
+          conc=pack(gam(y ~ s(age, k=10) + s(wc, k=6) + ti(age, wc, k=6) + cem + temp, data=dc, method="REML")),
+          wide=pack(gam(y ~ s(g, bs="re") + x1 + x2 + x3 + x4 + x5 + x6, data=dw, method="REML")),
+          m_int=pack(gam(y_sig ~ s(idx, bs="cr", k=6) + g_re, data=d, method="REML")),
+          m12=pack(gam(as.formula(paste("y12 ~", "{r_f12}")), data=d12, method="REML"))
+        )
+        cat(toJSON(out, digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    # 1. Scale invariance + y=0 overflow fix in wood_test_stat
+    for scale_fac in (1e-50, 1e-150):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", RuntimeWarning)
+            m_tiny = LinGAM(k=8, bs="cr", method="REML").fit(x0, y_sig * scale_fac)
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        st_t = m_tiny.statistics_
+        assert np.isclose(st_t["edof"], r["sig"]["edf"], atol=1e-4)
+        assert np.isclose(st_t["ref_df_per_term"][0], r["sig"]["refdf"], atol=1e-4)
+        assert np.isclose(st_t["f_stat_per_term"][0], r["sig"]["F"], rtol=1e-3)
+        assert np.isclose(st_t["p_values_per_term"][0], r["sig"]["p"], atol=1e-6)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        m_y0 = GAMCore("te(0, 1, k=4)", method="REML").fit(np.column_stack([x0, x1]), np.zeros(n))
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert m_y0.statistics_["f_stat_per_term"][0] == 0.0
+    assert np.isclose(m_y0.statistics_["p_values_per_term"][0], 1.0, atol=1e-9)
+
+    # 2. Concrete demo formula parity (identifiable functional ANOVA s + s + ti + f + l)
+    X_conc = np.column_stack([age, wc, cem.astype(float), temp])
+    m_conc = GAMCore("s(0, k=10) + s(1, k=6) + ti(0, 1, k=6) + f(2) + l(3)", method="REML").fit(X_conc, y_conc)
+    assert np.allclose(m_conc.predict(X_conc), r["conc"]["fit"], atol=1e-3)
+    assert np.isclose(m_conc.edf_, r["conc"]["edf"], atol=2e-3)
+    assert np.isclose(m_conc.scale_, r["conc"]["sig2"], rtol=1e-3)
+    assert np.allclose(m_conc.statistics_["f_stat_per_term"][:3], r["conc"]["F"], rtol=5e-3)
+    assert np.allclose(m_conc.statistics_["p_values_per_term"][:3], r["conc"]["p"], atol=1e-4)
+    assert np.isclose(m_conc.aic(), r["conc"]["aic"], atol=1e-2)
+
+    # 3. wood_re_test unsquared SVD rank & multi-RE / wide parity
+    X2 = np.column_stack([x0, x1])
+    m_te_sel = GAMCore("te(0, 1, bs='cr', k=4)", select=True, method="REML").fit(X2, y_te_lin)
+    assert np.allclose(m_te_sel.predict(X2), r["te_sel"]["fit"], atol=1e-3)
+    assert np.isclose(m_te_sel.statistics_["ref_df_per_term"][0], r["te_sel"]["refdf"], atol=1e-6)
+    assert np.isclose(m_te_sel.statistics_["f_stat_per_term"][0], r["te_sel"]["F"], rtol=5e-3)
+    assert np.isclose(m_te_sel.statistics_["p_values_per_term"][0], r["te_sel"]["p"], atol=1e-6)
+
+    Xg_col = np.column_stack([g_col.astype(float), g_col.astype(float)])
+    m_col = GAMCore("s(0, bs='re') + s(1, bs='re')", method="REML").fit(Xg_col, y_col)
+    assert np.allclose(m_col.statistics_["ref_df_per_term"], r["re_col"]["refdf"], atol=1e-6)
+    assert np.allclose(m_col.statistics_["f_stat_per_term"], r["re_col"]["F"], rtol=5e-3)
+    assert np.allclose(m_col.statistics_["p_values_per_term"], r["re_col"]["p"], atol=1e-4)
+
+    m_cc_n = GAMCore("s(0, bs='cc', k=6)", method="REML").fit(x0, y_noise)
+    assert np.isclose(m_cc_n.statistics_["ref_df_per_term"][0], r["cc_noise"]["refdf"], atol=1e-6)
+    assert np.isclose(m_cc_n.statistics_["f_stat_per_term"][0], r["cc_noise"]["F"], rtol=5e-3, atol=1e-4)
+    assert np.isclose(m_cc_n.statistics_["p_values_per_term"][0], r["cc_noise"]["p"], atol=1e-4)
+
+    X_wide = np.column_stack([g_w6.astype(float), X_w6])
+    m_wide = GAMCore("s(0, bs='re') + " + " + ".join(f"l({j})" for j in range(1, 7)), method="REML").fit(X_wide, y_w6)
+    assert np.isclose(m_wide.statistics_["ref_df_per_term"][0], r["wide"]["refdf"], atol=1e-6)
+
+    # 4. Varying-coefficient s(..., bs='re', by=...) and 3D te(re, cr, cr) parity + plot_decomposition
+    X_re_by = np.column_stack([g_re.astype(float), by_bin])
+    m_re_by = GAMCore("s(0, bs='re', by=1)", method="REML").fit(X_re_by, y_re_by)
+    assert np.allclose(m_re_by.predict(X_re_by), r["re_by"]["fit"], atol=1e-4)
+    assert np.isclose(m_re_by.statistics_["f_stat_per_term"][0], r["re_by"]["F"], rtol=5e-3)
+    assert np.isclose(m_re_by.statistics_["p_values_per_term"][0], r["re_by"]["p"], atol=1e-4)
+    fig_rb, ax_rb = m_re_by.plot_decomposition(X_re_by, y_re_by)
+    bar_heights = [p.get_height() for p in ax_rb[1].patches]
+    assert np.allclose(bar_heights, r["re_by"]["bars"], atol=1e-4)
+    plt.close(fig_rb)
+
+    X_3d = np.column_stack([(g_re % 3).astype(float), x0, x1])
+    m_3d = GAMCore("te(0, 1, 2, bs=['re', 'cr', 'cr'], k=[3, 4, 4])", method="REML").fit(X_3d, y_3d)
+    assert np.allclose(m_3d.predict(X_3d), r["te3d"]["fit"], atol=1e-4)
+    assert np.isclose(m_3d.edf_, r["te3d"]["edf"], atol=1e-3)
+    assert np.isclose(m_3d.statistics_["edof_aic"], r["te3d"]["edf2"], atol=5e-4)
+    assert np.isclose(m_3d.aic(), r["te3d"]["aic"], atol=1e-3)
+    assert np.isclose(
+        m_3d.statistics_["f_stat_per_term"][0] * m_3d.statistics_["ref_df_per_term"][0],
+        r["te3d"]["F"] * r["te3d"]["refdf"],
+        rtol=1e-3,
+    )
+    assert np.isclose(m_3d.statistics_["p_values_per_term"][0], r["te3d"]["p"], atol=1e-6)
+    X_3d_str = np.empty((n, 3), dtype=object)
+    X_3d_str[:, 0] = np.array(["a", "b", "c"])[g_re % 3]
+    X_3d_str[:, 1:] = X2
+    m_3d_str = GAMCore("te(0, 1, 2, bs=['re', 'cr', 'cr'], k=[3, 4, 4])", method="REML").fit(X_3d_str, y_3d)
+    fig_3d, ax_3d = m_3d_str.plot_decomposition(X_3d_str, y_3d, n_grid=30)
+    assert np.max(np.abs(ax_3d[1].lines[0].get_ydata())) > 0.1
+    plt.close(fig_3d)
+
+    # Review fix 1a: numeric-coded re in 3D te projects along first non-re numeric column and matches R slice
+    fig_3d_num, ax_3d_num = m_3d.plot_decomposition(X_3d, y_3d, n_grid=30)
+    assert ax_3d_num[1].get_xlabel() == "x[1] (projection)"
+    assert np.allclose(ax_3d_num[1].lines[0].get_ydata(), r["te3d"]["slice"], atol=1e-4)
+    plt.close(fig_3d_num)
+
+    # Review fix 1b: all-re 3D te fits, tests, and bar-plots vs R mgcv
+    X_all_re = np.column_stack([g0_s, g1_s, g2_s]).astype(object)
+    m_all_re = GAMCore("te(0, 1, 2, bs=['re', 're', 're'])", method="REML").fit(X_all_re, y_all_re)
+    assert np.allclose(m_all_re.predict(X_all_re), r["all_re"]["fit"], atol=1e-5)
+    assert np.isclose(m_all_re.edf_, r["all_re"]["edf"], atol=1e-4)
+    assert np.isclose(m_all_re.statistics_["edof_aic"], r["all_re"]["edf2"], atol=1e-4)
+    assert np.isclose(m_all_re.aic(), r["all_re"]["aic"], atol=1e-4)
+    assert np.isclose(m_all_re.statistics_["f_stat_per_term"][0], r["all_re"]["F"], rtol=1e-4)
+    assert np.isclose(m_all_re.statistics_["p_values_per_term"][0], r["all_re"]["p"], atol=1e-5)
+    fig_ar, ax_ar = m_all_re.plot_decomposition(X_all_re, y_all_re, n_grid=30)
+    assert ax_ar[1].get_xlabel() == "x[0] (projection)"
+    assert np.allclose([p.get_height() for p in ax_ar[1].patches], r["all_re"]["bars"], atol=1e-4)
+    plt.close(fig_ar)
+
+    # Review fix 4: tighter _psum_chisq tolerances preserve small p-value precision vs R mgcv & exact chi2
+    from scipy import stats
+    from magli.wood._tests import _psum_chisq
+
+    assert abs(_psum_chisq(50.0, np.ones(5), np.ones(5)) - float(stats.chi2.sf(50.0, 5))) < 5e-10
+    m_cc_sm = GAMCore("s(0, bs='cc', k=6)", method="REML").fit(x0, y_cc_small)
+    assert np.isclose(m_cc_sm.statistics_["f_stat_per_term"][0], r["cc_small_p"]["F"], rtol=1e-3)
+    assert np.isclose(m_cc_sm.statistics_["p_values_per_term"][0], r["cc_small_p"]["p"], atol=1e-6)
+
+    # 5 & 6. 12-term Wood GAM: _psum_chisq + _edf2_per_coef parity vs R mgcv
+    f12 = " + ".join(f"s({j}, bs='cr', k=8)" for j in range(12))
+    m12 = GAMCore(f12, method="REML").fit(X12, y12)
+    assert np.allclose(m12.predict(X12), r["m12"]["fit"], atol=1e-3)
+    assert np.isclose(m12.edf_, r["m12"]["edf"], atol=1e-3)
+    assert np.isclose(m12.statistics_["edof_aic"], r["m12"]["edf2"], atol=1e-3)
+    assert np.isclose(m12.aic(), r["m12"]["aic"], atol=2e-3)
+    assert np.allclose(m12.statistics_["f_stat_per_term"], r["m12"]["F"], rtol=1e-2)
+    assert np.allclose(m12.statistics_["p_values_per_term"], r["m12"]["p"], atol=1e-3)
+
+    # 10. _validate_xyw numeric fast-path still rejects NaN/inf
+    X_bad = X2.copy()
+    X_bad[3, 1] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        GAMCore("s(0) + s(1)").fit(X_bad, y_noise)
+    X_int = np.column_stack([np.arange(n), g_re])
+    assert X_int.dtype.kind == "i"
+    m_int = GAMCore("s(0, bs='cr', k=6) + f(1)").fit(X_int, y_sig)
+    X_uint = X_int.astype(np.uint8)
+    assert X_uint.dtype.kind == "u"
+    m_uint = GAMCore("s(0, bs='cr', k=6) + f(1)").fit(X_uint, y_sig)
+    assert np.allclose(m_int.predict(X_int), r["m_int"]["fit"], atol=1e-4)
+    assert np.isclose(m_int.edf_, r["m_int"]["edf"], atol=5e-4)
+    assert np.isclose(m_int.statistics_["edof_aic"], r["m_int"]["edf2"], atol=1e-3)
+    assert np.isclose(m_int.aic(), r["m_int"]["aic"], atol=1e-3)
+    assert np.isclose(m_int.statistics_["f_stat_per_term"][0], r["m_int"]["F"], rtol=1e-3)
+    assert np.isclose(m_int.statistics_["p_values_per_term"][0], r["m_int"]["p"], atol=1e-4)
+    assert np.allclose(m_uint.predict(X_uint), m_int.predict(X_int), atol=1e-12)
+
+
+
 

@@ -1,6 +1,19 @@
 Changelog
 =========
 
+Version 2.3.2
+-------------
+*Released 2026-12-18*
+
+* **Wood Numerical Parity & Performance**:
+  - Rescaled ``wood_test_stat`` eigenvalues by ``ev[0]`` to prevent ``NaN``/``inf`` overflow on zero or tiny-scale (``1e-150``–``1e-155``) responses.
+  - Switched ``wood_re_test`` eigenvalue computation to the unsquared ``L_R @ (Vp[:, start:end] @ Rm.T) / scale`` SVD factor, removed the unused ``Ve`` parameter from ``wood_re_test`` and ``_compute_term_tests``, and sped up ``_psum_chisq`` by collapsing duplicate weights with scalar ``math`` while keeping ``epsabs=1e-12, epsrel=1e-10``.
+  - Replaced the finite-difference REML Hessian and ``O(m^2 p^3)`` ``Vb_corr`` loop in ``_edf2_per_coef`` with the exact analytical ``(rho, log phi)`` REML Hessian (including ``d2logS`` in ``_overlap_log_det_and_grad``), ``O(m p^3)`` ``np.tensordot``, and R ``mgcv``-matching parametric-first Cholesky ordering.
+* **Eilers, Plotting, Validation & CI**:
+  - Added ``_solve_constrained_grid`` (cached ``RtR`` Cholesky IRLS with non-finite guard and single SVD fallback) to accelerate shape-constrained Eilers ``gridsearch()``.
+  - Fixed ``plot_gamcore_decomposition()`` for ``s(..., bs='re', by=...)`` (evaluating at ``by=1.0``), 3D+ ``te()`` projections with numeric or string ``re`` margins, and all-``re`` 3D+ tensors.
+  - Added zero-scan integer and vectorized float fast paths in ``_validate_xyw``, fixed ``examples/12_concrete_demo.py`` selective gridsearch ``lam_grids``, added a CI example smoke-test step in ``.github/workflows/test.yml``, and expanded R ``mgcv`` and Eilers regression tests.
+
 Version 2.3.1
 -------------
 *Released 2026-12-17*

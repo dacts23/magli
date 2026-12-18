@@ -472,6 +472,78 @@ def test_solve_pirls_direct():
             assert np.allclose((X.T @ X + P + ridge * np.eye(k + 1)) @ beta, X.T @ y, atol=1e-8)
 
 
+def test_audit8_constrained_gridsearch_and_tiny_scale():
+    """Verify Cholesky constrained gridsearch parity/determinism and tiny-scale eilers F-test."""
+    import warnings
+
+    rng = np.random.default_rng(42)
+    n = 150
+    X = np.column_stack([rng.uniform(0.0, 1.0, n), rng.uniform(0.0, 1.0, n)])
+    y = 2.0 * np.log1p(5.0 * X[:, 0]) - 1.5 * X[:, 1] ** 2 + rng.normal(0.0, 0.2, n)
+
+    f = "s(0, constraint='mono_inc') + s(1, constraint='concave')"
+    m1 = GAMCore(f).gridsearch(X, y, lam=[0.1, 1.0, 10.0], n_splines=[7, 10], n_jobs=1)
+    m2 = GAMCore(f).gridsearch(X, y, lam=[0.1, 1.0, 10.0], n_splines=[7, 10], n_jobs=2)
+    assert np.allclose(m1.coef_, m2.coef_, atol=1e-12)
+    assert np.isclose(m1.statistics_["GCV"], m2.statistics_["GCV"], rtol=1e-12)
+
+    m_ref = GAMCore(
+        f"s(0, n_splines={m1._terms[0].n_splines}, lam={m1._terms[0].lam}, constraint='mono_inc') + "
+        f"s(1, n_splines={m1._terms[1].n_splines}, lam={m1._terms[1].lam}, constraint='concave')"
+    ).fit(X, y)
+    assert np.allclose(m1.coef_, m_ref.coef_, atol=1e-10)
+    assert np.isclose(m1.statistics_["GCV"], m_ref.statistics_["GCV"], rtol=1e-10)
+
+    # Tiny-scale signal no longer produces NaN F-statistic in wood_test_stat
+    x = np.linspace(0.0, 1.0, 50)
+    y_sig = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 50)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        m_unit = LinGAM(n_splines=8, lam=0.1).fit(x, y_sig)
+        m_tiny = LinGAM(n_splines=8, lam=0.1).fit(x, y_sig * 1e-155)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert np.isfinite(m_tiny.statistics_["f_stat_per_term"][0])
+    assert np.isclose(m_tiny.statistics_["f_stat_per_term"][0], m_unit.statistics_["f_stat_per_term"][0], rtol=1e-6)
+    assert np.isclose(m_tiny.statistics_["p_values_per_term"][0], m_unit.statistics_["p_values_per_term"][0], atol=1e-6)
+
+    # Ill-conditioned collinear constrained gridsearch & non-finite Cholesky fallback parity with SVD
+    from magli.eilers._gam import (
+        _assemble_penalty_from_bases,
+        _precompute_penalty_bases,
+        _solve_constrained,
+        _solve_constrained_grid,
+    )
+
+    x_ill = rng.uniform(0.0, 1.0, 120)
+    X_ill = np.column_stack([x_ill, x_ill + rng.normal(0.0, 1e-3, 120)])
+    y_ill = np.sin(2.0 * np.pi * x_ill) + rng.normal(0.0, 0.1, 120)
+    eg_ill = GAMCore("s(0, n_splines=15, constraint='mono_inc') + s(1, n_splines=15)").fit(X_ill, y_ill)
+    X_d = eg_ill._build_model_matrix(X_ill)
+    Q_ill, R_ill = np.linalg.qr(X_d)
+    qty_ill = Q_ill.T @ y_ill
+    RtR_ill, Rt_qty_ill = R_ill.T @ R_ill, R_ill.T @ qty_ill
+    bases_ill, m_ill = _precompute_penalty_bases(eg_ill._terms, True)
+    slices_ill = [b[1] for b in bases_ill]
+    P_ill, B_ill = np.zeros((m_ill, m_ill)), np.empty((m_ill, m_ill))
+    for lam_val in (1e-4, 1.0, 1e8, 1e14):
+        _assemble_penalty_from_bases(bases_ill, (lam_val, lam_val), m_ill, out=P_ill)
+        c_g, edf_g = _solve_constrained_grid(R_ill, RtR_ill, Rt_qty_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True, B_ill)
+        c_s, U1_s, _, _ = _solve_constrained(R_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True)
+        assert np.allclose(X_d @ c_g, X_d @ c_s, atol=5e-5)
+        assert np.allclose(c_g, c_s, atol=1e-3)
+        assert np.isclose(edf_g, float(np.sum(U1_s**2)), atol=5e-4)
+
+    # Non-finite Cholesky output triggers single-path SVD fallback cleanly
+    c_fb, edf_fb = _solve_constrained_grid(
+        R_ill, RtR_ill, np.full_like(Rt_qty_ill, np.nan), qty_ill,
+        P_ill, eg_ill._terms, slices_ill, True, B_ill,
+    )
+    c_s, U1_s, _, _ = _solve_constrained(R_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True)
+    assert np.all(np.isfinite(c_fb)) and np.allclose(c_fb, c_s, atol=1e-12)
+    assert np.isclose(edf_fb, float(np.sum(U1_s**2)), atol=1e-12)
+
+
+
 
 
 

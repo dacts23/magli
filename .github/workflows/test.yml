@@ -31,6 +31,16 @@ jobs:
       - name: Run pytest
         run: pytest
 
+      - name: Smoke-test example scripts
+        if: matrix.python-version == '3.12'
+        env:
+          MPLBACKEND: Agg
+        run: |
+          for f in examples/*.py; do
+            echo "Running $f"
+            python "$f" > /dev/null
+          done
+
   docs:
     runs-on: ubuntu-latest
     steps:

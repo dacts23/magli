@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import warnings
 from typing import Tuple
 
@@ -40,18 +41,28 @@ def _psum_chisq(x: float, lam: np.ndarray, df: np.ndarray) -> float:
     if not np.isfinite(scale):
         return 0.0 if (x > 0.0 or np.any(lam < 0.0)) else 1.0
     lam, x = lam / scale, x / scale
+    u_lam, inv = np.unique(lam, return_inverse=True)
+    u_df = np.bincount(inv, weights=df)
+    pairs = list(zip(u_lam.tolist(), u_df.tolist()))
+    atan, log1p, sin, exp = math.atan, math.log1p, math.sin, math.exp
 
     def integrand(u: float) -> float:
-        theta = 0.5 * np.sum(df * np.arctan(lam * u)) - 0.5 * x * u
-        inv_rho = np.exp(-0.25 * np.sum(df * np.log1p((lam * u) ** 2)))
-        return np.sin(theta) * inv_rho / u if u > 0 else 0.5 * (np.sum(df * lam) - x)
+        if u == 0.0:
+            return 0.5 * (sum(d_j * l_j for l_j, d_j in pairs) - x)
+        theta = -0.5 * x * u
+        log_rho = 0.0
+        for l_j, d_j in pairs:
+            lu = l_j * u
+            theta += 0.5 * d_j * atan(lu)
+            log_rho += d_j * log1p(lu * lu)
+        return sin(theta) * exp(-0.25 * log_rho) / u
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         val, err = integrate.quad(integrand, 0.0, np.inf, limit=1000, epsabs=1e-12, epsrel=1e-10)
     if not np.isfinite(val) or not np.isfinite(err) or err > 1e-4:
         return _liu2(x, lam, df)
-    return float(np.clip(0.5 + val / np.pi, 0.0, 1.0))
+    return float(np.clip(0.5 + val / math.pi, 0.0, 1.0))
 
 
 def _mroot_t(A: np.ndarray) -> np.ndarray:
@@ -79,7 +90,6 @@ def wood_re_test(
     R: np.ndarray,
     S_total: np.ndarray,
     Vp: np.ndarray,
-    Ve: np.ndarray,
     scale: float,
     start: int,
     end: int,
@@ -92,7 +102,7 @@ def wood_re_test(
         cols = [j for j in range(p) if j < start or j >= end] + list(range(start, end))
         LRB = np.vstack([R, _mroot_t(S_total)])[:, cols]
         Rm = _tail_r(LRB, q)
-        Ve_m = 0.5 * (Ve[start:end, start:end] + Ve[start:end, start:end].T)
+        L_R = R
     else:
         keep = ~other_re_mask
         R1, R2 = R[:, keep], R[:, other_re_mask]
@@ -109,19 +119,22 @@ def wood_re_test(
         cols = list(np.where(~tk)[0]) + list(np.where(tk)[0])
         LRB = np.vstack([L @ R1, _mroot_t(S1)])[:, cols]
         Rm = _tail_r(LRB, q)
-        LRV = L @ (R @ Vp[:, start:end])
-        Ve_m = (LRV.T @ LRV) / scale if scale > 0.0 else np.zeros((q, q))
+        L_R = L @ R
 
     d = Rm @ coef[start:end]
     d_ss = float(np.sum(d**2))
     if scale <= 0.0:
         return (0.0, 1.0, float(q)) if d_ss == 0.0 else (float(np.inf), 0.0, float(q))
-    with np.errstate(over="ignore"):
+    with np.errstate(over="ignore", invalid="ignore"):
         stat = float(d_ss / scale)
-        M = (Rm @ Ve_m @ Rm.T) / scale
-    if not np.isfinite(stat):
+        if not np.isfinite(stat):
+            return float(np.inf), 0.0, float(q)
+        A_ev = (L_R @ (Vp[:, start:end] @ Rm.T)) / scale
+        if not np.all(np.isfinite(A_ev)):
+            return float(np.inf), 0.0, float(q)
+        ev = np.linalg.svd(A_ev, compute_uv=False) ** 2
+    if not np.all(np.isfinite(ev)):
         return float(np.inf), 0.0, float(q)
-    ev = np.maximum(np.linalg.eigvalsh(0.5 * (M + M.T))[::-1], 0.0)
     rank = int(np.sum(ev > ev[0] * np.finfo(float).eps ** 0.8)) if len(ev) and ev[0] > 0 else q
     if res_df > 0:
         k0 = max(1, int(round(res_df)))
@@ -146,6 +159,8 @@ def wood_test_stat(
     ev, U = ev[::-1], U[:, ::-1]
     if ev.size == 0 or ev[0] <= 0.0:
         return 0.0, 1.0, 0.0
+    ev_scale = float(ev[0])
+    ev = ev / ev_scale
     siv = np.where(U[0] == 0, 1.0, np.sign(U[0]))
     U = U * siv
 
@@ -178,7 +193,7 @@ def wood_test_stat(
         if k == 1:
             rank = 1.0
 
-    Rp = R @ p
+    Rp = (R @ p) / np.sqrt(ev_scale)
     with np.errstate(over="ignore"):
         d = float(np.sum((vec.T @ Rp) ** 2))
         d1 = float(np.sum((vec1.T @ Rp) ** 2))
