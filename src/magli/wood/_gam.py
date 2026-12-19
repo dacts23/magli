@@ -246,6 +246,10 @@ class GAMCore(_GAMBase):
             or (isinstance(t, _WoodSplineTerm) and t.bs != "re")
         ]
         if not all_smooth:
+            if n_splines_grids is not None:
+                raise ValueError(
+                    f"n_splines/k gridsearch requires at least one smooth term (got '{self.formula}')."
+                )
             self.gamma = gamma
             return self.fit(x_arr, y_arr, weights=w_arr)
 
@@ -263,6 +267,10 @@ class GAMCore(_GAMBase):
         smooth_set = set(all_smooth)
         smooth_indices = [i for i in selected if i in smooth_set]
         if not smooth_indices:
+            if n_splines_grids is not None:
+                raise ValueError(
+                    "search_terms did not select any smooth term for n_splines/k gridsearch."
+                )
             self.gamma = gamma
             return self.fit(x_arr, y_arr, weights=w_arr)
 

@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from scipy import linalg, optimize
 
-from .._base import _fit_summary_stats
+from .._base import _fit_summary_stats, _qr_compress
 from ._tests import wood_re_test, wood_test_stat
 
 def _edf2_per_coef(
@@ -112,7 +112,11 @@ def _setup_penalties(
     n_pens = len(S_list)
     sp_vals = [1.0] * n_pens
     free_indices: List[int] = []
-    if sp_fixed is not None and len(sp_fixed) == n_pens:
+    if sp_fixed is not None:
+        if len(sp_fixed) != n_pens:
+            raise ValueError(
+                f"sp_fixed length ({len(sp_fixed)}) must match number of penalties ({n_pens})."
+            )
         for idx, val in enumerate(sp_fixed):
             if val is not None:
                 sp_vals[idx] = float(val)
@@ -449,7 +453,7 @@ def _overlap_log_det_and_grad(
                     (c_s, low_s), np.eye(r_dim), check_finite=False
                 )
                 S_inv_rot = S_bal_inv / (d[:, None] * d[None, :])
-        except Exception:
+        except linalg.LinAlgError:
             ldS = None
             S_inv_rot = None
 
@@ -579,7 +583,7 @@ def _gcv_score_and_grad(
                 check_finite=False,
             )
             edf = float(np.sum(Z_Rt**2))
-        except Exception:
+        except linalg.LinAlgError:
             H_inv = linalg.cho_solve((c, lower), eye_p, check_finite=False)
             edf = float(np.sum(H_inv * RtR))
     else:
@@ -589,8 +593,8 @@ def _gcv_score_and_grad(
     scale_est = rss / max(n_obs - edf, 1)
     grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
     if raw_denom <= 1e-6:
+        score = 1e30 * (1.0 - raw_denom)
         if compute_grad and H_inv is not None and grad is not None:
-            score = 1e30 * (1.0 - raw_denom)
             H_RtR_H = (H_inv @ RtR) @ H_inv
             for k_i, idx in enumerate(free_indices):
                 s0, s1 = pen_bounds[idx]
@@ -598,8 +602,6 @@ def _gcv_score_and_grad(
                 lam_i = current_sp[idx]
                 dedf = -lam_i * float(np.sum(H_RtR_H[s0:s1, s0:s1] * sub))
                 grad[k_i] = 1e30 * gamma * dedf
-        else:
-            score = float(np.inf) if raw_denom <= 0.0 else (n_obs * rss) / (raw_denom**2)
     else:
         score = (n_obs * rss) / (raw_denom**2)
         if compute_grad and H_inv is not None and grad is not None:
@@ -726,18 +728,7 @@ def fit_wood_engine(
         y_w = y
         sp_fixed_norm = sp_fixed
 
-    if n > p:
-        R_aug = linalg.qr(
-            np.column_stack([X_w, y_w]), mode="r", check_finite=False
-        )[0]
-        R = R_aug[:p, :p]
-        qty = R_aug[:p, p]
-        ss_orth = float(R_aug[p, p] ** 2)
-    else:
-        Q, R = np.linalg.qr(X_w)
-        qty = Q.T @ y_w
-        r_orth = y_w - Q @ qty
-        ss_orth = float(r_orth @ r_orth)
+    R, qty, ss_orth = _qr_compress(X_w, y_w)
     RtR = R.T @ R
     Xty = R.T @ qty
 
@@ -848,7 +839,7 @@ def fit_wood_engine(
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef
-        except Exception:
+        except (linalg.LinAlgError, ValueError):
             edf2_per_coef = None
     if compute_inference and coef_slices is not None:
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
@@ -874,7 +865,12 @@ def fit_wood_engine(
             else float(np.inf)
         )
     else:
-        score_out = best_score * w_scale if np.isfinite(best_score) else best_score
+        gcv_denom = n_obs - gamma * total_edf
+        score_out = (
+            (n_obs * best_rss_out) / (gcv_denom**2)
+            if gcv_denom > 0.0
+            else float(np.inf)
+        )
         gcv_score = score_out
 
     return {

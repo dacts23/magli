@@ -9,13 +9,14 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.linalg import block_diag, cho_factor, cho_solve, qr, solve_triangular
+from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
 
 from .._base import (
     _GAMBase,
     _active_x,
     _fit_summary_stats,
     _iter_1d,
+    _qr_compress,
     _require_int,
     _require_nonneg_float,
     _validate_xyw,
@@ -129,13 +130,7 @@ class GAMCore(_GAMBase):
         else:
             X_w, y_w = X, y
 
-        if n > X_w.shape[1]:
-            p_w = X_w.shape[1]
-            R_aug = qr(np.column_stack([X_w, y_w]), mode="r", check_finite=False)[0]
-            R, qty = R_aug[:p_w, :p_w], R_aug[:p_w, p_w]
-        else:
-            Q, R = np.linalg.qr(X_w)
-            qty = Q.T @ y_w
+        R, qty, _ = _qr_compress(X_w, y_w)
         if any(
             isinstance(t, _SplineTerm) and t.has_shape_constraint
             for t in self._terms
@@ -374,6 +369,10 @@ class GAMCore(_GAMBase):
             for i, t in enumerate(self._terms)
             if i in search_idx and isinstance(t, (_SplineTerm, _TensorTerm))
         )
+        if n_nsp_slots == 0 or n_nsp_searched == 0:
+            raise ValueError(
+                "n_splines/k gridsearch requires at least one selected smooth term."
+            )
 
         is_nested_nsp = self._check_nonempty_nested(n_splines_grids, "n_splines_grids")
         if isinstance(n_splines_grids, np.ndarray) and n_splines_grids.ndim == 2:
@@ -579,16 +578,7 @@ class GAMCore(_GAMBase):
             X_k = self._hstack_terms(terms_copy, x, self.fit_intercept)
             if w_sqrt is not None:
                 X_k = X_k * w_sqrt[:, None]
-            if len(y_w) > X_k.shape[1]:
-                p_k = X_k.shape[1]
-                R_aug = qr(np.column_stack([X_k, y_w]), mode="r", check_finite=False)[0]
-                R, qty = R_aug[:p_k, :p_k], R_aug[:p_k, p_k]
-                ss_orth = float(R_aug[p_k, p_k] ** 2)
-            else:
-                Q, R = np.linalg.qr(X_k)
-                qty = Q.T @ y_w
-                r_orth = y_w - Q @ qty
-                ss_orth = float(np.dot(r_orth, r_orth))
+            R, qty, ss_orth = _qr_compress(X_k, y_w)
             RtR = R.T @ R
             Rt_qty = R.T @ qty
             bases_list, m = _precompute_penalty_bases(
@@ -645,7 +635,7 @@ class GAMCore(_GAMBase):
                             check_finite=False,
                         )
                         edf = float(np.sum(Z_Rt**2))
-                    except Exception:
+                    except np.linalg.LinAlgError:
                         B_fallback = RtR + P_buf
                         B_fallback.flat[:: m + 1] += 1e-8
                         coef, _, _, _ = np.linalg.lstsq(
@@ -802,7 +792,7 @@ def _solve_constrained_grid(
             check_finite=False,
         )
         return coef, float(np.sum(Z_Rt**2))
-    except Exception:
+    except np.linalg.LinAlgError:
         coef_fb, U1_fb, _, _ = _solve_constrained(
             R, qty, P, terms, coef_slices, fit_intercept,
             max_iter=max_iter, tol=tol, weight_scale=weight_scale,

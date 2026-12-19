@@ -16,6 +16,7 @@ test("standalone HTML uses relative application assets and data URLs", () => {
   for (const guide of ["foundations", "eilers", "wood"]) {
     assert.ok(app.includes(`data: "./data/${guide}.json"`));
   }
+  assert.ok(app.includes("escapeHtml(lesson.equation)"));
 });
 
 test("no-JavaScript fallback contains every lesson title and comprehension check", () => {

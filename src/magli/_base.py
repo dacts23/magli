@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy import stats
+from scipy import linalg, stats
 from scipy.spatial import cKDTree
 
 from ._plotting import plot_diagnostics as _plot_diagnostics_fn
@@ -81,6 +81,8 @@ def _validate_weights(
     """Validate and return 1D observation weights array, or None."""
     if weights is None:
         return None
+    if np.iscomplexobj(weights):
+        raise ValueError("weights must be real-valued, not complex.")
     w_raw = np.asarray(weights, dtype=float)
     if w_raw.ndim > 2 or (w_raw.ndim == 2 and w_raw.shape[1] != 1):
         raise ValueError(
@@ -98,6 +100,21 @@ def _validate_weights(
     return w
 
 
+def _validate_y(y: ArrayLike) -> np.ndarray:
+    """Validate and return 1D finite real response array."""
+    if np.iscomplexobj(y):
+        raise ValueError("Input data must be real-valued, not complex.")
+    y_raw = np.asarray(y, dtype=float)
+    if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
+        raise ValueError(
+            f"y must be 1D (or column vector of shape (n, 1)), got shape {y_raw.shape}."
+        )
+    y_arr = y_raw.ravel()
+    if not np.all(np.isfinite(y_arr)):
+        raise ValueError("Input data contains NaN or infinity.")
+    return y_arr
+
+
 def _validate_xyw(
     x: ArrayLike, y: ArrayLike, weights: Optional[ArrayLike] = None
 ) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
@@ -111,6 +128,8 @@ def _validate_xyw(
         raise ValueError("Input x must be non-empty.")
     if x_arr.dtype.kind in ("i", "u"):
         pass
+    elif x_arr.dtype.kind == "c":
+        raise ValueError("Input data must be real-valued, not complex.")
     elif x_arr.dtype.kind == "f":
         if not np.all(np.isfinite(x_arr)):
             raise ValueError("Input data contains NaN or infinity.")
@@ -128,14 +147,7 @@ def _validate_xyw(
                 continue
             if not np.all(np.isfinite(col_float)):
                 raise ValueError("Input data contains NaN or infinity.")
-    y_raw = np.asarray(y, dtype=float)
-    if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
-        raise ValueError(
-            f"y must be 1D (or column vector of shape (n, 1)), got shape {y_raw.shape}."
-        )
-    y_arr = y_raw.ravel()
-    if not np.all(np.isfinite(y_arr)):
-        raise ValueError("Input data contains NaN or infinity.")
+    y_arr = _validate_y(y)
     if len(x_arr) != len(y_arr):
         raise ValueError(
             f"x length ({len(x_arr)}) must match y length ({len(y_arr)})."
@@ -168,6 +180,20 @@ def _kron_sum(penalties: List[np.ndarray]) -> np.ndarray:
     """Kronecker sum: sum_i I_0 kron ... kron P_i kron ... kron I_{d-1}."""
     total = int(np.prod([p.shape[0] for p in penalties]))
     return sum(_kron_blocks(penalties), np.zeros((total, total)))
+
+
+def _qr_compress(
+    X_w: np.ndarray, y_w: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Compress weighted (X_w, y_w) to (R, Q^T y_w, orthogonal residual SS)."""
+    n, p = X_w.shape
+    if n > p:
+        R_aug = linalg.qr(np.column_stack([X_w, y_w]), mode="r", check_finite=False)[0]
+        return R_aug[:p, :p], R_aug[:p, p], float(R_aug[p, p] ** 2)
+    Q, R = np.linalg.qr(X_w)
+    qty = Q.T @ y_w
+    r_orth = y_w - Q @ qty
+    return R, qty, float(np.dot(r_orth, r_orth))
 
 
 def _fit_summary_stats(
@@ -482,7 +508,11 @@ class _GAMBase:
         term_idx : int
             Zero-based index of the term in the model formula (e.g. 0 for the first term).
         x : array_like of shape (n_samples, n_features) or (n_samples,)
-            Evaluation data.
+            Evaluation data. For single-column terms (``s``, ``f``, ``l``), a
+            1D array sweeps that term's feature (pass a 2D row ``[[...]]`` to
+            evaluate a single observation). For multi-column terms (``te``,
+            ``ti``, or ``by=``), a 1D array of length ``n_features`` is treated
+            as a single observation row.
         se_fit : bool, default=False
             Whether to return standard error estimates for the term contribution.
 
@@ -974,11 +1004,22 @@ class _GAMBase:
         if subsample < 1 or n_rep < 1:
             raise ValueError("subsample and n_rep must be >= 1.")
         x_arr = self._reshape_x(x)
-        y_arr = np.asarray(y, dtype=float).ravel()
+        if np.iscomplexobj(y):
+            raise ValueError("Input data must be real-valued, not complex.")
+        y_raw = np.asarray(y, dtype=float)
+        if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
+            raise ValueError(
+                f"y must be 1D (or column vector of shape (n, 1)), got shape {y_raw.shape}."
+            )
+        y_arr = y_raw.ravel()
+        if not np.all(np.isfinite(y_arr)):
+            raise ValueError("Input data contains NaN or infinity.")
         if len(x_arr) != len(y_arr):
             raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
 
         rsd = y_arr - self.predict(x_arr)
+        if not np.all(np.isfinite(rsd)):
+            raise ValueError("Input data contains NaN or infinity.")
         rng = np.random.default_rng(seed)
         if len(rsd) > subsample:
             idx = rng.choice(len(rsd), size=subsample, replace=False)
@@ -1054,8 +1095,9 @@ class _GAMBase:
                         for r_i in range(n_rep):
                             rsdr = rng.permutation(rsd_sub)
                             ve[r_i] = np.mean((rsdr[:, None] - rsdr[ni]) ** 2) / 2.0
-                    p_val = float(np.mean(ve < v_obs))
-                    k_index = v_obs / ms_rsd if ms_rsd > 0.0 else float("nan")
+                    if np.isfinite(v_obs) and np.isfinite(ms_rsd) and ms_rsd > 0.0:
+                        p_val = float(np.mean(ve < v_obs))
+                        k_index = v_obs / ms_rsd
                 except (ValueError, TypeError):
                     pass
 

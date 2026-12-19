@@ -1258,3 +1258,217 @@ def test_audit9_fixes_vs_r():
     assert "threads" in EilersLinGAM.gridsearch.__doc__
     assert "processes" not in EilersLinGAM.gridsearch.__doc__
 
+
+def test_audit10_fixes_vs_r():
+    """Verify ponytail-audit fixes 1-11 against R mgcv on the exact edge-case configs."""
+    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.wood import LinGAM as WoodLinGAM, fit_wood_engine
+    from magli.wood._optimizer import _gcv_score_and_grad, _setup_penalties
+
+    rng = np.random.default_rng(10)
+    n = 80
+    x0 = np.linspace(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    cat = rng.integers(0, 3, n).astype(float)
+    y_2d = (
+        np.sin(2.0 * np.pi * x0)
+        + 0.6 * x1**2
+        + np.array([0.0, 0.4, -0.3])[cat.astype(int)]
+        + rng.normal(0.0, 0.15, n)
+    )
+    y_sin = np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.15, n)
+    X2 = np.column_stack([x0, x1])
+    X_cat = np.column_stack([x0, cat])
+    X_tp_small = x0[:6]
+    y_tp_small = y_sin[:6]
+    x_sat = np.linspace(0.0, 1.0, 6)
+    y_sat = np.sin(2.0 * np.pi * x_sat)
+    x_gcv = np.linspace(0.0, 1.0, 12)
+    y_gcv = np.sin(2.0 * np.pi * x_gcv) + rng.normal(0.0, 0.15, 12)
+    x_unsat = np.linspace(0.0, 1.0, 5)
+    y_unsat = np.sin(2.0 * np.pi * x_unsat)
+
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    r = run_r_gam(
+        f"""
+        suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+        d <- data.frame(x0=c({f(x0)}), x1=c({f(x1)}), g=factor(c({f(cat)})),
+                        y2=c({f(y_2d)}), ys=c({f(y_sin)}))
+        pack <- function(m) list(
+          fit=as.numeric(fitted(m)), edf=sum(m$edf), scale=m$sig2,
+          aic=AIC(m), score=as.numeric(m$gcv.ubre),
+          ncol_smooth=ncol(model.matrix(m)) - 1L
+        )
+        m_add <- gam(y2 ~ s(x0, bs="cr", k=6) + s(x1, bs="cr", k=6), data=d, method="REML")
+        nd_add <- data.frame(x0=0.5, x1=0.3)
+        pr_add_resp <- predict(m_add, newdata=nd_add)
+        pr_add_terms <- predict(m_add, newdata=nd_add, type="terms")
+
+        m_cat <- gam(y2 ~ s(x0, bs="cr", k=6) + g, data=d, method="REML")
+        nd_cat <- data.frame(x0=0.5, g=factor(1, levels=levels(d$g)))
+        pr_cat_resp <- predict(m_cat, newdata=nd_cat)
+        pr_cat_terms <- predict(m_cat, newdata=nd_cat, type="terms")
+
+        m_cc <- gam(ys ~ s(x0, bs="cc", k=8), data=d, method="REML")
+        m_cc12 <- gam(ys ~ s(x0, bs="cc", k=12), data=d, method="REML")
+        m_tp <- gam(ys ~ s(x0, bs="tp", k=8), data=d, method="REML")
+        m_ts <- gam(ys ~ s(x0, bs="ts", k=8), data=d, method="REML")
+        m_fix <- gam(ys ~ s(x0, bs="cr", k=8, sp=0.5), data=d, method="REML")
+        m_lin <- gam(ys ~ x0, data=d, method="REML")
+        m_kchk <- gam(ys ~ s(x0, bs="cr", k=8), data=d, method="REML")
+        kc <- unname(as.matrix(mgcv:::k.check(m_kchk, n.rep=400)))
+
+        d_small <- data.frame(x0=c({f(X_tp_small)}), y=c({f(y_tp_small)}))
+        m_small <- gam(y ~ s(x0, bs="tp", k=6), data=d_small, method="REML")
+
+        d_sat <- data.frame(x0=c({f(x_sat)}), y=c({f(y_sat)}))
+        m_sat_lin <- gam(y ~ s(x0, bs="cr", k=6, sp=1e6), data=d_sat, method="GCV.Cp", gamma=1.5)
+
+        d_gcv <- data.frame(x0=c({f(x_gcv)}), y=c({f(y_gcv)}))
+        m_gcv <- gam(y ~ s(x0, bs="cr", k=6), data=d_gcv, method="GCV.Cp", gamma=1.5)
+
+        d_us <- data.frame(x0=c({f(x_unsat)}), y=c({f(y_unsat)}))
+        m_us <- gam(y ~ s(x0, bs="cr", k=5, sp=0), data=d_us, method="GCV.Cp", gamma=1.4)
+
+        cat(toJSON(list(
+          add=c(pack(m_add), list(p1=as.numeric(pr_add_resp), pt=as.numeric(pr_add_terms))),
+          cat=c(pack(m_cat), list(p1=as.numeric(pr_cat_resp), pt=as.numeric(pr_cat_terms))),
+          cc=pack(m_cc), cc12=pack(m_cc12), tp=pack(m_tp), ts=pack(m_ts), fix=pack(m_fix), lin=pack(m_lin),
+          kchk=list(kprime=kc[1,1], edf=kc[1,2], k_index=kc[1,3]),
+          small=pack(m_small),
+          sat_lin=pack(m_sat_lin),
+          gcv=pack(m_gcv),
+          us_gcv=as.numeric(m_us$gcv.ubre),
+          us_edf=sum(m_us$edf)
+        ), digits=14, auto_unbox=TRUE))
+        """
+    )
+
+    # 1. check(): valid parity vs R mgcv:::k.check + reject NaN/inf/complex/2D y
+    m_kchk = WoodLinGAM(k=8, bs="cr").fit(x0, y_sin)
+    chk_ok = m_kchk.check(x0, y_sin, n_rep=400, seed=0)["terms"][0]
+    assert chk_ok["k_prime"] == r["kchk"]["kprime"]
+    assert np.isclose(chk_ok["edf"], r["kchk"]["edf"], atol=1e-3)
+    assert np.isclose(chk_ok["k_index"], r["kchk"]["k_index"], atol=1e-2)
+    for bad_x, bad_y in (
+        (x0, np.r_[np.nan, y_sin[1:]]),
+        (np.r_[np.nan, x0[1:]], y_sin),
+        (x0, np.r_[np.inf, y_sin[1:]]),
+        (x0, np.column_stack([y_sin, y_sin])),
+        (x0, y_sin + 1j),
+    ):
+        for m in (m_kchk, EilersLinGAM(k=8).fit(x0, y_sin)):
+            with pytest.raises(ValueError):
+                m.check(bad_x, bad_y)
+
+    # 2. partial_dependence() matches R mgcv for 2D single-row on univariate terms
+    # and 1D sweep semantics remain unambiguous for f() with len == n_features
+    m_add = GAMCore("s(0, bs='cr', k=6) + s(1, bs='cr', k=6)", method="REML").fit(X2, y_2d)
+    assert np.allclose(m_add.predict([0.5, 0.3]), [r["add"]["p1"]], atol=1e-4)
+    pd0 = m_add.partial_dependence(0, [[0.5, 0.3]])
+    pd1 = m_add.partial_dependence(1, [[0.5, 0.3]])
+    assert pd0.shape == (1,) and pd1.shape == (1,)
+    assert np.allclose([pd0[0], pd1[0]], r["add"]["pt"], atol=1e-4)
+
+    m_cat = GAMCore("s(0, bs='cr', k=6) + f(1, coding='dummy')", method="REML").fit(X_cat, y_2d)
+    assert np.allclose(m_cat.predict([0.5, 1.0]), [r["cat"]["p1"]], atol=1e-4)
+    pdc0 = m_cat.partial_dependence(0, [[0.5, 1.0]])
+    pdc1 = m_cat.partial_dependence(1, [[0.5, 1.0]])
+    assert pdc0.shape == (1,) and pdc1.shape == (1,)
+    assert np.allclose([pdc1[0], pdc0[0]], r["cat"]["pt"], atol=1e-4)  # mgcv lists parametric terms before smooths
+
+    # 1D array on single-column f(1) sweeps factor levels even when len == n_features
+    X_str = np.column_stack([x0, np.where(cat == 0, "a", np.where(cat == 1, "b", "c"))])
+    m_str = EilersCore("s(0, k=6) + f(1, coding='dummy')").fit(X_str, y_2d)
+    assert m_str.partial_dependence(1, ["a", "b"]).shape == (2,)
+    assert np.allclose(
+        m_str.partial_dependence(1, ["a", "b"]),
+        m_str.predict(np.array([[0.5, "a"], [0.5, "b"]], dtype=object), type="terms")[:, 1],
+        atol=1e-12,
+    )
+
+    # 3. fit_wood_engine() validates sp_fixed length and matches R mgcv when valid
+    m_fix = WoodLinGAM(k=8, bs="cr", sp=0.5).fit(x0, y_sin)
+    X_fix = m_fix._build_model_matrix(x0.reshape(-1, 1))
+    S_fix = np.zeros((X_fix.shape[1], X_fix.shape[1]))
+    S_fix[:-1, :-1] = m_fix._term.build_penalties()[0]
+    res_fix = fit_wood_engine(X_fix, y_sin, [S_fix], sp_fixed=[0.5], method="REML")
+    assert np.allclose(X_fix @ res_fix["coef"], r["fix"]["fit"], atol=1e-6)
+    with pytest.raises(ValueError, match="sp_fixed length"):
+        fit_wood_engine(X_fix, y_sin, [S_fix], sp_fixed=[0.5, 1.0], method="REML")
+
+    # 4. _validate_xyw rejects complex x, y, and weights
+    for Cls in (WoodLinGAM, EilersLinGAM):
+        with pytest.raises(ValueError, match="complex"):
+            Cls(k=5).fit(x0 + 1j * x1, y_sin)
+        with pytest.raises(ValueError, match="complex"):
+            Cls(k=5).fit(x0, y_sin + 1j)
+        with pytest.raises(ValueError, match="complex"):
+            Cls(k=5).fit(x0, y_sin, weights=np.ones(n) + 1j)
+
+    # 5. n_coefs matches smooth basis dimension (excluding intercept) on both LinGAMs vs R mgcv
+    m_cc = WoodLinGAM(k=8, bs="cc").fit(x0, y_sin)
+    m_tp = WoodLinGAM(k=8, bs="tp").fit(x0, y_sin)
+    m_ts = WoodLinGAM(k=8, bs="ts").fit(x0, y_sin)
+    assert m_cc.n_coefs == m_cc._term.n_coefs == r["cc"]["ncol_smooth"]
+    assert m_tp.n_coefs == m_tp._term.n_coefs == r["tp"]["ncol_smooth"]
+    assert EilersLinGAM(k=8, constraint="periodic").fit(x0, y_sin).n_coefs == 5
+    # Mutating n_splines resets n_coefs immediately, and refitting matches R mgcv k=12
+    m_cc.n_splines = 12
+    assert m_cc.n_coefs == 12
+    m_cc.fit(x0, y_sin)
+    assert m_cc.n_coefs == m_cc._term.n_coefs == r["cc12"]["ncol_smooth"]
+    assert np.allclose(m_cc.predict(x0), r["cc12"]["fit"], atol=1e-4)
+    assert np.isclose(m_cc.edf_, r["cc12"]["edf"], atol=1e-3)
+    assert np.isclose(m_cc.scale_, r["cc12"]["scale"], rtol=1e-3)
+    assert np.isclose(m_cc.aic(), r["cc12"]["aic"], atol=1e-3)
+
+    # 6. Householder _wood_qt and narrow excepts preserve tp/ts/small-n parity vs R mgcv
+    for m_obj, ref in ((m_tp, r["tp"]), (m_ts, r["ts"])):
+        assert np.allclose(m_obj.predict(x0), ref["fit"], atol=1e-4)
+        assert np.isclose(m_obj.edf_, ref["edf"], atol=1e-3)
+        assert np.isclose(m_obj.scale_, ref["scale"], rtol=1e-3)
+        assert np.isclose(m_obj.aic(), ref["aic"], atol=1e-3)
+    m_small = WoodLinGAM(k=6, bs="tp", method="REML").fit(X_tp_small, y_tp_small)
+    assert np.allclose(m_small.predict(X_tp_small), r["small"]["fit"], atol=1e-4)
+    assert np.isclose(m_small.edf_, r["small"]["edf"], atol=1e-3)
+    assert np.isclose(m_small.scale_, r["small"]["scale"], rtol=1e-3)
+
+    # 7. gridsearch() rejects explicit n_splines/k when no smooth terms are selected
+    with pytest.raises(ValueError, match="smooth term"):
+        EilersCore("l(0) + l(1)").gridsearch(X2, y_2d, n_splines=[4, 6])
+    with pytest.raises(ValueError, match="smooth term"):
+        GAMCore("l(0)").gridsearch(x0, y_sin, k=[4, 6])
+    with pytest.raises(ValueError, match="smooth term"):
+        GAMCore("s(0, bs='cr', k=6) + l(1)").gridsearch(X2, y_2d, search_terms=[1], k=[4, 6])
+    m_lin = GAMCore("l(0)").gridsearch(x0, y_sin)
+    assert np.allclose(m_lin.predict(x0), r["lin"]["fit"], atol=1e-6)
+
+    # 8. _gcv_score_and_grad barrier matches with/without grad; final GCV matches R mgcv
+    pen_b = _setup_penalties([np.diag([0.0, 1.0, 1.0])], None, 3)
+    s_grad, _, _, _, _ = _gcv_score_and_grad(
+        np.eye(3), np.eye(3), np.ones(3), np.ones(3), 1.0, 3, 1.4, [1.0],
+        None, False, np.eye(3), pen_b, np.eye(3), compute_grad=True,
+    )
+    s_nograd, _, _, _, _ = _gcv_score_and_grad(
+        np.eye(3), np.eye(3), np.ones(3), np.ones(3), 1.0, 3, 1.4, [1.0],
+        None, False, np.eye(3), pen_b, np.eye(3), compute_grad=False,
+    )
+    assert s_grad == s_nograd and np.isfinite(s_grad)
+
+    m_gcv = WoodLinGAM(k=6, bs="cr", method="GCV", gamma=1.5).fit(x_gcv, y_gcv)
+    assert np.allclose(m_gcv.predict(x_gcv), r["gcv"]["fit"], atol=1e-4)
+    assert np.isclose(m_gcv.edf_, r["gcv"]["edf"], atol=1e-3)
+    assert np.isclose(m_gcv.statistics_["GCV"], r["gcv"]["score"], rtol=1e-3)
+
+    # Intentional barrier: when n <= gamma*k, magli avoids mgcv's degenerate 0/(-neg)^2 interpolation
+    m_sat = WoodLinGAM(k=6, bs="cr", method="GCV", gamma=1.5).fit(x_sat, y_sat)
+    assert np.allclose(m_sat.predict(x_sat), r["sat_lin"]["fit"], atol=1e-3)
+    assert np.isclose(m_sat.edf_, r["sat_lin"]["edf"], atol=1e-2)
+    assert np.isclose(m_sat.statistics_["GCV"], r["sat_lin"]["score"], rtol=1e-3)
+
+    m_us = WoodLinGAM(k=5, bs="cr", sp=0.0, method="GCV", gamma=1.4).fit(x_unsat, y_unsat)
+    assert np.isclose(m_us.edf_, r["us_edf"], atol=1e-6)
+    assert not np.isfinite(m_us.statistics_["GCV"])
+
+

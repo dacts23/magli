@@ -1,6 +1,20 @@
 Changelog
 =========
 
+Version 2.3.6
+-------------
+*Released 2026-12-18*
+
+* **Audit & Review Fixes**:
+  - Extracted shared ``_validate_y()`` helper and rejected complex, non-1D/``(n, 1)``, and non-finite inputs in ``_validate_xyw()`` and ``_GAMBase.check()``; guarded ``check()`` against non-finite ``v_obs`` / ``ms_rsd`` so ``NaN`` never produces ``p_value = 0.0``.
+  - Validated ``sp_fixed`` length in ``fit_wood_engine()`` instead of silently ignoring mismatched lengths.
+  - Aligned ``magli.wood.LinGAM.n_coefs`` with ``magli.eilers.LinGAM.n_coefs`` (smooth basis columns only, excluding intercept), reset ``_term.n_coefs = 0`` when mutating ``n_splines``, and updated ``examples/15_eilers_basis_decomposition_plots.py``.
+  - Rejected explicit ``n_splines``/``k`` in ``gridsearch()`` when no smooth terms are selected across both backends.
+  - Made ``_gcv_score_and_grad()`` return the same finite barrier with and without gradients when ``n - gamma * edf <= 1e-6``, and report exact ``GCV`` (or ``inf`` when ``<= 0``) in the final fit statistics.
+  - Extracted shared ``_qr_compress()`` helper across ``eilers/_gam.py`` and ``wood/_optimizer.py``, narrowed broad ``except Exception:`` handlers to ``LinAlgError`` (and ``ValueError`` in ``_edf2_per_coef``), and escaped ``lesson.equation`` in ``docs/_extra/dashboard/app.mjs``.
+  - Documented ``partial_dependence()`` 1D sweep semantics for single-column terms vs. single-row multi-column terms.
+  - Added ``test_audit10_fixes_vs_r`` verifying edge cases directly against R ``mgcv`` 1.9-4 and an escaping check in ``tests/dashboard_static.test.mjs``.
+
 Version 2.3.5
 -------------
 *Released 2026-12-18*

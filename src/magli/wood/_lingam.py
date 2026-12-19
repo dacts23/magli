@@ -128,6 +128,7 @@ class LinGAM(GAMCore):
         if val != self._term.k:
             self.coef_ = None
             self._term._Z = None
+            self._term.n_coefs = 0
         self._term.k = val
         self._term_configs[0]["kwargs"]["k"] = val
 
@@ -156,8 +157,8 @@ class LinGAM(GAMCore):
 
     @property
     def n_coefs(self) -> int:
-        """Effective number of model coefficients (smooth + intercept)."""
-        return len(self.coef_) if self.coef_ is not None else self.n_splines
+        """Effective number of smooth basis coefficients (after constraints once fitted)."""
+        return self._term.n_coefs if self._term.n_coefs else self.n_splines
 
     @property
     def design_matrix_(self) -> Optional[np.ndarray]:

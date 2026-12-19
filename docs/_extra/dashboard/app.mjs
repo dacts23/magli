@@ -315,7 +315,7 @@ function lessonMarkup(guide, lessons, lesson, completed) {
       </section>
       <section class="explanation-card"><p class="eyebrow">Read the intuition step by step</p><h2>What is happening?</h2><div class="reading-column">${renderExplanation(lesson.explanation)}</div></section>
       <div class="lesson-details">
-        <section class="equation-card"><p class="eyebrow">Now connect the symbols</p><h2>The same idea as an equation</h2>${equationReading}<div class="equation">\\[${lesson.equation}\\]</div><h3>Symbols &amp; key terms</h3><dl class="symbol-list">${lesson.symbols.map((item) => `<div><dt>${escapeHtml(item.symbol)}</dt><dd>${escapeHtml(item.meaning)}</dd></div>`).join("")}</dl>${workedExample}</section>
+        <section class="equation-card"><p class="eyebrow">Now connect the symbols</p><h2>The same idea as an equation</h2>${equationReading}<div class="equation">\\[${escapeHtml(lesson.equation)}\\]</div><h3>Symbols &amp; key terms</h3><dl class="symbol-list">${lesson.symbols.map((item) => `<div><dt>${escapeHtml(item.symbol)}</dt><dd>${escapeHtml(item.meaning)}</dd></div>`).join("")}</dl>${workedExample}</section>
         <section class="code-card"><div class="code-head"><div><p class="eyebrow">In magli</p><h2>The corresponding code</h2></div><button class="copy-button" id="copy-code" type="button">Copy</button></div><pre><code id="lesson-code">${escapeHtml(lesson.code)}</code></pre><p class="visual-note">The visual uses real generated output from this workflow. Read the code after the picture makes sense.</p></section>
       </div>
       ${checksMarkup(lesson, done)}

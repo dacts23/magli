@@ -226,7 +226,7 @@ wood_model = WoodLinGAM(k=10, bs="ps")
 wood_model.fit(x, y)
 
 X_em = model._build_model_matrix(x_grid.reshape(-1, 1))[:, :model.n_coefs]
-X_wd = wood_model._build_model_matrix(x_grid.reshape(-1, 1))[:, :wood_model._term.n_coefs]
+X_wd = wood_model._build_model_matrix(x_grid.reshape(-1, 1))[:, :wood_model.n_coefs]
 
 fig6, (ax_top, ax_bot) = plt.subplots(2, 1, figsize=(12, 7), sharex=True)
 
