@@ -367,16 +367,19 @@ class GAMCore(_GAMBase):
         if best_model is not None:
             best_model._fit_compiled(x_arr, y_arr, w_arr, compute_inference=True)
             self.gamma = gamma
-            self.n_features_in_ = best_model.n_features_in_
-            self._term_configs = best_model._term_configs
-            self._terms = best_model._terms
-            self._coef_slices = best_model._coef_slices
-            self.coef_ = best_model.coef_
-            self.statistics_ = best_model.statistics_
-            self._design_matrix_ = best_model._design_matrix_
+            self._adopt_fit(best_model)
             return self
 
         raise ValueError(f"All gridsearch candidates failed; last error: {last_err}") from last_err
+
+    def _adopt_fit(self, other: "GAMCore") -> None:
+        self.n_features_in_ = other.n_features_in_
+        self._term_configs = other._term_configs
+        self._terms = other._terms
+        self._coef_slices = other._coef_slices
+        self.coef_ = other.coef_
+        self.statistics_ = other.statistics_
+        self._design_matrix_ = other._design_matrix_
 
     def plot_decomposition(
         self,

@@ -380,7 +380,8 @@ def instantiate_wood_terms(
             constraint_val = kw.pop("constraint", None)
             if constraint_val == "periodic" and bs_val not in ("cc", "cp"):
                 bs_val = "cc"
-            k_val = _pop_alias(kw, "k", "n_splines", 10)
+            k_val = _pop_alias(kw, "k", "n_splines")
+            k_val = 10 if k_val is None else k_val
             sp_val = _pop_alias(kw, "sp", "lam", None)
             by_val = kw.pop("by", None)
             absorb = True
@@ -406,7 +407,8 @@ def instantiate_wood_terms(
             )
         elif kind in ("te", "ti"):
             bs_val = kw.pop("bs", "cr")
-            k_val = _pop_alias(kw, "k", "n_splines", 5)
+            k_val = _pop_alias(kw, "k", "n_splines")
+            k_val = 5 if k_val is None else k_val
             sp_val = _pop_alias(kw, "sp", "lam", None)
             by_val = kw.pop("by", None)
             absorb = True

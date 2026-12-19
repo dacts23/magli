@@ -1126,5 +1126,135 @@ def test_audit8_fixes_vs_r():
     assert np.allclose(m_uint.predict(X_uint), m_int.predict(X_int), atol=1e-12)
 
 
+def test_audit9_fixes_vs_r():
+    """Verify ponytail-audit fixes (check() zero-rsd, k=None defaults, eilers R-only QR & _term_configs, _adopt_fit) vs R mgcv."""
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.wood import LinGAM as WoodLinGAM
 
+    rng = np.random.default_rng(9)
+    n = 60
+    x0 = np.linspace(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    y_const = np.full(n, 3.0)
+    y_quad = x0**2
+    y_sin = np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.1, n)
+    y_2d = np.sin(2.0 * np.pi * x0) + np.cos(2.0 * np.pi * x1) + 0.5 * x0 * x1 + rng.normal(0.0, 0.1, n)
+    X2 = np.column_stack([x0, x1])
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+
+    script = f"""
+    suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+    d <- data.frame(x0=c({f(x0)}), x1=c({f(x1)}), yc=c({f(y_const)}), yq=c({f(y_quad)}), ys=c({f(y_sin)}), y2=c({f(y_2d)}))
+    pack <- function(m) list(fit=as.numeric(fitted(m)), edf=as.numeric(sum(m$edf)), sp=as.numeric(m$sp),
+                             scale=as.numeric(m$sig2), aic=as.numeric(AIC(m)))
+    m_s <- gam(ys ~ s(x0), data=d, method="REML")
+    m_te <- gam(y2 ~ te(x0, x1), data=d, method="REML")
+    m_q <- gam(yq ~ s(x0, k=10, sp=0), data=d, method="REML")
+    m_sin <- gam(ys ~ s(x0, bs="cr", k=10), data=d, method="REML")
+    m_ps0 <- gam(ys ~ s(x0, bs="ps", k=8, sp=0), data=d, method="REML")
+    m_const_reml_err <- tryCatch({{ gam(yc ~ s(x0, k=6), data=d, method="REML"); NULL }}, error=function(e) conditionMessage(e))
+    m_const_gcv <- gam(yc ~ s(x0, k=6), data=d, method="GCV.Cp")
+    out <- list(
+      def_s=pack(m_s),
+      def_te=pack(m_te),
+      quad=c(pack(m_q), list(kc=unname(as.matrix(mgcv:::k.check(m_q, n.rep=400))))),
+      sin_cr=c(pack(m_sin), list(kc=unname(as.matrix(mgcv:::k.check(m_sin, n.rep=400))))),
+      ps0=pack(m_ps0),
+      const_reml_err=m_const_reml_err,
+      const_gcv_kc=unname(as.matrix(mgcv:::k.check(m_const_gcv, n.rep=400)))
+    )
+    cat(toJSON(out, digits=14, auto_unbox=TRUE, null="null"))
+    """
+    r = run_r_gam(script)
+
+    # 1. check() on constant y returns nan (no false p=0 alarm); non-zero residual fits still match mgcv::k.check
+    m_wc = GAMCore("s(0, k=6)", method="REML").fit(x0, y_const)
+    c_wc = m_wc.check(x0, y_const, n_rep=400, seed=0)["terms"][0]
+    assert np.isnan(c_wc["k_index"]) and np.isnan(c_wc["p_value"])
+    m_wcg = GAMCore("s(0, k=6)", method="GCV.Cp").fit(x0, y_const)
+    c_wcg = m_wcg.check(x0, y_const, n_rep=400, seed=0)["terms"][0]
+    assert np.isnan(c_wcg["k_index"]) and np.isnan(c_wcg["p_value"])
+    m_ec = EilersLinGAM(n_splines=6).fit(x0, y_const)
+    c_ec = m_ec.check(x0, y_const, n_rep=400, seed=0)["terms"][0]
+    assert np.isnan(c_ec["k_index"]) and np.isnan(c_ec["p_value"])
+    # Exact zero-residual case (zero target)
+    m_z = EilersLinGAM(n_splines=6).fit(x0, np.zeros(n))
+    c_z = m_z.check(x0, np.zeros(n), n_rep=100, seed=0)["terms"][0]
+    assert np.isnan(c_z["k_index"]) and np.isnan(c_z["p_value"])
+    # Non-zero residual fits match R mgcv::k.check
+    m_q = GAMCore("s(0, k=10, sp=0)", method="REML").fit(x0, y_quad)
+    c_q = m_q.check(x0, y_quad, n_rep=400, seed=0)["terms"][0]
+    assert np.isclose(c_q["k_index"], r["quad"]["kc"][0][2], rtol=1e-6)
+    assert c_q["p_value"] == r["quad"]["kc"][0][3]
+    m_sin = GAMCore("s(0, bs='cr', k=10)", method="REML").fit(x0, y_sin)
+    c_sin = m_sin.check(x0, y_sin, n_rep=400, seed=0)["terms"][0]
+    assert np.isclose(c_sin["k_index"], r["sin_cr"]["kc"][0][2], rtol=1e-3)
+    assert abs(c_sin["p_value"] - r["sin_cr"]["kc"][0][3]) < 0.08
+
+    # 2. Explicit k=None in Wood matches R mgcv default s(x) (k=10) and te(x0, x1) (k=5)
+    m_s_none = GAMCore("s(0, k=None)", method="REML").fit(x0, y_sin)
+    assert m_s_none._terms[0].k == 10
+    assert np.allclose(m_s_none.predict(x0), r["def_s"]["fit"], atol=1e-4)
+    assert np.isclose(m_s_none.edf_, r["def_s"]["edf"], atol=1e-3)
+    assert np.isclose(m_s_none.scale_, r["def_s"]["scale"], rtol=1e-3)
+    assert np.isclose(m_s_none.aic(), r["def_s"]["aic"], atol=1e-3)
+
+    m_te_none = GAMCore("te(0, 1, k=None)", method="REML").fit(X2, y_2d)
+    assert m_te_none._terms[0].k_per == [5, 5]
+    assert np.allclose(m_te_none.predict(X2), r["def_te"]["fit"], atol=1e-7)
+    assert np.isclose(m_te_none.edf_, r["def_te"]["edf"], atol=1e-7)
+    assert np.isclose(m_te_none.scale_, r["def_te"]["scale"], rtol=1e-7)
+    assert np.isclose(m_te_none.aic(), r["def_te"]["aic"], atol=1e-6)
+
+    # Eilers also accepts explicit k=None
+    assert EilersCore("s(0, k=None)")._terms[0].n_splines == 10
+    assert EilersCore("te(0, 1, k=None)")._terms[0].n_splines_per == [5, 5]
+
+    # 3. Eilers R-only QR (n > p) matches full-Q QR and R mgcv unpenalized B-spline fit
+    m_eps0 = EilersCore("s(0, n_splines=8, lam=0.0)").fit(x0, y_sin)
+    X_eps = m_eps0._build_model_matrix(x0.reshape(-1, 1))
+    Q_full, R_full = np.linalg.qr(X_eps)
+    coef_full = np.linalg.lstsq(R_full, Q_full.T @ y_sin, rcond=None)[0]
+    assert np.allclose(m_eps0.predict(x0), X_eps @ coef_full, atol=1e-6)
+    assert np.allclose(m_eps0.predict(x0), r["ps0"]["fit"], atol=1e-3)
+    assert np.isclose(m_eps0.edf_, r["ps0"]["edf"], atol=1e-3)
+
+    # Eilers n <= p fallback path works cleanly
+    m_ep_small = EilersLinGAM(n_splines=12, lam=1.0).fit(x0[:8], y_sin[:8])
+    assert np.all(np.isfinite(m_ep_small.predict(x0[:8])))
+
+    # 4. Eilers _term_configs stays synced after gridsearch on both LinGAM and GAMCore
+    el = EilersLinGAM(n_splines=10, lam=1.0)
+    el.gridsearch(x0, y_sin, n_splines=[6, 8, 12], lam=[0.01, 0.1, 1.0])
+    assert el._term_configs[0]["kwargs"]["n_splines"] == el.n_splines
+    assert el._term_configs[0]["kwargs"]["lam"] == el.lam
+    assert "k" not in el._term_configs[0]["kwargs"] and "sp" not in el._term_configs[0]["kwargs"]
+    el_ref = EilersLinGAM(n_splines=el.n_splines, lam=el.lam).fit(x0, y_sin)
+    assert np.allclose(el.predict(x0), el_ref.predict(x0), atol=1e-12)
+
+    ec = EilersCore("s(0, n_splines=5, lam=10.0) + s(1, n_splines=5, lam=10.0)")
+    ec.gridsearch(X2, y_2d, n_splines=[6, 8], lam=[0.01, 1.0], search_terms=[0])
+    assert ec._term_configs[0]["kwargs"]["n_splines"] == ec._terms[0].n_splines
+    assert ec._term_configs[0]["kwargs"]["lam"] == ec._terms[0].lam
+    assert ec._term_configs[1]["kwargs"]["n_splines"] == ec._terms[1].n_splines == 5
+    assert ec._term_configs[1]["kwargs"]["lam"] == ec._terms[1].lam == 10.0
+
+    # 5. Wood GAMCore._adopt_fit keeps GAMCore and LinGAM gridsearch state synced & matches R mgcv
+    wl = WoodLinGAM(k=6, bs="cr")
+    wl.gridsearch(x0, y_sin, n_splines=[6, 10])
+    assert wl._term_configs[0]["kwargs"]["k"] == wl.n_splines
+    assert wl.knots_ is not None and wl.edge_knots_ is not None
+    if wl.n_splines == 10:
+        assert np.allclose(wl.predict(x0), r["sin_cr"]["fit"], atol=1e-4)
+        assert np.isclose(wl.edf_, r["sin_cr"]["edf"], atol=1e-3)
+    wc = GAMCore("s(0, bs='cr', k=6)")
+    wc.gridsearch(x0, y_sin, k=[10])
+    assert wc._term_configs[0]["kwargs"]["k"] == 10
+    assert np.allclose(wc.predict(x0), r["sin_cr"]["fit"], atol=1e-4)
+
+    # 6. Docstring accuracy: ThreadPoolExecutor uses threads, not processes
+    assert "threads" in EilersLinGAM.gridsearch.__doc__
+    assert "processes" not in EilersLinGAM.gridsearch.__doc__
 

@@ -982,11 +982,12 @@ class _GAMBase:
         rng = np.random.default_rng(seed)
         if len(rsd) > subsample:
             idx = rng.choice(len(rsd), size=subsample, replace=False)
-            x_sub, rsd_sub = x_arr[idx], rsd[idx]
+            x_sub, y_sub, rsd_sub = x_arr[idx], y_arr[idx], rsd[idx]
         else:
-            x_sub, rsd_sub = x_arr, rsd
+            x_sub, y_sub, rsd_sub = x_arr, y_arr, rsd
         nr = len(rsd_sub)
         ms_rsd = float(np.mean(rsd_sub**2)) if nr > 0 else 0.0
+        zero_rsd = ms_rsd <= np.finfo(float).eps * (float(np.mean(y_sub**2)) if nr > 0 else 0.0)
 
         rows: List[Dict[str, Any]] = []
         for i, t in enumerate(self._terms):
@@ -1008,6 +1009,7 @@ class _GAMBase:
                 getattr(t, "bs", None) != "re"
                 and "re" not in (getattr(t, "bs_per", None) or ())
                 and nr >= 4
+                and not zero_rsd
             ):
                 try:
                     cols = np.column_stack(

@@ -336,17 +336,9 @@ class LinGAM(GAMCore):
 
         if best_cand is not None:
             best_cand._fit_compiled(x_arr, y_arr, w_arr, compute_inference=True)
-            best_cand._set_knots_attrs(x_compile)
             self.gamma = gamma
-            self.n_features_in_ = best_cand.n_features_in_
-            self._term_configs = best_cand._term_configs
-            self._terms = best_cand._terms
-            self._coef_slices = best_cand._coef_slices
-            self.coef_ = best_cand.coef_
-            self.statistics_ = best_cand.statistics_
-            self._design_matrix_ = best_cand._design_matrix_
-            self.edge_knots_ = best_cand.edge_knots_
-            self.knots_ = best_cand.knots_
+            self._adopt_fit(best_cand)
+            self._set_knots_attrs(x_compile)
             return self
 
         raise ValueError(f"All gridsearch candidates failed; last error: {last_err}") from last_err

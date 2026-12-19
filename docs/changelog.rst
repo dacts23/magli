@@ -1,6 +1,18 @@
 Changelog
 =========
 
+Version 2.3.5
+-------------
+*Released 2026-12-18*
+
+* **Audit Fixes & R ``mgcv`` Parity**:
+  - Guarded ``_GAMBase.check()`` against zero and floating-point-dust residuals (``ms_rsd <= eps * mean(y_sub**2)``), returning ``NaN`` for ``k_index`` and ``p_value`` on exact/constant fits instead of a false ``p_value = 0.0`` warning.
+  - Switched ``magli.eilers`` QR factorization in ``_fit_internal`` and ``_precompute_k`` to augmented ``scipy.linalg.qr(..., mode="r", check_finite=False)`` when ``n > p`` (matching ``magli.wood``) to avoid allocating unused ``n × p`` ``Q`` matrices.
+  - Kept ``_term_configs`` in sync with the winning ``n_splines`` and ``lam`` after ``magli.eilers`` ``gridsearch()``, and dropped stale ``k``/``sp`` aliases.
+  - Defaulted explicit ``k=None`` / ``n_splines=None`` in ``instantiate_wood_terms`` to ``10`` for ``s()`` and ``5`` for ``te()``/``ti()``, matching ``magli.eilers`` and R ``mgcv``.
+  - Extracted shared ``GAMCore._adopt_fit()`` helper used by both ``magli.wood.GAMCore.gridsearch()`` and ``magli.wood.LinGAM.gridsearch()``, and fixed the ``n_jobs`` docstring in ``magli.eilers.LinGAM.gridsearch()`` from "processes" to "threads".
+  - Added ``test_audit9_fixes_vs_r`` in ``tests/test_wood_summary_vs_r.py`` verifying edge cases directly against R ``mgcv`` 1.9.4.
+
 Version 2.3.4
 -------------
 *Released 2026-12-18*

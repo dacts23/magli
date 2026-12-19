@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
+from scipy.linalg import block_diag, cho_factor, cho_solve, qr, solve_triangular
 
 from .._base import (
     _GAMBase,
@@ -129,8 +129,13 @@ class GAMCore(_GAMBase):
         else:
             X_w, y_w = X, y
 
-        Q, R = np.linalg.qr(X_w)
-        qty = Q.T @ y_w
+        if n > X_w.shape[1]:
+            p_w = X_w.shape[1]
+            R_aug = qr(np.column_stack([X_w, y_w]), mode="r", check_finite=False)[0]
+            R, qty = R_aug[:p_w, :p_w], R_aug[:p_w, p_w]
+        else:
+            Q, R = np.linalg.qr(X_w)
+            qty = Q.T @ y_w
         if any(
             isinstance(t, _SplineTerm) and t.has_shape_constraint
             for t in self._terms
@@ -574,12 +579,18 @@ class GAMCore(_GAMBase):
             X_k = self._hstack_terms(terms_copy, x, self.fit_intercept)
             if w_sqrt is not None:
                 X_k = X_k * w_sqrt[:, None]
-            Q, R = np.linalg.qr(X_k)
-            qty = Q.T @ y_w
+            if len(y_w) > X_k.shape[1]:
+                p_k = X_k.shape[1]
+                R_aug = qr(np.column_stack([X_k, y_w]), mode="r", check_finite=False)[0]
+                R, qty = R_aug[:p_k, :p_k], R_aug[:p_k, p_k]
+                ss_orth = float(R_aug[p_k, p_k] ** 2)
+            else:
+                Q, R = np.linalg.qr(X_k)
+                qty = Q.T @ y_w
+                r_orth = y_w - Q @ qty
+                ss_orth = float(np.dot(r_orth, r_orth))
             RtR = R.T @ R
             Rt_qty = R.T @ qty
-            r_orth = y_w - Q @ qty
-            ss_orth = float(np.dot(r_orth, r_orth))
             bases_list, m = _precompute_penalty_bases(
                 terms_copy, self.fit_intercept
             )
@@ -675,6 +686,19 @@ class GAMCore(_GAMBase):
         _, best_k_idx, best_l_idx = min(k_results, key=lambda r: r[0])
         self._terms = precomputed[best_k_idx][-1]
         _set_lams_from_combo(self._terms, lam_combos[best_l_idx])
+        for cfg, term in zip(self._term_configs, self._terms):
+            kw = cfg["kwargs"]
+            kw.pop("sp", None)
+            if isinstance(term, _SplineTerm):
+                kw.pop("k", None)
+                kw["n_splines"] = term.n_splines
+                kw["lam"] = term.lam
+            elif isinstance(term, _TensorTerm):
+                kw.pop("k", None)
+                kw["n_splines"] = list(term.n_splines_per)
+                kw["lam"] = list(term.lam_per)
+            else:
+                kw["lam"] = term.lam
         self.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
         self._fit_internal(x, y, weights=weights, gamma=gamma)
         return self

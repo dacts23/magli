@@ -194,7 +194,7 @@ class LinGAM(GAMCore):
         gamma : float, default=1.4
             GCV inflation multiplier.
         n_jobs : int, default=1
-            Number of parallel processes for grid evaluation.
+            Number of parallel threads for grid evaluation.
         weights : array_like of shape (n_samples,), optional
             Observation weights.
 
