@@ -275,6 +275,37 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+@pytest.mark.parametrize(
+    "kind,formula,rformula",
+    [
+        ("te", "te(0,1,bs='cr',k=4,sp=(0,None))", "te(x0,x1,bs='cr',k=4,fx=c(TRUE,FALSE))"),
+        ("ti", "ti(0,1,bs='cr',k=4,sp=(0,None))", "ti(x0,x1,bs='cr',k=4,fx=c(TRUE,FALSE))"),
+    ],
+)
+def test_select_partial_zero_sp_matches_mgcv(kind, formula, rformula):
+    rng = np.random.default_rng(12)
+    n = 100
+    X = rng.uniform(size=(n, 2))
+    y = np.sin(2.0 * np.pi * X[:, 0]) * np.sin(2.0 * np.pi * X[:, 1]) + rng.normal(0.0, 0.2, n)
+    r = run_r(
+        f"""
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1, y = payload$y)
+        m <- gam(y ~ {rformula}, data = d, method = "REML", select = TRUE)
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), sp = as.numeric(m$sp),
+          edf = sum(m$edf), score = as.numeric(m$gcv.ubre)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": X[:, 0], "x1": X[:, 1], "y": y},
+    )
+    model = GAMCore(formula, select=True, method="REML").fit(X, y)
+    assert len(model.statistics_["sp"]) == len(r["sp"])
+    assert np.allclose(model.statistics_["sp"], r["sp"], rtol=5e-2)
+    assert np.isclose(model.edf_, r["edf"], atol=2e-3)
+    assert np.isclose(model.statistics_["score"], r["score"], atol=1e-2)
+    assert np.max(np.abs(model.predict(X) - np.asarray(r["fit"]))) < 2e-4
+
+
 def test_tensor_np_threshold_matches_mgcv():
     rng = np.random.default_rng(95)
     n = 80

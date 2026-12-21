@@ -50,7 +50,7 @@ def _append_select_null_penalty(penalties: List[np.ndarray]) -> None:
         return
     S_sum = sum(penalties)
     ev, evec = np.linalg.eigh(S_sum)
-    null_mask = ev <= 1e-10 * max(float(ev[-1]), 1e-12)
+    null_mask = ev <= np.finfo(float).eps ** 0.66 * max(float(ev[-1]), 1e-12)
     if np.any(null_mask):
         U0 = evec[:, null_mask]
         H = U0 @ U0.T
@@ -93,6 +93,7 @@ class _WoodSplineTerm(_WoodTerm):
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
+        self._penalty_user_sp: Optional[List[Optional[float]]] = None
         self.m = m
         self.knots = knots
         self.by = _validate_by(by)
@@ -136,7 +137,14 @@ class _WoodSplineTerm(_WoodTerm):
         if self.select and not (
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):
+            self._penalty_user_sp = (
+                list(self._user_sp) + [None]
+                if self._user_sp is not None
+                else None
+            )
             _append_select_null_penalty(self._penalties)
+        else:
+            self._penalty_user_sp = self._user_sp
         self.n_coefs = X_abs.shape[1]
         self._cached_cols = self._extract_cols(x)
         self._cached_X = X_abs
@@ -214,6 +222,7 @@ class _WoodTensorTerm(_WoodTerm):
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
+        self._penalty_user_sp: Optional[List[Optional[float]]] = None
         self.by = _validate_by(by)
         self.m_per = _expand_per_axis(m, self.d, "m", seq_types=(list, tuple))
         if (
@@ -315,7 +324,19 @@ class _WoodTensorTerm(_WoodTerm):
         if self.select and not (
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):
+            if self._user_sp is not None:
+                zeros = [i for i, v in enumerate(self._user_sp) if v == 0.0]
+                if 0 < len(zeros) < len(self._user_sp):
+                    keep = [i for i in range(len(self._user_sp)) if i not in zeros]
+                    self._penalties = [self._penalties[i] for i in keep]
+                    self._penalty_user_sp = [self._user_sp[i] for i in keep] + [None]
+                else:
+                    self._penalty_user_sp = list(self._user_sp) + [None]
+            else:
+                self._penalty_user_sp = None
             _append_select_null_penalty(self._penalties)
+        else:
+            self._penalty_user_sp = self._user_sp
         self.n_coefs = X_abs.shape[1]
         self._cached_cols = self._extract_cols(x)
         self._cached_X = X_abs

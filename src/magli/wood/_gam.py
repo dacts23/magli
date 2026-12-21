@@ -157,11 +157,13 @@ class GAMCore(_GAMBase):
             start, end = self._coef_slices[i]
             pens = term.build_penalties()
             pen_counts.append(len(pens))
-            user_sp = (
-                term._user_sp
-                if hasattr(term, "_user_sp")
-                else getattr(term, "sp", None)
-            )
+            user_sp = getattr(term, "_penalty_user_sp", None)
+            if user_sp is None:
+                user_sp = (
+                    term._user_sp
+                    if hasattr(term, "_user_sp")
+                    else getattr(term, "sp", None)
+                )
             term_sps = user_sp if user_sp is not None else [None] * len(pens)
             for pen_idx, P_sub in enumerate(pens):
                 P_full = np.zeros((p, p), dtype=float)
