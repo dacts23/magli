@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -767,6 +768,17 @@ def fit_wood_engine(
             compute_details=compute_details, compute_grad=compute_grad,
         )
 
+    optimizer_info: Dict[str, Any] = {
+        "success": True,
+        "nit": 0,
+        "nfev": 0,
+        "grad_norm": 0.0,
+        "hessian_positive_definite": None,
+        "at_lower_bound": False,
+        "at_upper_bound": False,
+        "n_starts": 0,
+        "message": "fixed smoothing parameters",
+    }
     if len(free_indices) == 0:
         best_score, best_coef, best_H_inv, best_rss, _, best_edf = _eval(
             np.zeros(0), compute_details=True
@@ -790,6 +802,7 @@ def fit_wood_engine(
         best_sp = list(sp_vals)
         for idx in free_indices:
             best_sp[idx] = float(sp_opt[idx] / w_scale)
+        optimizer_info["message"] = "smoothing parameters supplied"
     else:
         n_free = len(free_indices)
         rho_init = _init_rho(RtR, pen_bounds, pen_sub, n_pens, free_indices, p)
@@ -821,13 +834,18 @@ def fit_wood_engine(
             bounds=rho_bounds,
             options={"ftol": 1e-14, "gtol": 1e-10},
         )
+        n_starts = 1
         hit_lo_descending = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
+        at_lo = opt.x <= lo + 0.1
+        at_hi = opt.x >= hi - 0.1
+        stuck_interior = (~at_lo) & (~at_hi) & (np.abs(opt.jac) > 1e-6)
         # Skip restart when REML cleanly converges to the upper bound (noise/linear smooths).
         needs_restart = (
             not opt.success
-            or np.any(opt.x <= lo + 0.1)
+            or np.any(at_lo)
             or (method != "REML" and np.any(opt.x >= hi - 5.0))
             or np.any((opt.x >= hi - 5.0) & (opt.jac > 1e-8))
+            or np.any(stuck_interior)
         )
         if needs_restart:
             center = np.where((lo == -15.0) & (hi == 25.0), 0.0, rho_init)
@@ -837,6 +855,7 @@ def fit_wood_engine(
             candidates = [
                 np.clip(center + v, lo, hi) for v in (-8.0, -4.0, 0.0, 4.0, 8.0)
             ]
+            candidates.extend([lo.copy(), hi.copy()])
             if np.any(hit_lo_descending):
                 candidates.append(np.clip(opt.x, lo, hi))
             r_grid = min(candidates, key=lambda r: _eval_opt(r)[0])
@@ -848,6 +867,7 @@ def fit_wood_engine(
                 bounds=rho_bounds,
                 options={"ftol": 1e-14, "gtol": 1e-10},
             )
+            n_starts += 1
             if opt2.fun < opt.fun:
                 opt = opt2
         for _ in range(4):
@@ -867,10 +887,51 @@ def fit_wood_engine(
                 bounds=rho_bounds,
                 options={"ftol": 1e-14, "gtol": 1e-10},
             )
+            n_starts += 1
             if opt_new.fun < opt.fun:
                 opt = opt_new
             else:
                 break
+        raw_grad = _eval(opt.x, compute_grad=True)[1]
+        grad_norm = float(np.linalg.norm(raw_grad))
+        at_lower_bound = bool(np.any(opt.x <= lo + 0.1))
+        at_upper_bound = bool(np.any(opt.x >= hi - 0.1))
+        hessian_pd: Optional[bool] = None
+        if compute_inference:
+            hess = np.zeros((n_free, n_free), dtype=float)
+            step = 1e-5 * np.maximum(1.0, np.abs(opt.x))
+            for i in range(n_free):
+                xp = opt.x.copy()
+                xm = opt.x.copy()
+                xp[i] += step[i]
+                xm[i] -= step[i]
+                gp = _eval(xp, compute_grad=True)[1]
+                gm = _eval(xm, compute_grad=True)[1]
+                hess[:, i] = (gp - gm) / (2.0 * step[i])
+            hess = 0.5 * (hess + hess.T)
+            if np.all(np.isfinite(hess)):
+                hessian_pd = bool(np.all(np.linalg.eigvalsh(hess) > 0.0))
+        optimizer_info.update(
+            {
+                "success": bool(opt.success),
+                "nit": int(opt.nit),
+                "nfev": int(opt.nfev),
+                "grad_norm": grad_norm,
+                "hessian_positive_definite": hessian_pd,
+                "at_lower_bound": at_lower_bound,
+                "at_upper_bound": at_upper_bound,
+                "n_starts": n_starts,
+                "message": str(opt.message),
+            }
+        )
+        outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-6)
+        if np.any(outward_lo) or (not opt.success and at_lower_bound):
+            warnings.warn(
+                "Smoothing parameter optimization stopped at a bound with an "
+                "outward gradient.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
             opt.x, compute_details=True
         )
@@ -971,4 +1032,5 @@ def fit_wood_engine(
         "method": method,
         "log_weights_sum": orig_log_w_sum,
         "n_samples": n_obs,
+        "optimizer": optimizer_info,
     }

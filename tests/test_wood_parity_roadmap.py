@@ -205,6 +205,57 @@ def test_reml_extreme_weight_bound_restart_vs_mgcv():
     assert np.isclose(model.statistics_["score"], r["score"], atol=1e-4)
 
 
+def test_reml_extreme_weight_local_plateau_multistart_vs_mgcv():
+    rng = np.random.default_rng(0)
+    n = 60
+    x = rng.uniform(0.0, 1.0, n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, n)
+    w = np.ones(n)
+    w[0] = 1e11
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, bs = "cr", k = 8), data = d,
+                 method = "REML", weights = payload$w)
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)),
+          sp = as.numeric(m$sp),
+          edf = sum(m$edf),
+          scale = m$sig2,
+          score = as.numeric(m$gcv.ubre)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y, "w": w},
+    )
+    model = GAMCore("s(0,bs='cr',k=8)", method="REML").fit(
+        x.reshape(-1, 1), y, weights=w
+    )
+    assert np.max(np.abs(model.predict(x.reshape(-1, 1)) - np.asarray(r["fit"]))) < 1e-5
+    assert np.isclose(model.statistics_["sp"][0], r["sp"], rtol=1e-4)
+    assert np.isclose(model.edf_, r["edf"], atol=1e-5)
+    assert np.isclose(model.scale_, r["scale"], rtol=1e-5)
+    assert np.isclose(model.statistics_["score"], r["score"], atol=1e-4)
+
+
+@pytest.mark.parametrize("method", ["REML", "GCV.Cp"])
+def test_optimizer_diagnostics_persisted(method):
+    rng = np.random.default_rng(505)
+    x = rng.uniform(0.0, 1.0, 80)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, 80)
+    model = GAMCore("s(0,bs='cr',k=8)", method=method).fit(
+        x.reshape(-1, 1), y
+    )
+    opt = model.statistics_["optimizer"]
+    assert opt["success"] is True
+    assert opt["nit"] >= 1
+    assert opt["nfev"] >= 1
+    assert np.isfinite(opt["grad_norm"]) and opt["grad_norm"] < 1e-6
+    assert opt["hessian_positive_definite"] is True
+    assert opt["at_lower_bound"] is False
+    assert opt["at_upper_bound"] is False
+    assert opt["n_starts"] >= 1
+
+
 def test_reml_reported_scale_and_se_collinear_linear_smooth_vs_mgcv():
     rng = np.random.default_rng(16)
     n = 100

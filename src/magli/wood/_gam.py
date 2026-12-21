@@ -202,6 +202,7 @@ class GAMCore(_GAMBase):
             "ref_df_per_term": fit_res["ref_df_per_term"],
             "edof_aic": fit_res["edof_aic"],
             "log_weights_sum": fit_res["log_weights_sum"],
+            "optimizer": fit_res["optimizer"],
         }
         return self
 
