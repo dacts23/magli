@@ -78,6 +78,11 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    optimization and Eilers exclude inactive rows; Wood ``logLik``/AIC stay
    finite by omitting zero-weight rows from the log-weight term where R
    ``mgcv`` returns ``-Inf``/``Inf``.
+   Overlapping or repeated smooths receive ``mgcv::gam.side``-equivalent
+   identifiability constraints: identical smooth configurations are
+   deduplicated, and dependent columns of later smooths (processed by smooth
+   dimension then formula order) are dropped together with matching penalty
+   rows and columns.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 

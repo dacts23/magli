@@ -19,6 +19,7 @@ from ._terms import (
     _WoodSplineTerm,
     _WoodTensorTerm,
     _WoodTerm,
+    apply_side_constraints,
     instantiate_wood_terms,
 )
 
@@ -100,6 +101,10 @@ class GAMCore(_GAMBase):
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
         return f"GAMCore(formula='{self.formula}', method='{self.method}') [{status}]"
+
+    def _compile(self, x: np.ndarray) -> None:
+        super()._compile(x)
+        apply_side_constraints(self._terms, x, self.fit_intercept)
 
     def fit(
         self,
@@ -379,6 +384,7 @@ class GAMCore(_GAMBase):
                         t_copy.sp = list(user_sp) if user_sp is not None else None
                     cand_terms.append(t_copy)
 
+                apply_side_constraints(cand_terms, x_compile, self.fit_intercept)
                 cand_model = GAMCore.__new__(GAMCore)
                 cand_model.formula = self.formula
                 cand_model.method = self.method

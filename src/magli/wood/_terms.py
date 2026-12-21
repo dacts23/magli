@@ -6,6 +6,7 @@ import warnings
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
+from scipy import linalg
 
 from .._base import (
     _expand_per_axis,
@@ -64,6 +65,127 @@ def _append_select_null_penalty(penalties: List[np.ndarray]) -> None:
         U0 = evec[:, null_mask]
         H = U0 @ U0.T
         penalties.append(0.5 * (H + H.T))
+
+
+def _dependent_smooth_columns(
+    X1: np.ndarray, X2: np.ndarray, tol: float
+) -> np.ndarray:
+    """Indices of X2 columns dependent on X1, mirroring mgcv::fixDependence."""
+    if X2.shape[1] == 0:
+        return np.array([], dtype=int)
+    Q1, R1, _ = linalg.qr(X1, mode="economic", pivoting=True, check_finite=False)
+    R11 = abs(float(R1[0, 0])) if R1.size else 0.0
+    if R11 == 0.0:
+        return np.array([], dtype=int)
+    proj = X2 - Q1 @ (Q1.T @ X2)
+    _, R2, piv = linalg.qr(proj, mode="economic", pivoting=True, check_finite=False)
+    r = R2.shape[0]
+    if r == 0:
+        return np.arange(X2.shape[1], dtype=int)
+    k = r
+    while k > 0 and np.mean(np.abs(R2[k - 1 : r, k - 1 : r])) < R11 * tol:
+        k -= 1
+    if k >= r:
+        return np.array([], dtype=int)
+    return np.asarray(piv[k:r], dtype=int)
+
+
+def _drop_smooth_columns(term: Any, drop: np.ndarray) -> None:
+    """Drop smooth coefficient columns and matching penalty rows/cols in place."""
+    keep = np.ones(term.n_coefs, dtype=bool)
+    keep[np.asarray(drop, dtype=int)] = False
+    term._Z = term._Z[:, keep]
+    term._penalties = [S[np.ix_(keep, keep)] for S in term._penalties]
+    if term._cached_X is not None:
+        term._cached_X = term._cached_X[:, keep]
+    term.n_coefs = int(np.sum(keep))
+
+
+def _augment_smooth_matrix(
+    X: np.ndarray, penalties: List[np.ndarray], n: int, np_total: int, start: int
+) -> np.ndarray:
+    """Build mgcv::augment.smX equivalent [X; penalty sqrt] for side constraints."""
+    p = X.shape[1]
+    Xa = np.zeros((n + np_total, p), dtype=float)
+    Xa[:n, :] = X
+    if penalties and p > 0:
+        ind0 = np.mean(np.abs(penalties[0]), axis=0) != 0.0
+        if np.any(ind0):
+            sqrmaX = float(np.mean(np.abs(X[:, ind0])) ** 2)
+        else:
+            sqrmaX = float(np.mean(np.abs(X)) ** 2)
+        St = np.zeros((p, p), dtype=float)
+        for S in penalties:
+            ind = np.mean(np.abs(S), axis=0) != 0.0
+            if not np.any(ind):
+                continue
+            denom = float(np.mean(np.abs(S[np.ix_(ind, ind)])))
+            if denom > 0.0:
+                St += S * (sqrmaX / denom)
+        St = 0.5 * (St + St.T)
+        if np.any(St):
+            ev, vec = np.linalg.eigh(St)
+            ev = np.maximum(ev, 0.0)
+            M = (vec * np.sqrt(ev)[None, :]) @ vec.T
+            Xa[n + start : n + start + p, :] = M
+    return Xa
+
+
+def apply_side_constraints(
+    terms: List[Any], x: np.ndarray, fit_intercept: bool
+) -> None:
+    """Apply mgcv gam.side-equivalent identifiability drops to overlapping smooths."""
+    infos = []
+    smooth_terms = []
+    for idx, term in enumerate(terms):
+        if isinstance(term, _WoodSplineTerm):
+            if term.bs == "re":
+                continue
+            dim, feats, by = 1, [term.feature], term.by
+        elif isinstance(term, _WoodTensorTerm):
+            if all(b == "re" for b in term.bs_per):
+                continue
+            dim, feats, by = term.d, term.features, term.by
+        else:
+            continue
+        keys = {(f, by) for f in feats}
+        infos.append((dim, idx, term, keys))
+        smooth_terms.append((idx, term))
+    if len(infos) < 2:
+        return
+    # mgcv assigns global penalty-block offsets over all smooth terms in formula order.
+    offsets = {}
+    cursor = 0
+    for idx, term in smooth_terms:
+        offsets[idx] = cursor
+        cursor += term.n_coefs
+    np_total = cursor
+
+    infos.sort(key=lambda item: (item[0], item[1]))
+    n = x.shape[0]
+    tol = np.sqrt(np.finfo(float).eps)
+    processed = []
+    aug_cache = {}
+    for dim, idx, term, keys in infos:
+        B = term.build_columns(x)
+        Xa = _augment_smooth_matrix(
+            B, term.build_penalties(), n, np_total, offsets[idx]
+        )
+        aug_cache[idx] = Xa
+        prev = [aug_cache[p_idx] for (p_idx, pkeys) in processed if pkeys & keys]
+        if prev:
+            blocks = (
+                [np.concatenate([np.ones(n), np.zeros(np_total)])[:, None]]
+                if fit_intercept
+                else []
+            )
+            blocks.extend(prev)
+            X1 = np.hstack(blocks)
+            drop = _dependent_smooth_columns(X1, Xa, tol)
+            if drop.size:
+                _drop_smooth_columns(term, drop)
+                B = np.delete(B, drop, axis=1)
+        processed.append((idx, keys))
 
 
 class _WoodSplineTerm(_WoodTerm):

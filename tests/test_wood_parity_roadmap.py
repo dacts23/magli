@@ -1533,3 +1533,119 @@ def test_zero_weight_lingam_knots_gridsearch_vs_mgcv():
     m_out = LinGAM(k=8, bs="cr", method="REML").fit(x_zw, y_zw, weights=w_zw)
     assert np.allclose(m_out.knots_, r_out["xp"], atol=1e-10)
     assert m_out.knots_[-1] == 1000.0
+
+def test_gam_side_equivalent_identifiability_constraints_vs_mgcv():
+    rng = np.random.default_rng(137)
+    n = 80
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    w = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) * np.cos(np.pi * z) + rng.normal(0.0, 0.15, n)
+    X = np.column_stack([x, z, w])
+    cases = [
+        ("s_s_exact", "s(0,bs='cr',k=6)+s(0,bs='cr',k=6)",
+         's(x, bs="cr", k=6) + s(x, bs="cr", k=6)', "exact"),
+        ("s_s_kdiff", "s(0,bs='cr',k=8)+s(0,bs='cr',k=6)",
+         's(x, bs="cr", k=8) + s(x, bs="cr", k=6)', "plateau"),
+        ("s_te", "s(0,bs='cr',k=6)+te(0,1,bs='cr',k=4)",
+         's(x, bs="cr", k=6) + te(x, z, bs="cr", k=4)', "identifiable"),
+        ("te_s", "te(0,1,bs='cr',k=4)+s(0,bs='cr',k=6)",
+         'te(x, z, bs="cr", k=4) + s(x, bs="cr", k=6)', "identifiable"),
+        ("te_te", "te(0,1,bs='cr',k=4)+te(0,2,bs='cr',k=4)",
+         'te(x, z, bs="cr", k=4) + te(x, w, bs="cr", k=4)', "partial"),
+        ("s_s_ti", "s(0,bs='cr',k=6)+s(0,bs='cr',k=6)+ti(0,1,bs='cr',k=4)",
+         's(x, bs="cr", k=6) + s(x, bs="cr", k=6) + ti(x, z, bs="cr", k=4)',
+         "identifiable"),
+        ("s_s_indep_ti", "s(0,bs='cr',k=6)+s(1,bs='cr',k=6)+ti(0,1,bs='cr',k=4)",
+         's(x, bs="cr", k=6) + s(z, bs="cr", k=6) + ti(x, z, bs="cr", k=4)',
+         "identifiable"),
+    ]
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z, w = payload$w,
+                        y = payload$y)
+        forms <- list(
+          s_s_exact = y ~ s(x, bs = "cr", k = 6) + s(x, bs = "cr", k = 6),
+          s_s_kdiff = y ~ s(x, bs = "cr", k = 8) + s(x, bs = "cr", k = 6),
+          s_te = y ~ s(x, bs = "cr", k = 6) + te(x, z, bs = "cr", k = 4),
+          te_s = y ~ te(x, z, bs = "cr", k = 4) + s(x, bs = "cr", k = 6),
+          te_te = y ~ te(x, z, bs = "cr", k = 4) + te(x, w, bs = "cr", k = 4),
+          s_s_ti = y ~ s(x, bs = "cr", k = 6) + s(x, bs = "cr", k = 6) +
+                     ti(x, z, bs = "cr", k = 4),
+          s_s_indep_ti = y ~ s(x, bs = "cr", k = 6) + s(z, bs = "cr", k = 6) +
+                            ti(x, z, bs = "cr", k = 4)
+        )
+        out <- list()
+        for (nm in names(forms)) {
+          m <- suppressWarnings(gam(forms[[nm]], data = d, method = "REML"))
+          st <- summary(m)$s.table
+          out[[nm]] <- list(
+            ncoef = length(coef(m)),
+            rank = qr(model.matrix(m))$rank,
+            nsmooth = length(m$smooth),
+            fit = as.numeric(fitted(m)), edf = sum(m$edf), scale = m$sig2,
+            score = as.numeric(m$gcv.ubre), sp = as.numeric(m$sp),
+            edf_terms = as.numeric(st[, "edf"]),
+            ref_terms = as.numeric(st[, "Ref.df"]),
+            f_terms = as.numeric(st[, "F"]),
+            p_terms = as.numeric(st[, 4])
+          )
+        }
+        cat(toJSON(out, digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": z, "w": w, "y": y},
+    )
+    import warnings as _warnings
+
+    for name, pyf, _rformula, sp_mode in cases:
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore")
+            m = GAMCore(pyf, method="REML").fit(X, y)
+        rr = r[name]
+        assert len(m.coef_) == rr["ncoef"]
+        assert len(m._terms) == rr["nsmooth"]
+        Xm = m._build_model_matrix(m._reshape_x(X))
+        assert np.linalg.matrix_rank(Xm) == rr["rank"]
+        assert np.max(np.abs(m.predict(X) - np.asarray(rr["fit"]))) < 5e-4
+        assert abs(m.edf_ - rr["edf"]) < 1e-2
+        assert np.isclose(m.scale_, rr["scale"], rtol=1e-4)
+        assert abs(m.statistics_["score"] - rr["score"]) < 1e-2
+        sp_py = np.atleast_1d(np.asarray(m.statistics_["sp"]))
+        sp_r = np.atleast_1d(np.asarray(rr["sp"]))
+        assert len(sp_py) == len(sp_r)
+        if sp_mode == "all":
+            assert np.allclose(sp_py, sp_r, rtol=1e-3)
+        elif sp_mode == "identifiable":
+            # Shrunk smooths have plateau-nonidentifiable huge sp; compare the
+            # remaining identifiable smoothing parameters.
+            mask = sp_r < 1e4
+            assert np.any(mask)
+            assert np.allclose(sp_py[mask], sp_r[mask], rtol=2e-2)
+        elif sp_mode == "partial":
+            # te(x,z) marginal smoothing parameters are identifiable; the
+            # overlapping te(x,w) is shrunk to the upper plateau.
+            assert np.allclose(sp_py[:2], sp_r[:2], rtol=2e-2)
+        else:
+            # Repeated 1D smooths are nested; the redundant smooth's sp is
+            # plateau-nonidentifiable (fit/edf/score still match).
+            assert np.all(sp_py > 0.0)
+        assert np.allclose(
+            np.atleast_1d(m.statistics_["edf_per_term"]),
+            np.atleast_1d(rr["edf_terms"]),
+            atol=5e-3,
+        )
+        assert np.allclose(
+            np.atleast_1d(m.statistics_["ref_df_per_term"]),
+            np.atleast_1d(rr["ref_terms"]),
+            atol=1e-2,
+        )
+        assert np.allclose(
+            np.atleast_1d(m.statistics_["f_stat_per_term"]),
+            np.atleast_1d(rr["f_terms"]),
+            atol=5e-2,
+        )
+        assert np.allclose(
+            np.atleast_1d(m.statistics_["p_values_per_term"]),
+            np.atleast_1d(rr["p_terms"]),
+            atol=1e-3,
+        )
