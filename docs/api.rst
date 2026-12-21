@@ -98,8 +98,9 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    ``cooks_distance()``, ``concurvity()``, and ``sp_vcov()``. Covariance and
    model-matrix outputs stay in ``coef_`` order (formula terms then intercept);
    ``concurvity()`` matches mgcv 1.9.4 (including its ``para`` column quirk);
-   ``sp_vcov()`` matches mgcv 1.9.4's REML outer Hessian including the final
-   log-scale block (and returns ``None`` for GCV/Eilers).
+   ``sp_vcov()`` matches mgcv 1.9.4's REML/ML outer Hessian including the final
+   log-scale block when scale is estimated (omitted when ``scale=`` is supplied,
+   and returns ``None`` for fixed-sp + known scale or GCV/UBRE/Eilers).
    Validation and reporting notes: boolean parameters reject strings and other
    silent coercions (``fit_intercept`` retains 0/1 compatibility); mixed-type
    factor/``bs='re'`` columns, out-of-range feature indices, and single-level
@@ -112,16 +113,20 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    contributions without re-centering unabsorbed terms.
    Method semantics: Wood models default to ``method='REML'`` (R ``mgcv::gam``
    defaults to ``'GCV.Cp'``). Accepted case-insensitive values are ``'REML'``,
-   ``'GCV.Cp'``, and the ``'GCV'`` alias (normalized to ``'GCV.CP'``);
-   unsupported methods such as ``'ML'``/``'P-REML'`` raise clear
-   ``ValueError`` messages. Wood ``GAMCore.gridsearch`` always ranks candidate
-   ``k`` configurations by GCV while each candidate uses ``self.method`` for
-   continuous smoothing-parameter estimation; Wood ``LinGAM.gridsearch`` ranks
-   fixed-``k`` positive-``lam`` grids under ``method='REML'`` by REML score,
-   but uses GCV when varying ``k`` or when ``lam`` includes zero. Eilers
-   gridsearch always uses GCV. Both ``LinGAM`` classes are univariate and now
-   accept ``fit_intercept`` (matching ``GAMCore``; Wood smooths remain
-   sum-to-zero constrained when it is ``False``).
+   ``'ML'``, ``'GCV.Cp'``, and the ``'GCV'`` alias (normalized to ``'GCV.CP'``);
+   supplying a known positive residual variance ``scale=`` switches
+   ``'GCV.Cp'`` to ``'UBRE'`` (matching ``mgcv``) and uses fixed-scale
+   ``z``/``Chi.sq`` inference without the ``+1`` scale df in AIC/BIC.
+   Deferred criteria such as ``'P-REML'``/``'P-ML'``/``'GACV.Cp'``/``'NCV'``
+   raise clear ``ValueError`` messages. Wood ``GAMCore.gridsearch`` always ranks
+   candidate ``k`` configurations by GCV while each candidate uses
+   ``self.method`` for continuous smoothing-parameter estimation; Wood
+   ``LinGAM.gridsearch`` ranks fixed-``k`` positive-``lam`` grids under
+   ``method='REML'``/``'ML'`` by criterion score, but uses GCV when varying
+   ``k`` or when ``lam`` includes zero. Eilers gridsearch always uses GCV.
+   Both ``LinGAM`` classes are univariate and now accept ``fit_intercept``
+   (matching ``GAMCore``; Wood smooths remain sum-to-zero constrained when it
+   is ``False``).
    ``predict(type='terms')`` orders columns like R ``mgcv`` (parametric terms
    first in formula order, then smooths in formula order) and carries ``names``,
    ``columns``, and ``constant`` metadata; ``coef_`` itself remains in
@@ -164,6 +169,16 @@ Includes a standard linear covariate :math:`\beta_j x_j` without a non-linear sp
 
 Includes categorical variables with reference-level dummy coding.
 
+.. rubric:: 6. Additive Offsets: ``offset(feature)``
+
+Adds numeric column ``feature`` directly to the Gaussian identity linear
+predictor with no coefficients or penalty. An explicit ``offset=`` vector may
+also be passed to ``fit()``, ``gridsearch()``, ``predict()``, ``fitted()``,
+intervals, ``check()``, and ``plot_diagnostics()``; formula ``offset(j)`` is
+evaluated automatically on response/link predictions, while an explicit
+``offset=`` is excluded at predict time unless passed again (matching R
+``mgcv``). Offsets are omitted from ``type='terms'``/``'iterms'``/``'lpmatrix'``.
+
 
 Shared Model Methods & Lifecycle
 --------------------------------
@@ -172,7 +187,7 @@ All models in ``magli`` inherit from :class:`magli._base._GAMBase`, providing a 
 method interface across both backends:
 
 .. autoclass:: magli._base._GAMBase
-   :members: predict, partial_dependence, confidence_intervals, prediction_intervals, summary, aic, bic, loglikelihood, deviance_explained, plot_decomposition, plot_diagnostics
+   :members: predict, fitted, residuals, vcov, model_matrix, deviance, nobs, df_residual, influence, cooks_distance, concurvity, sp_vcov, check, anova, partial_dependence, confidence_intervals, prediction_intervals, summary, summary_dict, aic, bic, loglikelihood, deviance_explained, plot_decomposition, plot_diagnostics
    :noindex:
 
 

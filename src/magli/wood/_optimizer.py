@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from scipy import linalg, optimize
 
-from .._base import _fit_summary_stats, _normalize_wood_method, _qr_compress
+from .._base import _fit_summary_stats, _normalize_wood_method, _qr_compress, _validate_scale
 from ._tests import wood_re_test, wood_test_stat
 
 def _edf2_per_coef(
@@ -25,6 +25,8 @@ def _edf2_per_coef(
     gamma: float = 1.0,
     return_vc: bool = False,
     return_hess: bool = False,
+    scale_known: bool = False,
+    H_logdet_inv: Optional[np.ndarray] = None,
 ):
     """mgcv's edf2: Vc = Vp + J V_rho J' + vc_scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
     if hess_scale is None:
@@ -49,6 +51,7 @@ def _edf2_per_coef(
     J = np.zeros((p, m))
     b = np.zeros(m)
     H_rho = np.zeros((m, m))
+    H_tr = H_inv if H_logdet_inv is None else H_logdet_inv
     for k, idx in enumerate(free):
         s0, s1 = bounds[idx]
         S_scaled = sp[idx] * subs[idx]
@@ -56,7 +59,7 @@ def _edf2_per_coef(
         u_vecs.append(u_k)
         J[:, k] = -H_inv[:, s0:s1] @ u_k
         b[k] = -float(np.dot(coef[s0:s1], u_k)) / (2.0 * hess_scale * gamma)
-        B_mats.append(S_scaled @ H_inv[s0:s1, :])
+        B_mats.append(S_scaled @ H_tr[s0:s1, :])
 
     for j, idx_j in enumerate(free):
         s0_j, s1_j = bounds[idx_j]
@@ -75,9 +78,12 @@ def _edf2_per_coef(
 
     c = df_reml / 2.0
     with np.errstate(over="ignore", invalid="ignore"):
-        H5 = np.block([[H_rho, b[:, None]], [b[None, :], np.array([[c]])]])
+        if scale_known:
+            H5 = H_rho
+        else:
+            H5 = np.block([[H_rho, b[:, None]], [b[None, :], np.array([[c]])]])
     if not np.all(np.isfinite(H5)):
-        raise np.linalg.LinAlgError("Non-finite REML Hessian.")
+        raise np.linalg.LinAlgError("Non-finite REML/ML Hessian.")
     d, U = np.linalg.eigh(H5)
     pos = d > 0
     V_rho = (U[:m, pos] / d[pos]) @ U[:m, pos].T
@@ -148,6 +154,7 @@ def _setup_penalties(
     pen_bounds: List[Tuple[int, int]] = []
     pen_sub: List[np.ndarray] = []
     pen_sqrt: List[np.ndarray] = []
+    pen_U: List[np.ndarray] = []
     rank_S_list: List[int] = []
     log_det_const: List[float] = []
     supports: List[np.ndarray] = []
@@ -168,10 +175,12 @@ def _setup_penalties(
             rank_S_list.append(len(pos))
             log_det_const.append(float(np.sum(np.log(pos))) if len(pos) > 0 else 0.0)
             pen_sqrt.append(np.sqrt(pos)[:, None] * U[:, mask].T)
+            pen_U.append(U[:, mask])
         else:
             rank_S_list.append(0)
             log_det_const.append(0.0)
             pen_sqrt.append(np.zeros((0, s1 - s0), dtype=float))
+            pen_U.append(np.zeros((s1 - s0, 0), dtype=float))
 
     overlapping = [False] * n_pens
     for i in range(n_pens):
@@ -187,6 +196,7 @@ def _setup_penalties(
                 overlapping[i] = overlapping[j] = True
 
     overlap_groups: List[Tuple[List[int], int, Dict[int, np.ndarray]]] = []
+    overlap_U: List[Tuple[int, int, np.ndarray]] = []
     visited = [False] * n_pens
     for i in range(n_pens):
         if overlapping[i] and not visited[i]:
@@ -220,10 +230,27 @@ def _setup_penalties(
                 for g_i in grp
             }
             overlap_groups.append((grp, U_pos.shape[1], proj_subs))
+            overlap_U.append((g_s0, g_s1, U_pos))
 
     total_pen_rank = sum(
         rank_S_list[i] for i in range(n_pens) if active[i] and not overlapping[i]
     ) + sum(r_dim for _, r_dim, _ in overlap_groups)
+    if total_pen_rank > 0:
+        U_range = np.zeros((p, total_pen_rank), dtype=float)
+        col = 0
+        for i in range(n_pens):
+            if active[i] and not overlapping[i] and rank_S_list[i] > 0:
+                s0, s1 = pen_bounds[i]
+                r_i = rank_S_list[i]
+                U_range[s0:s1, col : col + r_i] = pen_U[i]
+                col += r_i
+        for g_s0, g_s1, U_pos in overlap_U:
+            r_g = U_pos.shape[1]
+            if r_g > 0:
+                U_range[g_s0:g_s1, col : col + r_g] = U_pos
+                col += r_g
+    else:
+        U_range = np.zeros((p, 0), dtype=float)
     return {
         "n_pens": n_pens,
         "sp_vals": sp_vals,
@@ -236,6 +263,7 @@ def _setup_penalties(
         "active": active,
         "overlapping": overlapping,
         "overlap_groups": overlap_groups,
+        "U_range": U_range,
         "M_p": max(p - total_pen_rank, 0),
     }
 
@@ -314,6 +342,7 @@ def _compute_term_tests(
     edf1_per_coef: np.ndarray,
     df2: float,
     S_unit: Optional[np.ndarray] = None,
+    ref_df_override: Optional[List[float]] = None,
 ) -> Tuple[List[float], List[float], List[float], List[float]]:
     """Compute Wood (2013) per-term EDF, F-statistics, p-values, and reference df."""
     p = len(coef)
@@ -345,7 +374,10 @@ def _compute_term_tests(
                     coef, R, S_final, Vp, scale_val, start, end, df2, other_re
                 )
             else:
-                rank = float(q) if pen_rank == 0 else min(q, float(np.sum(edf1_per_coef[start:end])))
+                if ref_df_override is not None:
+                    rank = float(ref_df_override[ti])
+                else:
+                    rank = float(q) if pen_rank == 0 else min(q, float(np.sum(edf1_per_coef[start:end])))
                 if rank <= 0.0:
                     stat, pval, rank = 0.0, 1.0, float(q)
                 else:
@@ -353,7 +385,8 @@ def _compute_term_tests(
                         coef[start:end], R[:, start:end],
                         Vp[start:end, start:end], rank, df2,
                     )
-            stat = stat / rank if rank > 0.0 else 0.0
+            if df2 > 0.0:
+                stat = stat / rank if rank > 0.0 else 0.0
         except np.linalg.LinAlgError:
             stat, pval, rank = 0.0, 1.0, float(q)
         f_stat_per_term.append(stat)
@@ -508,6 +541,38 @@ def _overlap_log_det_and_grad(
     return ldS, dlogS_map, d2logS_map
 
 
+def _ml_range_logdet_and_inv(
+    H: np.ndarray,
+    U_range: np.ndarray,
+    need_inv: bool,
+) -> Tuple[float, Optional[np.ndarray]]:
+    """Compute log|U_r^T H U_r| (and U_r (U_r^T H U_r)^{-1} U_r^T) for mgcv ML."""
+    r = U_range.shape[1]
+    if r == 0:
+        return 0.0, (np.zeros_like(H) if need_inv else None)
+    H_rr = U_range.T @ H @ U_range
+    H_rr = 0.5 * (H_rr + H_rr.T)
+    if not np.all(np.isfinite(H_rr)):
+        raise linalg.LinAlgError("Non-finite ML range-space normal matrix.")
+    try:
+        c, lower = linalg.cho_factor(H_rr, check_finite=False)
+        if np.any(
+            np.diag(c) ** 2 <= 1e-12 * np.maximum(np.diag(H_rr), np.finfo(float).tiny)
+        ):
+            raise linalg.LinAlgError("Numerically rank-deficient ML range matrix.")
+        log_det_H_ml = 2.0 * float(np.sum(np.log(np.diag(c))))
+        if not need_inv:
+            return log_det_H_ml, None
+        H_rr_inv = linalg.cho_solve(
+            (c, lower), np.eye(r, dtype=float), check_finite=False
+        )
+    except linalg.LinAlgError:
+        _, log_det_H_ml, H_rr_inv = _eigh_pinv_solve(H_rr, np.zeros(r, dtype=float))
+        if not need_inv:
+            return log_det_H_ml, None
+    return log_det_H_ml, U_range @ H_rr_inv @ U_range.T
+
+
 def _reml_score_and_grad(
     Dp: float,
     log_det_H: float,
@@ -519,8 +584,11 @@ def _reml_score_and_grad(
     pen: Dict[str, Any],
     compute_grad: bool,
     gamma: float = 1.0,
+    method: str = "REML",
+    known_scale: Optional[float] = None,
+    H_logdet_inv: Optional[np.ndarray] = None,
 ) -> Tuple[float, float, Optional[np.ndarray]]:
-    """Evaluate REML objective and optional gradient wrt log smoothing parameters."""
+    """Evaluate REML or ML objective and optional gradient wrt log smoothing parameters."""
     n_pens = pen["n_pens"]
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
@@ -533,9 +601,16 @@ def _reml_score_and_grad(
     overlap_groups = pen["overlap_groups"]
 
     mp = pen["M_p"]
-    scale_df = max(n_obs - gamma * mp, 1.0)
-    df_reml = max(n_obs / gamma - mp, 1.0)
-    scale_est = max(Dp / scale_df, np.finfo(float).tiny)
+    if method == "ML":
+        scale_df = max(n_obs, 1.0)
+        log_df = max(n_obs / gamma, 1.0)
+    else:
+        scale_df = max(n_obs - gamma * mp, 1.0)
+        log_df = max(n_obs / gamma - mp, 1.0)
+    if known_scale is None:
+        scale_est = max(Dp / scale_df, np.finfo(float).tiny)
+    else:
+        scale_est = max(float(known_scale), np.finfo(float).tiny)
     log_det_S = sum(
         rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
         for i in range(n_pens)
@@ -551,21 +626,23 @@ def _reml_score_and_grad(
 
     score = (
         Dp / (2.0 * gamma * scale_est)
-        + 0.5 * df_reml * np.log(2.0 * np.pi * scale_est)
+        + 0.5 * log_df * np.log(2.0 * np.pi * scale_est)
         + 0.5 * log_det_H
         - 0.5 * log_det_S
         - 0.5 * log_w_sum / gamma
-        + 0.5 * mp * np.log(gamma)
     )
+    if method != "ML":
+        score += 0.5 * mp * np.log(gamma)
     grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
-    if compute_grad and H_inv is not None and grad is not None:
+    H_trace = H_inv if H_logdet_inv is None else H_logdet_inv
+    if compute_grad and H_trace is not None and grad is not None:
         for k_i, idx in enumerate(free_indices):
             s0, s1 = pen_bounds[idx]
             sub = pen_sub[idx]
             lam_i = current_sp[idx]
             b_sub = coef[s0:s1]
             dDp = lam_i * float(np.sum((pen_sqrt[idx] @ b_sub) ** 2))
-            dlogH = lam_i * float(np.sum(H_inv[s0:s1, s0:s1] * sub))
+            dlogH = lam_i * float(np.sum(H_trace[s0:s1, s0:s1] * sub))
             dlogS = (
                 dlogS_overlap[idx]
                 if overlapping[idx]
@@ -590,8 +667,9 @@ def _gcv_score_and_grad(
     pen: Dict[str, Any],
     eye_p: np.ndarray,
     compute_grad: bool,
+    known_scale: Optional[float] = None,
 ) -> Tuple[float, float, float, Optional[np.ndarray], Optional[np.ndarray]]:
-    """Evaluate GCV objective, scale estimate, EDF, and optional gradient."""
+    """Evaluate GCV or known-scale UBRE objective, scale estimate, EDF, and gradient."""
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
@@ -614,6 +692,27 @@ def _gcv_score_and_grad(
     else:
         edf = 0.0
 
+    if known_scale is not None:
+        # mgcv UBRE objective for known scale: RSS/n - scale + 2*gamma*edf*scale/n.
+        n_eff = max(float(n_obs), 1.0)
+        scale_est = float(known_scale)
+        score = rss / n_eff - scale_est + 2.0 * gamma * edf * scale_est / n_eff
+        grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
+        if compute_grad and H_inv is not None and grad is not None:
+            res_grad_vec = H_inv @ (RtR @ coef - Xty)
+            H_RtR_H = (H_inv @ RtR) @ H_inv
+            for k_i, idx in enumerate(free_indices):
+                s0, s1 = pen_bounds[idx]
+                sub = pen_sub[idx]
+                lam_i = current_sp[idx]
+                drss = -2.0 * lam_i * float(
+                    res_grad_vec[s0:s1] @ (sub @ coef[s0:s1])
+                )
+                dedf = -lam_i * float(
+                    np.sum(H_RtR_H[s0:s1, s0:s1] * sub)
+                )
+                grad[k_i] = drss / n_eff + gamma * dedf * 2.0 * scale_est / n_eff
+        return score, scale_est, edf, H_inv, grad
     raw_denom = n_obs - gamma * edf
     scale_est = rss / max(n_obs - edf, 1)
     grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
@@ -663,8 +762,9 @@ def _eval_wood_criterion(
     eye_p: np.ndarray,
     compute_details: bool = False,
     compute_grad: bool = False,
+    known_scale: Optional[float] = None,
 ) -> Any:
-    """Evaluate REML or GCV objective (and optionally gradient or fit details) at log-sp rho_vec."""
+    """Evaluate REML/ML/GCV/UBRE objective (and gradient or fit details) at log-sp rho_vec."""
     p = RtR.shape[0]
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
@@ -681,8 +781,9 @@ def _eval_wood_criterion(
         if is_act:
             S_total[s0:s1, s0:s1] += l_val * sub
 
+    H = RtR + S_total
     coef, log_det_H, c, lower, H_inv = _solve_penalized_system(
-        RtR + S_total, Xty, eye_p, need_inv=(compute_details or compute_grad)
+        H, Xty, eye_p, need_inv=(compute_details or (compute_grad and method != "ML"))
     )
 
     r_diff = qty - R @ coef
@@ -694,14 +795,23 @@ def _eval_wood_criterion(
     )
 
     edf = 0.0
-    if method == "REML":
+    if method in ("REML", "ML"):
+        if method == "ML":
+            # mgcv ML integrates only over the penalized range space U_r.
+            log_det_H_eff, H_logdet_inv = _ml_range_logdet_and_inv(
+                H, pen["U_range"], need_inv=compute_grad
+            )
+        else:
+            log_det_H_eff, H_logdet_inv = log_det_H, None
         score, scale_est, grad = _reml_score_and_grad(
-            Dp, log_det_H, n_obs, log_w_sum, current_sp, coef, H_inv, pen, compute_grad,
-            gamma=gamma,
+            Dp, log_det_H_eff, n_obs, log_w_sum, current_sp, coef, H_inv, pen,
+            compute_grad, gamma=gamma, method=method, known_scale=known_scale,
+            H_logdet_inv=H_logdet_inv,
         )
     else:
         score, scale_est, edf, H_inv, grad = _gcv_score_and_grad(
-            R, RtR, Xty, coef, rss, n_obs, gamma, current_sp, c, lower, H_inv, pen, eye_p, compute_grad
+            R, RtR, Xty, coef, rss, n_obs, gamma, current_sp, c, lower, H_inv, pen,
+            eye_p, compute_grad, known_scale=known_scale,
         )
 
     if compute_details and H_inv is not None and edf == 0.0:
@@ -723,14 +833,30 @@ def fit_wood_engine(
     weights: Optional[np.ndarray] = None,
     compute_inference: bool = True,
     sp_opt: Optional[List[float]] = None,
+    offset: Optional[np.ndarray] = None,
+    scale: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Fit GAM using Wood (2011) REML or GCV criteria and compute full statistics."""
+    """Fit GAM using Wood (2011) REML or GCV criteria and compute full statistics.
+
+    ``offset`` is a fixed additive linear-predictor offset; for Gaussian
+    identity it is equivalent to fitting ``y - offset`` while keeping raw
+    ``y`` for mgcv's adjusted R^2 denominator.
+    """
     n, p = X.shape
     method = _normalize_wood_method(method)
     if not np.isfinite(gamma) or gamma <= 0.0:
         raise ValueError("gamma must be finite and positive.")
 
-    y_raw = y
+    y_raw = np.asarray(y, dtype=float)
+    if offset is not None:
+        off = np.asarray(offset, dtype=float).ravel()
+        if len(off) != n:
+            raise ValueError(f"offset length ({len(off)}) must match n_samples ({n}).")
+        if not np.all(np.isfinite(off)):
+            raise ValueError("offset must be finite.")
+        y_work = y_raw - off
+    else:
+        y_work = y_raw
     if weights is not None:
         pos_w = weights > 0
         n_obs = int(np.sum(pos_w))
@@ -739,7 +865,7 @@ def fit_wood_engine(
         log_w_sum = float(np.sum(np.log(w_norm[pos_w])))
         w_sqrt = np.sqrt(w_norm)
         X_w = X * w_sqrt[:, None]
-        y_w = y * w_sqrt
+        y_w = y_work * w_sqrt
         sp_fixed_norm = (
             [None if v is None else float(v) / w_scale for v in sp_fixed]
             if sp_fixed is not None
@@ -750,8 +876,15 @@ def fit_wood_engine(
         w_scale = 1.0
         log_w_sum = 0.0
         X_w = X
-        y_w = y
+        y_w = y_work
         sp_fixed_norm = sp_fixed
+
+    known_scale_out = _validate_scale(scale)
+    known_scale = None if known_scale_out is None else known_scale_out / w_scale
+    reported_method = (
+        "UBRE" if (method == "GCV.CP" and known_scale is not None) else method
+    )
+    criterion_method = "UBRE" if reported_method == "UBRE" else method
 
     R, qty, ss_orth = _qr_compress(X_w, y_w)
     RtR = R.T @ R
@@ -769,8 +902,9 @@ def fit_wood_engine(
     def _eval(rho_vec: np.ndarray, *, compute_details: bool = False, compute_grad: bool = False) -> Any:
         return _eval_wood_criterion(
             rho_vec, R, RtR, Xty, qty, ss_orth, n_obs, log_w_sum,
-            method, gamma, pen, eye_p,
+            criterion_method, gamma, pen, eye_p,
             compute_details=compute_details, compute_grad=compute_grad,
+            known_scale=known_scale,
         )
 
     optimizer_info: Dict[str, Any] = {
@@ -822,7 +956,7 @@ def fit_wood_engine(
         ]
         lo = np.array([b[0] for b in rho_bounds])
         hi = np.array([b[1] for b in rho_bounds])
-        if method == "REML":
+        if method in ("REML", "ML"):
             def _eval_opt(r: np.ndarray) -> Any:
                 return _eval(r, compute_grad=True)
         else:
@@ -846,11 +980,11 @@ def fit_wood_engine(
         at_lo = opt.x <= lo + 0.1
         at_hi = opt.x >= hi - 0.1
         stuck_interior = (~at_lo) & (~at_hi) & (np.abs(opt.jac) > 1e-6)
-        # Skip restart when REML cleanly converges to the upper bound (noise/linear smooths).
+        # Skip restart when REML/ML cleanly converges to the upper bound (noise/linear smooths).
         needs_restart = (
             not opt.success
             or np.any(at_lo)
-            or (method != "REML" and np.any(opt.x >= hi - 5.0))
+            or (method not in ("REML", "ML") and np.any(opt.x >= hi - 5.0))
             or np.any((opt.x >= hi - 5.0) & (opt.jac > 1e-8))
             or np.any(stuck_interior)
         )
@@ -950,10 +1084,13 @@ def fit_wood_engine(
         for i, idx in enumerate(free_indices):
             best_sp[idx] = float(np.exp(opt.x[i]))
 
-    # mgcv reports scale.est = RSS/(n - edf): REML uses total rows, GCV uses
-    # positive-weight rows; the REML profile scale can differ for rank-deficient fits.
-    n_scale = n if method == "REML" else n_obs
-    scale_val = best_rss / max(n_scale - best_edf, 1.0)
+    # mgcv reports scale.est = RSS/(n - edf): REML/ML use total rows, GCV/UBRE
+    # use positive-weight rows; known scale fixes the residual variance.
+    if known_scale is not None:
+        scale_val = known_scale
+    else:
+        n_scale = n if method in ("REML", "ML") else n_obs
+        scale_val = best_rss / max(n_scale - best_edf, 1.0)
     Vp = best_H_inv * scale_val
     H_inv_RtR = best_H_inv @ RtR
     Ve = (H_inv_RtR @ best_H_inv) * scale_val
@@ -967,7 +1104,7 @@ def fit_wood_engine(
         active_mask = weights > 0
     else:
         active_mask = np.ones(n, dtype=bool)
-    y_active = y_raw[active_mask]
+    y_active = y_work[active_mask]
     if y_active.size:
         y_max = float(np.max(np.abs(y_active)))
         constant_response = bool(
@@ -978,14 +1115,18 @@ def fit_wood_engine(
         constant_response = False
     best_rss_out = best_rss * w_scale
     w_ref = weights if weights is not None else np.ones_like(y_raw)
-    y_scale_sum = float(np.sum(w_ref * y_raw**2))
+    y_scale_sum = float(np.sum(w_ref * y_work**2))
     zero_scale = bool(
-        constant_response
-        or best_rss_out <= 0.0
-        or best_rss_out <= 100.0 * eps**2 * max(y_scale_sum, 0.0)
+        known_scale is None
+        and (
+            constant_response
+            or best_rss_out <= 0.0
+            or best_rss_out <= 100.0 * eps**2 * max(y_scale_sum, 0.0)
+        )
     )
     is_saturated = bool(
-        n_obs <= total_edf + 1e-5 * max(1.0, float(n_obs))
+        known_scale is None
+        and n_obs <= total_edf + 1e-5 * max(1.0, float(n_obs))
     )
     zero_scale_floor = 100.0 * eps**2
 
@@ -1053,14 +1194,31 @@ def fit_wood_engine(
     edf2_per_coef = None
     vc_cov = None
     hess_aug = None
-    if compute_inference and method == "REML" and free_indices and scale_val > 0.0:
+    if (
+        compute_inference
+        and method in ("REML", "ML")
+        and free_indices
+        and scale_val > 0.0
+        and not zero_scale
+    ):
         # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
         try:
+            df_outer = (
+                max(n_obs / gamma - M_p, 1.0)
+                if method == "REML"
+                else max(n_obs / gamma, 1.0)
+            )
+            H_logdet_inv = (
+                _ml_range_logdet_and_inv(RtR + S_final, pen["U_range"], need_inv=True)[1]
+                if method == "ML"
+                else None
+            )
             edf2_per_coef, vc_cov, hess_aug = _edf2_per_coef(
                 best_H_inv, best_coef, best_sp, pen, RtR, Vp,
-                scale_val, max(n_obs / gamma - M_p, 1.0), S_final,
+                scale_val, df_outer, S_final,
                 hess_scale=best_scale, gamma=gamma, return_vc=True,
-                return_hess=True,
+                return_hess=True, scale_known=(known_scale is not None),
+                H_logdet_inv=H_logdet_inv,
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef
@@ -1070,15 +1228,21 @@ def fit_wood_engine(
             hess_aug = None
     if (
         compute_inference
-        and method == "REML"
+        and method in ("REML", "ML")
+        and known_scale is None
         and not free_indices
         and not zero_scale
         and np.isfinite(scale_val)
         and scale_val > 0.0
     ):
         # mgcv 1.9.4's outer Hessian also carries the log-scale parameter, so
-        # with fixed smoothing parameters it is the 1x1 scale block df_reml/2.
-        hess_aug = np.array([[max(n_obs / gamma - M_p, 1.0) / 2.0]], dtype=float)
+        # with fixed smoothing parameters it is the 1x1 scale block.
+        c_fixed = (
+            max(n_obs / gamma - M_p, 1.0) / 2.0
+            if method == "REML"
+            else max(n_obs / gamma, 1.0) / 2.0
+        )
+        hess_aug = np.array([[c_fixed]], dtype=float)
     if hess_aug is not None:
         optimizer_info["hess"] = np.asarray(hess_aug, dtype=float).copy()
     if compute_inference and coef_slices is not None:
@@ -1094,15 +1258,16 @@ def fit_wood_engine(
                 p_values_per_term = [float("nan")] * len(coef_slices)
             ref_df_per_term = [0.0] * len(coef_slices)
         else:
+            df2_test = -1.0 if known_scale is not None else max(n_obs - total_edf, 1.0)
             edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
                 best_coef, R, S_final, Vp, scale_val, coef_slices, pen_bounds,
-                edf_per_coef, edf1_per_coef, max(n_obs - total_edf, 1.0), S_unit=S_unit,
+                edf_per_coef, edf1_per_coef, df2_test, S_unit=S_unit,
             )
     else:
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = [], [], [], []
     rss_report = 0.0 if zero_scale else best_rss_out
     null_deviance, dev_explained, r_sq_adj, orig_log_w_sum, n_samples = _fit_summary_stats(
-        y_raw, X @ best_coef, weights, rss_report, total_edf, n_total=n
+        y_work, X @ best_coef, weights, rss_report, total_edf, n_total=n, y_rsq=y_raw
     )
     best_sp_out = [s * w_scale for s in best_sp]
 
@@ -1123,7 +1288,7 @@ def fit_wood_engine(
     else:
         scale_out = scale_val * w_scale
 
-    if method == "REML":
+    if reported_method in ("REML", "ML"):
         score_out = best_score
         gcv_denom = n_obs - gamma * total_edf
         gcv_score = (
@@ -1131,6 +1296,9 @@ def fit_wood_engine(
             if gcv_denom > 0.0
             else float(np.inf)
         )
+    elif reported_method == "UBRE":
+        score_out = best_score * w_scale
+        gcv_score = score_out
     else:
         gcv_denom = n_obs - gamma * total_edf
         score_out = (
@@ -1139,7 +1307,7 @@ def fit_wood_engine(
             else float(np.inf)
         )
         gcv_score = score_out
-    if constant_response:
+    if constant_response and known_scale is None:
         score_out = 0.0
         gcv_score = 0.0
 
@@ -1168,7 +1336,8 @@ def fit_wood_engine(
         "r_sq_adj": r_sq_adj,
         "GCV": gcv_score,
         "score": score_out,
-        "method": method,
+        "method": reported_method,
+        "scale_estimated": known_scale is None,
         "log_weights_sum": orig_log_w_sum,
         "n_samples": n_samples,
         "zero_scale": zero_scale,
@@ -1176,5 +1345,9 @@ def fit_wood_engine(
         "constant_response": constant_response,
         "saturated": is_saturated,
         "R": R,
+        "_S_final": S_final,
+        "_S_unit": S_unit,
+        "_pen_bounds": pen_bounds,
+        "_edof1_per_coef": edf1_per_coef,
         "optimizer": optimizer_info,
     }

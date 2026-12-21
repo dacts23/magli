@@ -1,6 +1,16 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+* **Wood ↔ R ``mgcv`` Gaussian Parity Roadmap (Items 1–44)**:
+  - **Core Numerics & Optimizer**: Reported REML scale always uses ``RSS/(n - edf)``; separated ``hess_scale`` and ``vc_scale`` in ``_edf2_per_coef``; implemented REML ``gamma``; scale-normalized GCV objective/gradient; iterative lower-bound widening and multistart restarts with stored convergence diagnostics in ``statistics_['optimizer']``; transactional ``fit()`` rollback and deep ``__copy__`` isolation; exact duplicate smooth deduplication; rank-deficiency and near-collinearity diagnostics/warnings.
+  - **Bases, Constraints & Identifiability**: Matched ``mgcv`` ``cc`` boundary knot placement, ``cr``/``cs`` unique-x guards with explicit knots, custom-knot bounds validation (``ps``/``bs``/``cp``/``cc``), tensor ``np=TRUE`` SVD threshold, ``select=True`` partial-zero handling and vector ``sp``, constant nonnegative numeric ``by`` constraint absorption, ``cp k=3`` and ``m_pen >= k`` validation, ``fx=True`` alias for unpenalized smooths, ``mgcv``-style no-intercept smooth constraints and first dummy factor promotion, all-row zero-weight Wood compilation/scale (keeping finite ``logLik``/AIC), and ``gam.side``-equivalent identifiability constraints for overlapping smooths.
+  - **Inference, Diagnostics & Accessors**: Weight-aware ``check()`` and ``plot_diagnostics()`` in ``mgcv::gam.check`` order; fixed multi-dimensional ``by`` gradient overlap in ``check()``; constant/exact-fit/saturated response handling; unclamped ``deviance_explained()`` (NaN for constant ``y``); expanded ``anova()`` (response check, ``test='F'/'Chisq'/'LRT'``, ``dispersion``, ``freq``, structured single-model tables); structured ``summary_dict()``/``summary(structured=True, freq=, dispersion=)``; ``predict()`` expansion (``link``, ``iterms``, ``lpmatrix``, ``terms``, ``exclude``, ``unconditional`` using stored ``Vc``, ``se_with_mean``, ``na_action``, ``offset``) with mgcv-ordered term columns and ``.names``/``.columns``/``.constant`` metadata; standard accessors (``fitted()``, ``residuals()``, ``vcov()``, ``model_matrix()``, ``deviance()``, ``nobs()``, ``df_residual()``, ``influence()``, ``cooks_distance()``, ``concurvity()``, ``sp_vcov()``); oscillatory-quadrature Imhof tail accuracy with Liu fallback; validation cleanup and ``fit_intercept`` on ``LinGAM``.
+  - **Offsets, ML, and Known Scale / UBRE**: Added Gaussian identity-link ``offset(j)`` formula terms and explicit ``offset=`` support across ``fit()``, ``gridsearch()``, ``predict()``, ``fitted()``, intervals, ``check()``, and ``plot_diagnostics()`` on both backends; implemented ``method='ML'`` (range-space Laplace determinant, analytic gradient, outer Hessian, ``edf2``, ``Vc``, ``sp_vcov()``); added known residual variance ``scale=`` support switching ``GCV.Cp`` to ``UBRE`` (with weighted/zero-weight parity, ``z``/``Chi.sq`` summary inference, and known-scale ``logLik``/AIC/BIC). Deferred criteria (``P-REML``, ``P-ML``, ``GACV.Cp``, ``NCV``) raise clear ``ValueError`` errors.
+  - **Documentation & Tests**: Updated ``README.md``, ``docs/quickstart.rst``, ``docs/api.rst``, ``docs/math/wood.rst``, and parity tests covering items 1–44 against R 4.6.2 / ``mgcv`` 1.9.4.
+
 Version 2.3.9
 -------------
 *Released 2026-12-20*

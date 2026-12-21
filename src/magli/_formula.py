@@ -40,12 +40,14 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
           effects removed, enabling functional ANOVA decomposition (e.g. ``s(0) + s(1) + ti(0, 1)``).
         - ``l(j)`` : Strictly linear parametric term :math:`\beta_j x_j`.
         - ``f(j, coding='dummy')`` : Categorical factor term with reference coding.
+        - ``offset(j)`` : Fixed additive offset from numeric column ``j`` (no
+          coefficients or penalty; Gaussian identity scope).
 
     Returns
     -------
     term_configs : list of dict
         List of parsed term dictionaries. Each dictionary contains:
-        - ``'type'`` : str in ``{'s', 'te', 'ti', 'f', 'l'}``.
+        - ``'type'`` : str in ``{'s', 'te', 'ti', 'f', 'l', 'offset'}``.
         - ``'features'`` : list of int indicating the 0-based column indices.
         - ``'kwargs'`` : dict of optional keyword arguments passed to the term.
 
@@ -89,9 +91,9 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
             raise ValueError(f"Cannot parse term in '{formula}'.")
         func_name = node.func.id.lower()
-        if func_name not in ("s", "te", "ti", "f", "l"):
+        if func_name not in ("s", "te", "ti", "f", "l", "offset"):
             raise ValueError(
-                f"Unknown term type '{func_name}'. Expected s, te, ti, f, or l."
+                f"Unknown term type '{func_name}'. Expected s, te, ti, f, l, or offset."
             )
         if any(kw.arg is None for kw in node.keywords):
             raise ValueError(
@@ -110,7 +112,7 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
             raise ValueError(
                 f"'{func_name}()' requires at least {min_feats} feature index(es)."
             )
-        if func_name in ("s", "f", "l") and len(positional) > 1:
+        if func_name in ("s", "f", "l", "offset") and len(positional) > 1:
             raise ValueError(
                 f"'{func_name}()' accepts only 1 positional feature index (got {len(positional)}). "
                 f"Use keyword arguments (e.g. '{func_name}({positional[0]}, k={positional[1]})')."
@@ -118,6 +120,10 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
         if not all(isinstance(p, int) and not isinstance(p, bool) and p >= 0 for p in positional):
             raise ValueError(
                 f"Feature indices in '{func_name}()' must be non-negative integers, got {positional!r}."
+            )
+        if func_name == "offset" and kwargs:
+            raise ValueError(
+                f"'offset()' does not accept keyword arguments: {list(kwargs.keys())}."
             )
         result.append(
             {

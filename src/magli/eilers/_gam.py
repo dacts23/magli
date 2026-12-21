@@ -67,6 +67,10 @@ class GAMCore(_GAMBase):
         self.fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
 
         configs = parse_formula(formula)
+        self._offset_features = [
+            int(cfg["features"][0]) for cfg in configs if cfg["type"] == "offset"
+        ]
+        configs = [cfg for cfg in configs if cfg["type"] != "offset"]
         self._terms: List[_Term] = instantiate_terms(configs, self.spline_order)
         self._term_configs = configs
 
@@ -78,6 +82,7 @@ class GAMCore(_GAMBase):
         self._training_y: Optional[np.ndarray] = None
         self._training_weights: Optional[np.ndarray] = None
         self._training_fitted: Optional[np.ndarray] = None
+        self._training_explicit_offset: Optional[np.ndarray] = None
 
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
@@ -94,6 +99,7 @@ class GAMCore(_GAMBase):
         x: ArrayLike,
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "GAMCore":
         r"""Fit the multi-term P-spline GAM model.
 
@@ -105,6 +111,9 @@ class GAMCore(_GAMBase):
             Target values.
         weights : array_like of shape (n_samples,), optional
             Observation weights.
+        offset : array_like of shape (n_samples,), optional
+            Fixed additive linear-predictor offset; formula ``offset(j)``
+            terms are also supported and summed with this vector.
 
         Returns
         -------
@@ -116,7 +125,7 @@ class GAMCore(_GAMBase):
             None if w_arr is None else np.asarray(w_arr, dtype=float).copy()
         )
         self._compile(_active_x(x_arr, w_arr))
-        self._fit_internal(x_arr, y_arr, weights=w_arr)
+        self._fit_internal(x_arr, y_arr, weights=w_arr, offset=offset)
         return self
 
     def _fit_internal(
@@ -125,12 +134,23 @@ class GAMCore(_GAMBase):
         y: np.ndarray,
         weights: Optional[np.ndarray] = None,
         gamma: float = 1.4,
+        offset: Optional[ArrayLike] = None,
     ) -> None:
         self._training_weights = (
             None if weights is None else np.asarray(weights, dtype=float).copy()
         )
         self._training_y = np.asarray(y, dtype=float).copy()
         self._training_x = np.array(x, copy=True)
+        explicit_offset = (
+            None
+            if offset is None
+            else self._validate_explicit_offset(offset, len(x)).copy()
+        )
+        offset_vec = self._evaluate_offset(x)
+        if explicit_offset is not None:
+            offset_vec = offset_vec + explicit_offset
+        self._training_explicit_offset = explicit_offset
+        y_work = y - offset_vec
         n = len(x)
         X = self._build_model_matrix(x)
         self._design_matrix_ = X if self._store_design_matrix else None
@@ -139,9 +159,9 @@ class GAMCore(_GAMBase):
 
         if weights is not None:
             w_sqrt = np.sqrt(weights)
-            X_w, y_w = X * w_sqrt[:, None], y * w_sqrt
+            X_w, y_w = X * w_sqrt[:, None], y_work * w_sqrt
         else:
-            X_w, y_w = X, y
+            X_w, y_w = X, y_work
 
         R, qty, _ = _qr_compress(X_w, y_w)
         if any(
@@ -159,13 +179,15 @@ class GAMCore(_GAMBase):
 
         rss = float(np.sum((y_w - X_w @ coef) ** 2))
         self.coef_ = coef
-        self._training_fitted = np.asarray(X @ coef, dtype=float).copy()
+        self._training_fitted = np.asarray(
+            X @ coef + offset_vec, dtype=float
+        ).copy()
         F_mat = B_q @ R
         edof_per_coef = np.diag(F_mat)
         edof = float(np.sum(edof_per_coef))
 
         null_deviance, dev_explained, r_sq_adj, log_w_sum, n_obs = _fit_summary_stats(
-            y, X @ coef, weights, rss, edof
+            y_work, X @ coef, weights, rss, edof, y_rsq=y
         )
         df_res = max(n_obs - edof, 1.0)
 
@@ -233,6 +255,7 @@ class GAMCore(_GAMBase):
             "n_samples": n_obs,
             "GCV": (n_obs * rss) / (gcv_denom**2) if gcv_denom > 0.0 else float(np.inf),
             "log_weights_sum": log_w_sum,
+            "offset": offset_vec.copy(),
         }
 
     def gridsearch(
@@ -245,6 +268,7 @@ class GAMCore(_GAMBase):
         search_terms: Optional[Union[List[Union[int, str]], str]] = None,
         n_jobs: int = 1,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
         **kwargs,
     ) -> "GAMCore":
         """Select optimal hyper-parameters via GCV grid search."""
@@ -278,6 +302,7 @@ class GAMCore(_GAMBase):
             search_terms=search_terms,
             n_jobs=n_jobs,
             weights=w_arr,
+            offset=offset,
         )
 
     def _resolve_search_terms(
@@ -562,6 +587,7 @@ class GAMCore(_GAMBase):
         search_terms: Optional[Union[List[Union[int, str]], str]] = None,
         n_jobs: int = 1,
         weights: Optional[np.ndarray] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "GAMCore":
         x_compile = _active_x(x, weights)
         all_k_combos, lam_combos = self._build_combos(
@@ -570,7 +596,9 @@ class GAMCore(_GAMBase):
         n_obs = int(np.sum(weights > 0)) if weights is not None else len(y)
         w_scale = float(np.mean(weights[weights > 0])) if weights is not None else 1.0
         w_sqrt = np.sqrt(weights) if weights is not None else None
-        y_w = y * w_sqrt if w_sqrt is not None else y
+        offset_vec = self._evaluate_offset(x, offset)
+        y_work = y - offset_vec
+        y_w = y_work * w_sqrt if w_sqrt is not None else y_work
 
         def _precompute_k(k_combo):
             configs_copy = [
@@ -687,7 +715,7 @@ class GAMCore(_GAMBase):
             else:
                 kw["lam"] = term.lam
         self.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
-        self._fit_internal(x, y, weights=weights, gamma=gamma)
+        self._fit_internal(x, y, weights=weights, gamma=gamma, offset=offset)
         return self
 
     def plot_decomposition(

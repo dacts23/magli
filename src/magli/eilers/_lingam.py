@@ -173,9 +173,10 @@ class LinGAM(GAMCore):
         x: ArrayLike,
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "LinGAM":
         _check_univariate_x(x)
-        super().fit(x, y, weights=weights)
+        super().fit(x, y, weights=weights, offset=offset)
         return self
 
     def predict(
@@ -197,6 +198,7 @@ class LinGAM(GAMCore):
         gamma: float = 1.4,
         n_jobs: int = 1,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "LinGAM":
         r"""Tune smoothing parameter `lam` and basis count `n_splines` via GCV grid search.
 
@@ -235,6 +237,7 @@ class LinGAM(GAMCore):
             gamma=gamma,
             n_jobs=n_jobs,
             weights=weights,
+            offset=offset,
         )
         return self
 

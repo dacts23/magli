@@ -56,14 +56,19 @@ Running the tutorial notebooks needs the Jupyter stack (``pip install -e .[noteb
 Scope and Known Differences
 ---------------------------
 
-magli fits **Gaussian identity-link** models only; non-Gaussian families/links,
-offsets, ML/P-REML criteria, and ``bam``/``gamm`` are not implemented.  Wood
-models default to ``method='REML'`` whereas R ``mgcv::gam`` defaults to
-``GCV.Cp``; ``'GCV.Cp'`` and the ``'GCV'`` alias are accepted case-insensitively
-and normalized to ``'GCV.CP'``.  Intentional divergences (zero weights,
-no-intercept smooth constraints, ``cs`` canonical orientation, ``tp`` >2000
-deterministic knots, ``sp=0``/``fx=True``, optimizer plateaus, near-collinearity,
-and small-tail p-values) are summarized in the README and API notes.
+magli fits **Gaussian identity-link** models with observation weights and
+additive offsets (``offset(i)`` / ``offset=``); non-Gaussian families/links,
+``P-REML``/``P-ML``/``GACV.Cp``/``NCV``, factor ``by``, ``t2()``, multivariate
+``tp``/``ts``, and ``bam``/``gamm`` are not implemented.  Wood models default
+to ``method='REML'`` whereas R ``mgcv::gam`` defaults to ``GCV.Cp``;
+``'REML'``, ``'ML'``, ``'GCV.Cp'``, and the ``'GCV'`` alias (normalized to
+``'GCV.CP'``) are accepted case-insensitively.  Passing a known positive
+residual variance ``scale=`` switches ``GCV.Cp`` to ``UBRE`` (matching R
+``mgcv``).  Intentional divergences (zero weights, no-intercept smooth
+constraints, no-intercept offset ``null_deviance``, ``cs`` canonical
+orientation, ``tp`` >2000 deterministic knots, ``sp=0``/``fx=True``, optimizer
+plateaus, near-collinearity, and small-tail p-values) are summarized in the
+README and API notes.
 
 
 Explicit Engine Modules
@@ -71,7 +76,7 @@ Explicit Engine Modules
 
 magli provides two backends via the unified :class:`GAM` (alias :class:`LinGAM`) and :class:`GAMCore` classes:
 
-* :mod:`magli.wood`: Simon Wood's GAM algorithm with continuous REML or GCV optimization, multiple basis families, and Wood 2013 summary tables.
+* :mod:`magli.wood`: Simon Wood's GAM algorithm with continuous ``REML``, ``ML``, ``GCV.Cp``, or known-scale ``UBRE`` optimization, multiple basis families, and Wood 2013 summary tables.
 * :mod:`magli.eilers`: B-spline basis with discrete GCV grid search and soft shape constraints (Eilers & Marx 1996).
 
 
@@ -79,9 +84,9 @@ magli provides two backends via the unified :class:`GAM` (alias :class:`LinGAM`)
 ---------------------------------------
 
 In the Wood engine, smoothing parameters are estimated automatically during fit via REML
-(Restricted Maximum Likelihood) by default, or GCV (``method='GCV.Cp'``; ``'GCV'`` is an
-alias), so no discrete grid search is necessary.  This default differs from R ``mgcv``'s
-``GCV.Cp`` default.
+(Restricted Maximum Likelihood) by default, ML (``method='ML'``), GCV (``method='GCV.Cp'``;
+``'GCV'`` is an alias), or UBRE (``method='GCV.Cp', scale=...``), so no discrete grid search
+is necessary.  This default differs from R ``mgcv``'s ``GCV.Cp`` default.
 
 .. code-block:: python
 
@@ -184,7 +189,16 @@ the Eilers names (``n_splines``, ``lam``) as aliases.
 ``l(i)``: linear term
    Unpenalised by default; ``lam`` adds a ridge penalty (eilers backend).
 
+``offset(i)``: additive offset (Gaussian identity)
+   Adds numeric column ``i`` directly to the linear predictor with no
+   coefficients or penalty.  An explicit ``offset=`` vector may also be passed
+   to ``fit()``, ``gridsearch()``, ``predict()``, ``fitted()``,
+   ``confidence_intervals()``, ``prediction_intervals()``, ``check()``, and
+   ``plot_diagnostics()``; if both are given, they are summed.
+
 Model-level options in ``GAMCore`` (wood backend):
+   * ``method='REML' | 'ML' | 'GCV.Cp' | 'GCV'``: smoothing selection criterion (default ``'REML'``).
+   * ``scale=<float>``: optional known positive residual variance. Switches ``GCV.Cp`` to ``UBRE``, fixes the variance in ``REML``/``ML`` (and removes the log-scale block from ``sp_vcov()``), switches summary tables to ``z``/``Chi.sq`` inference, and omits the ``+1`` scale parameter from AIC/BIC.
    * ``select=True``: adds mgcv-style null-space shrinkage penalties (``H = U0 U0^T``) to smooth terms so unneeded terms can shrink toward zero; it does not substitute shrinkage bases. Fixed positive scalar ``sp`` with ``select=True`` raises; use per-penalty vectors (length 2 for ``s``, ``d+1`` for ``te``/``ti``) or ``sp=0``/``fx=True``.
    * ``predict(X, type='terms', se_fit=True)``: returns per-term component fits (and standard errors as the second tuple element) ordered like mgcv (parametric terms first, then smooths). The returned arrays carry ``.names``, ``.columns``, and ``.constant``; ``coef_`` remains in formula-term order with the intercept last.
    * ``LinGAM`` (both backends) is univariate and accepts ``fit_intercept=True/False``; with Wood ``fit_intercept=False`` the smooth remains sum-to-zero constrained.

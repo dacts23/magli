@@ -2899,13 +2899,16 @@ def test_item41_method_semantics_aliases_gridsearch_and_lingam_intercept():
     for meth in ("reml", "REML"):
         mr = GAMCore("s(0,bs='cr',k=6)", method=meth).fit(X, y)
         assert mr.method == "REML" and mr.statistics_["method"] == "REML"
-    for bad in ("ML", "P-REML", "P-ML", "foo", "", None, 1):
+    for meth in ("ml", "ML"):
+        mm = GAMCore("s(0,bs='cr',k=6)", method=meth).fit(X, y)
+        assert mm.method == "ML" and mm.statistics_["method"] == "ML"
+    for bad in ("P-REML", "P-ML", "GACV.Cp", "NCV", "UBRE", "foo", "", None, 1):
         with pytest.raises(ValueError):
             GAMCore("s(0)", method=bad)
         with pytest.raises(ValueError):
             LinGAM(method=bad)
     with pytest.raises(ValueError, match="Unknown method"):
-        fit_wood_engine(np.column_stack([np.ones(n), x]), y, [np.zeros((2, 2))], method="ML")
+        fit_wood_engine(np.column_stack([np.ones(n), x]), y, [np.zeros((2, 2))], method="P-REML")
     m_lin_alias = LinGAM(k=6, bs="cr", method="gcv").fit(x, y)
     assert m_lin_alias.method == "GCV.CP"
 
@@ -2979,7 +2982,10 @@ def test_item42_documentation_contract_corrections():
     math_wood = (root / "docs" / "math" / "wood.rst").read_text(encoding="utf-8")
 
     assert "Gaussian identity-link" in readme
-    assert "Non-Gaussian families/links, offsets" in readme
+    assert "Non-Gaussian families/links" in readme
+    assert "offset" in readme.lower() and "UBRE" in readme and "ML" in readme
+    assert "offset" in quick.lower() and "UBRE" in quick and "method='ML'" in quick
+    assert "offsets" in math_wood.lower() and "UBRE" in math_wood and "U_r" in math_wood
     assert "Intentional Differences from R" in readme
     for note in ("Zero weights", "No-intercept models", "`cs` shrinkage", "2000 deterministic", "`sp=0` / `fx=True`", "Optimizer", "Near-collinearity"):
         assert note in readme
@@ -2996,3 +3002,653 @@ def test_item42_documentation_contract_corrections():
     assert "2000 deterministic" in math_wood
     assert "fit_intercept=False" in math_wood
     assert "'re'" in (LinGAM.__doc__ or "")
+
+
+def test_item43_offset_support_vs_mgcv():
+    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+
+    rng = np.random.default_rng(143)
+    n = 120
+    x = rng.uniform(0.0, 1.0, n)
+    z = rng.normal(0.0, 1.0, n)
+    off = 1.5 * x - 0.7 * z + 2.0
+    y = np.sin(2.0 * np.pi * x) + 0.8 * z + off + rng.normal(0.0, 0.3, n)
+    w = rng.uniform(0.5, 2.5, n)
+    w0 = w.copy()
+    w0[:10] = 0.0
+    X = np.column_stack([x, z, off])
+    X_new = np.column_stack(
+        [np.linspace(0.1, 0.9, 5), np.linspace(-1.0, 1.0, 5), np.array([1.0, 2.0, 3.0, 4.0, 5.0])]
+    )
+
+    r = run_r(
+        """
+        df <- data.frame(x = payload$x, z = payload$z, off = payload$off, y = payload$y)
+        nd <- data.frame(x = payload$x_new, z = payload$z_new, off = payload$off_new)
+        w <- payload$w; w0 <- payload$w0
+        dump_m <- function(m, nd) {
+          s <- summary(m)
+          pr <- predict(m, newdata = nd, type = "response", se.fit = TRUE)
+          pt <- predict(m, newdata = nd, type = "terms", se.fit = TRUE)
+          pt0 <- predict(m, newdata = nd, type = "terms")
+          lp <- predict(m, newdata = nd, type = "lpmatrix")
+          kc <- mgcv::k.check(m)
+          list(
+            fitted = as.numeric(fitted(m)),
+            coef = as.numeric(coef(m)),
+            sp = as.numeric(m$sp),
+            edf = sum(m$edf),
+            edf1 = sum(m$edf1),
+            edf2 = if (!is.null(m$edf2)) sum(m$edf2) else NULL,
+            scale = m$sig2,
+            score = as.numeric(m$gcv.ubre),
+            deviance = m$deviance,
+            null_deviance = m$null.deviance,
+            dev_expl = s$dev.expl,
+            r_sq = s$r.sq,
+            logLik = as.numeric(logLik(m)),
+            aic = AIC(m),
+            bic = BIC(m),
+            p_t = as.numeric(s$p.t),
+            s_stat = as.numeric(s$chi.sq),
+            res_dev = as.numeric(residuals(m, type = "deviance")),
+            res_resp = as.numeric(residuals(m, type = "response")),
+            p_resp = as.numeric(pr$fit),
+            p_se = as.numeric(pr$se.fit),
+            p_terms = unname(as.matrix(pt$fit)),
+            p_const = attr(pt0, "constant"),
+            lp_cols = ncol(lp),
+            k_index = as.numeric(kc[, "k-index"])
+          )
+        }
+        m_f_reml <- gam(y ~ s(x, k = 8, bs = "cr") + z + offset(off), data = df, method = "REML")
+        m_a_reml <- gam(y ~ s(x, k = 8, bs = "cr") + z, data = df, offset = off, method = "REML")
+        m_f_ml <- gam(y ~ s(x, k = 8, bs = "cr") + z + offset(off), data = df, method = "ML")
+        m_f_gcv <- gam(y ~ s(x, k = 8, bs = "cr") + z + offset(off), data = df, method = "GCV.Cp")
+        m_w_reml <- gam(y ~ s(x, k = 8, bs = "cr") + z + offset(off), data = df, weights = w, method = "REML")
+        m_w0_reml <- gam(y ~ s(x, k = 8, bs = "cr") + z + offset(off), data = df, weights = w0, method = "REML")
+        m_ni_reml <- gam(y ~ 0 + s(x, k = 8, bs = "cr") + z + offset(off), data = df, method = "REML")
+        m_null <- gam(y ~ z + offset(off), data = df, method = "REML")
+        an <- anova(m_null, m_f_reml, test = "F")
+        cat(toJSON(list(
+          f_reml = dump_m(m_f_reml, nd),
+          a_reml = dump_m(m_a_reml, nd),
+          f_ml = dump_m(m_f_ml, nd),
+          f_gcv = dump_m(m_f_gcv, nd),
+          w_reml = dump_m(m_w_reml, nd),
+          w0_reml = dump_m(m_w0_reml, nd),
+          ni_reml = dump_m(m_ni_reml, nd),
+          an_f = as.numeric(an$F[2]),
+          an_p = as.numeric(an$`Pr(>F)`[2])
+        ), digits = 12, auto_unbox = TRUE, null = "null"))
+        """,
+        payload={
+            "x": x, "z": z, "off": off, "y": y, "w": w, "w0": w0,
+            "x_new": X_new[:, 0], "z_new": X_new[:, 1], "off_new": X_new[:, 2],
+        },
+    )
+
+    def _assert_matches(m, rr, X_oos, *, check_ll=True, check_rsq=True, check_null=True, pred_off=None, r_pred_add=0.0, rtol=1e-4, atol=1e-5):
+        assert np.allclose(m.fitted(), rr["fitted"], rtol=rtol, atol=atol)
+        assert np.allclose(m.statistics_["sp"], np.atleast_1d(rr["sp"]), rtol=5e-3, atol=1e-5)
+        assert np.isclose(m.edf_, rr["edf"], rtol=rtol, atol=atol)
+        assert np.isclose(m.statistics_["edof1"], rr["edf1"], rtol=rtol, atol=atol)
+        if rr["edf2"] is not None:
+            assert np.isclose(m.statistics_["edof_aic"], rr["edf2"], rtol=rtol, atol=atol)
+        assert np.isclose(m.scale_, rr["scale"], rtol=rtol, atol=atol)
+        assert np.isclose(m.statistics_["score"], rr["score"], rtol=rtol, atol=atol)
+        assert np.isclose(m.deviance(), rr["deviance"], rtol=rtol, atol=atol)
+        if check_null:
+            assert np.isclose(m.statistics_["null_deviance"], rr["null_deviance"], rtol=rtol, atol=atol)
+            assert np.isclose(m.deviance_explained(), rr["dev_expl"], rtol=rtol, atol=atol)
+        if check_rsq:
+            assert np.isclose(m.statistics_["r_sq_adj"], rr["r_sq"], rtol=rtol, atol=atol)
+        if check_ll:
+            assert np.isclose(m.loglikelihood(), rr["logLik"], rtol=rtol, atol=atol)
+            assert np.isclose(m.aic(), rr["aic"], rtol=rtol, atol=atol)
+            assert np.isclose(m.bic(), rr["bic"], rtol=rtol, atol=atol)
+        sd = m.summary_dict()
+        assert np.allclose(sd["p_t"], np.atleast_1d(rr["p_t"]), rtol=5e-4, atol=1e-4)
+        assert np.allclose(sd["chi_sq"], np.atleast_1d(rr["s_stat"]), rtol=5e-4, atol=1e-4)
+        assert np.allclose(m.residuals("deviance"), rr["res_dev"], rtol=rtol, atol=atol)
+        assert np.allclose(m.residuals("response"), rr["res_resp"], rtol=rtol, atol=atol)
+        pr, se = m.predict(X_oos, type="response", se_fit=True, offset=pred_off)
+        pr_link = m.predict(X_oos, type="link", offset=pred_off)
+        expected_pr = np.asarray(rr["p_resp"]) + r_pred_add
+        assert np.allclose(pr, expected_pr, rtol=rtol, atol=atol)
+        assert np.allclose(pr_link, pr, atol=1e-12)
+        assert np.allclose(se, rr["p_se"], rtol=rtol, atol=atol)
+        assert np.allclose(m.fitted(X_oos, offset=pred_off), pr, atol=1e-12)
+        pt = m.predict(X_oos, type="terms", offset=pred_off)
+        assert np.allclose(pt, np.asarray(rr["p_terms"]), rtol=rtol, atol=atol)
+        if rr["p_const"] is None:
+            assert pt.constant is None
+        else:
+            assert np.isclose(pt.constant, rr["p_const"], rtol=rtol, atol=atol)
+        lp = m.predict(X_oos, type="lpmatrix", offset=pred_off)
+        assert lp.shape[1] == rr["lp_cols"]
+        assert np.allclose(lp @ m.coef_, expected_pr - X_new[:, 2], rtol=rtol, atol=atol)
+
+    m_f_reml = GAMCore("s(0,k=8,bs='cr') + l(1) + offset(2)", method="REML").fit(X, y)
+    _assert_matches(m_f_reml, r["f_reml"], X_new)
+    assert np.allclose(m_f_reml.check(X, y, seed=0)["k_index"], r["f_reml"]["k_index"], rtol=1e-4, atol=1e-4)
+
+    # Check coefficient order parity (parametric first in summary order vs formula order).
+    p_idx = [len(m_f_reml.coef_) - 1] + list(range(*m_f_reml._coef_slices[1])) + list(range(*m_f_reml._coef_slices[0]))
+    assert np.allclose(m_f_reml.coef_[p_idx], r["f_reml"]["coef"], rtol=1e-4, atol=1e-5)
+
+    # Explicit offset= argument: predict excludes training offset unless supplied;
+    # check()/plot_diagnostics() default to stored explicit offset without double counting.
+    m_a_reml = GAMCore("s(0,k=8,bs='cr') + l(1)", method="REML").fit(X[:, :2], y, offset=off)
+    _assert_matches(m_a_reml, r["a_reml"], X_new[:, :2], pred_off=X_new[:, 2], r_pred_add=X_new[:, 2])
+    assert np.allclose(
+        m_a_reml.predict(X_new[:, :2]),
+        np.asarray(r["a_reml"]["p_resp"]),
+        rtol=1e-4,
+        atol=1e-5,
+    )
+    assert np.allclose(
+        m_a_reml.check(X[:, :2], y, seed=0)["k_index"],
+        r["a_reml"]["k_index"],
+        rtol=1e-4,
+        atol=1e-4,
+    )
+
+    # Formula offset(j) + explicit offset= are additive.
+    half = 0.5 * off
+    m_both = GAMCore("s(0,k=8,bs='cr') + l(1) + offset(2)", method="REML").fit(
+        np.column_stack([x, z, half]), y, offset=half
+    )
+    assert np.allclose(m_both.fitted(), m_f_reml.fitted(), atol=1e-10)
+    assert np.allclose(
+        m_both.predict(np.column_stack([X_new[:, :2], 0.5 * X_new[:, 2]]), offset=0.5 * X_new[:, 2]),
+        m_f_reml.predict(X_new),
+        atol=1e-10,
+    )
+
+    _assert_matches(
+        GAMCore("s(0,k=8,bs='cr') + l(1) + offset(2)", method="ML").fit(X, y),
+        r["f_ml"], X_new,
+    )
+    _assert_matches(
+        GAMCore("s(0,k=8,bs='cr') + l(1) + offset(2)", method="GCV.Cp").fit(X, y),
+        r["f_gcv"], X_new,
+    )
+    _assert_matches(
+        GAMCore("s(0,k=8,bs='cr') + l(1) + offset(2)", method="REML").fit(X, y, weights=w),
+        r["w_reml"], X_new,
+    )
+    # Zero-weight logLik stays finite (DG1) and r_sq_adj follows mgcv's active/all-row quirk closely.
+    m_w0 = GAMCore("s(0,k=8,bs='cr') + l(1) + offset(2)", method="REML").fit(X, y, weights=w0)
+    _assert_matches(m_w0, r["w0_reml"], X_new, check_ll=False, check_rsq=False)
+    assert np.isfinite(m_w0.loglikelihood()) and np.isfinite(m_w0.aic())
+    assert np.isclose(m_w0.statistics_["r_sq_adj"], r["w0_reml"]["r_sq"], atol=1e-4)
+
+    # For no-intercept + offset + REML, mgcv drops the offset from null.deviance
+    # (sum((y - mean(y))^2) = 30.1253 vs centered working response 155.7564).
+    m_ni = GAMCore("s(0,k=8,bs='cr') + l(1) + offset(2)", method="REML", fit_intercept=False).fit(X, y)
+    _assert_matches(m_ni, r["ni_reml"], X_new, check_null=False)
+    assert np.isclose(m_ni.statistics_["null_deviance"], float(np.sum((y - off - (y - off).mean()) ** 2)), atol=1e-10)
+
+    # Intervals, iterms, na_action with NaN in explicit offset, and anova.
+    ci = m_f_reml.confidence_intervals(X_new)
+    ci_a = m_a_reml.confidence_intervals(X_new[:, :2], offset=X_new[:, 2])
+    pi = m_f_reml.prediction_intervals(X_new)
+    pi_a = m_a_reml.prediction_intervals(X_new[:, :2], offset=X_new[:, 2])
+    assert np.allclose(ci, ci_a, atol=1e-10)
+    assert np.allclose(pi, pi_a, atol=1e-10)
+    it = m_f_reml.predict(X_new, type="iterms")
+    assert np.allclose(it, np.asarray(r["f_reml"]["p_terms"]), rtol=1e-4, atol=1e-5)
+    off_nan = X_new[:, 2].copy()
+    off_nan[2] = np.nan
+    pred_omit = m_a_reml.predict(X_new[:, :2], offset=off_nan, na_action="omit")
+    assert pred_omit.shape == (4,) and np.all(np.isfinite(pred_omit))
+
+    m_null = GAMCore("l(1) + offset(2)", method="REML").fit(X, y)
+    an = m_null.anova(m_f_reml, test="F")
+    assert np.isclose(an["f_stat"][1], r["an_f"], rtol=1e-4)
+    assert np.isclose(an["p_value"][1], r["an_p"], rtol=1e-4, atol=1e-8)
+
+    # Gridsearch preserves formula offset(j) and explicit offset=.
+    gs_f = GAMCore("s(0,bs='cr') + l(1) + offset(2)", method="REML").gridsearch(
+        X, y, n_splines=[[6, 8]]
+    )
+    assert gs_f._offset_features == [2]
+    gs_a = GAMCore("s(0,bs='cr') + l(1)", method="REML").gridsearch(
+        X[:, :2], y, n_splines=[[6, 8]], offset=off
+    )
+    assert np.allclose(gs_f.fitted(), gs_a.fitted(), atol=1e-10)
+    k_win = gs_f._terms[0].k
+    m_kwin = GAMCore(f"s(0,k={k_win},bs='cr') + l(1) + offset(2)", method="REML").fit(X, y)
+    assert np.allclose(gs_f.fitted(), m_kwin.fitted(), atol=1e-6)
+
+    # Wood LinGAM fit/gridsearch and Eilers GAMCore/LinGAM offset support.
+    wl = LinGAM(k=8, bs="cr", method="REML").fit(x, y, offset=off)
+    wl_ref = GAMCore("s(0,k=8,bs='cr')", method="REML").fit(x[:, None], y, offset=off)
+    assert np.allclose(wl.fitted(), wl_ref.fitted(), atol=1e-10)
+    wl_gs = LinGAM(bs="cr", method="REML").gridsearch(x, y, n_splines=[6, 8], offset=off)
+    wl_kwin = LinGAM(k=wl_gs.k, bs="cr", method="REML").fit(x, y, offset=off)
+    assert np.allclose(wl_gs.fitted(), wl_kwin.fitted(), atol=1e-6)
+    ec = EilersCore("s(0,n_splines=8) + l(1) + offset(2)").fit(X, y)
+    ec_a = EilersCore("s(0,n_splines=8) + l(1)").fit(X[:, :2], y, offset=off)
+    assert np.allclose(ec.fitted(), ec_a.fitted(), atol=1e-10)
+    el = EilersLinGAM(n_splines=8).fit(x, y, offset=off)
+    el_gs = EilersLinGAM().gridsearch(x, y, n_splines=[6, 8], lam=[0.1, 1.0], offset=off)
+    assert np.all(np.isfinite(el.fitted())) and np.all(np.isfinite(el_gs.fitted()))
+
+    # Validation errors.
+    for bad_formula in ("s(0) + offset(1, scale=2)", "s(0) + offset(1, 2)"):
+        with pytest.raises(ValueError):
+            GAMCore(bad_formula)
+    with pytest.raises(ValueError, match="out of range"):
+        GAMCore("s(0) + offset(5)").fit(X, y)
+    X_str = X.astype(object)
+    X_str[:, 2] = "bad"
+    with pytest.raises(ValueError, match="numeric"):
+        GAMCore("s(0) + offset(2)").fit(X_str, y)
+    X_nan = X.copy()
+    X_nan[0, 2] = np.nan
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        GAMCore("s(0) + offset(2)").fit(X_nan, y)
+    for bad_off in (
+        off[:-1],
+        off + 1j,
+        np.where(np.arange(n) == 0, np.nan, off),
+        np.zeros((2, n // 2)),
+    ):
+        with pytest.raises(ValueError):
+            GAMCore("s(0)").fit(X[:, :1], y, offset=bad_off)
+    # 2D (2, k) offsets rejected on predict/check/plot_diagnostics; (n, 1) column works.
+    bad_2d_fit = np.zeros((2, n // 2))
+    with pytest.raises(ValueError, match="1D"):
+        m_a_reml.predict(X_new[:4, :2], offset=np.zeros((2, 2)))
+    with pytest.raises(ValueError, match="1D"):
+        m_a_reml.check(X[:, :2], y, offset=bad_2d_fit)
+    with pytest.raises(ValueError, match="1D"):
+        m_a_reml.plot_diagnostics(X[:, :2], y, offset=bad_2d_fit)
+    m_col = GAMCore("s(0,k=8,bs='cr') + l(1)", method="REML").fit(
+        X[:, :2], y, offset=off[:, None]
+    )
+    assert np.allclose(m_col.fitted(), m_a_reml.fitted(), atol=1e-12)
+    assert np.allclose(
+        m_col.predict(X_new[:, :2], offset=X_new[:, 2:3]),
+        m_a_reml.predict(X_new[:, :2], offset=X_new[:, 2]),
+        atol=1e-12,
+    )
+
+
+def test_item44_ml_and_known_scale_ubre_vs_mgcv():
+    from magli.wood import fit_wood_engine
+
+    rng = np.random.default_rng(144)
+    n = 150
+    x1 = rng.uniform(0.0, 1.0, n)
+    x2 = rng.uniform(0.0, 1.0, n)
+    z = rng.normal(0.0, 1.0, n)
+    y = np.sin(2.0 * np.pi * x1) + 0.5 * np.cos(2.0 * np.pi * x2) + 1.2 * z + rng.normal(0.0, 0.5, n)
+    w = rng.uniform(0.5, 3.0, n)
+    w0 = w.copy()
+    w0[:10] = 0.0
+    X = np.column_stack([x1, x2, z])
+
+    r = run_r(
+        """
+        df <- data.frame(x1 = payload$x1, x2 = payload$x2, z = payload$z, y = payload$y)
+        w <- payload$w; w0 <- payload$w0
+        dump_m <- function(m) {
+          s <- summary(m)
+          sv <- tryCatch(sp.vcov(m), error = function(e) NULL)
+          list(
+            method = m$method,
+            fitted = as.numeric(fitted(m)),
+            sp = as.numeric(m$sp),
+            edf = sum(m$edf),
+            edf1 = sum(m$edf1),
+            edf2 = if (!is.null(m$edf2)) sum(m$edf2) else NULL,
+            scale = m$sig2,
+            scale_est = m$scale.estimated,
+            score = as.numeric(m$gcv.ubre),
+            logLik = as.numeric(logLik(m)),
+            ll_df = as.numeric(attr(logLik(m), "df")),
+            aic = AIC(m),
+            bic = BIC(m),
+            Vp_diag = as.numeric(diag(m$Vp)),
+            Ve_diag = as.numeric(diag(m$Ve)),
+            Vc_diag = if (!is.null(m$Vc)) as.numeric(diag(m$Vc)) else NULL,
+            sp_vcov = if (!is.null(sv)) unname(as.matrix(sv)) else NULL,
+            p_t = as.numeric(s$p.t),
+            p_pv = as.numeric(s$p.pv),
+            s_stat = as.numeric(s$chi.sq),
+            s_pv = as.numeric(s$s.pv)
+          )
+        }
+        cat(toJSON(list(
+          ml_fix = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", sp = c(1.5, 2.5))),
+          ml_fix_g = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", sp = c(1.5, 2.5), gamma = 1.4)),
+          ml_fix_w = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", sp = c(1.5, 2.5), weights = w)),
+          ml_fix_w0 = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", sp = c(1.5, 2.5), weights = w0)),
+          ml_fix_sc = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", sp = c(1.5, 2.5), scale = 0.25)),
+          ml_free = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML")),
+          ml_g14 = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", gamma = 1.4)),
+          ml_w = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", weights = w)),
+          ml_w0 = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", weights = w0)),
+          ml_sc = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "ML", scale = 0.25)),
+          ml_te = dump_m(gam(y ~ te(x1, x2, k = c(5, 5), bs = "cr"), data = df, method = "ML")),
+          ml_sel = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr"), data = df, method = "ML", select = TRUE)),
+          ml_ni = dump_m(gam(y ~ 0 + s(x1, k = 8, bs = "cr") + z, data = df, method = "ML")),
+          ml_param = dump_m(gam(y ~ z, data = df, method = "ML")),
+          ml_fx = dump_m(gam(y ~ s(x1, k = 8, bs = "cr", fx = TRUE) + z, data = df, method = "ML")),
+          reml_sc = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "REML", scale = 0.25)),
+          reml_sc_w = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "REML", scale = 0.25, weights = w)),
+          ubre = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "GCV.Cp", scale = 0.25)),
+          ubre_w = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "GCV.Cp", scale = 0.25, weights = w)),
+          ubre_w0 = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "GCV.Cp", scale = 0.25, weights = w0)),
+          ubre_g14 = dump_m(gam(y ~ s(x1, k = 8, bs = "cr") + s(x2, k = 8, bs = "cr") + z, data = df, method = "GCV.Cp", scale = 0.25, gamma = 1.4))
+        ), digits = 12, auto_unbox = TRUE, null = "null"))
+        """,
+        payload={"x1": x1, "x2": x2, "z": z, "y": y, "w": w, "w0": w0},
+    )
+
+    def _perm_mgcv(m):
+        p_idx = [len(m.coef_) - 1] if m.fit_intercept else []
+        s_idx = []
+        for i, t in enumerate(m._terms):
+            a, b = m._coef_slices[i]
+            tname = type(t).__name__
+            if "SplineTerm" in tname or "TensorTerm" in tname:
+                s_idx.extend(range(a, b))
+            else:
+                p_idx.extend(range(a, b))
+        return np.asarray(p_idx + s_idx, dtype=int)
+
+    def _cmp(m, rr, *, check_ll=True, check_sp=True, check_vc=True, check_sv=True, rtol=1e-4, atol=1e-5, sp_rtol=5e-3, sv_atol=1e-4, sv_rtol=5e-3):
+        assert m.statistics_["method"] == rr["method"]
+        assert m.statistics_["scale_estimated"] is bool(rr["scale_est"])
+        assert np.allclose(m.fitted(), rr["fitted"], rtol=rtol, atol=atol)
+        if len(np.atleast_1d(rr["sp"])) == 0:
+            assert m.statistics_["sp"] == []
+        elif check_sp:
+            assert np.allclose(m.statistics_["sp"], np.atleast_1d(rr["sp"]), rtol=sp_rtol, atol=1e-5)
+        assert np.isclose(m.edf_, rr["edf"], rtol=rtol, atol=atol)
+        assert np.isclose(m.statistics_["edof1"], rr["edf1"], rtol=rtol, atol=atol)
+        if rr["edf2"] is not None:
+            assert np.isclose(m.statistics_["edof_aic"], rr["edf2"], rtol=rtol, atol=atol)
+        assert np.isclose(m.scale_, rr["scale"], rtol=rtol, atol=atol)
+        assert np.isclose(m.statistics_["score"], rr["score"], rtol=rtol, atol=atol)
+        if check_ll:
+            assert np.isclose(m.loglikelihood(), rr["logLik"], rtol=rtol, atol=atol)
+            assert np.isclose(m._ll_df(), rr["ll_df"], rtol=rtol, atol=atol)
+            assert np.isclose(m.aic(), rr["aic"], rtol=rtol, atol=atol)
+            assert np.isclose(m.bic(), rr["bic"], rtol=rtol, atol=atol)
+        perm = _perm_mgcv(m)
+        assert np.allclose(np.diag(m.statistics_["Vp"])[perm], np.atleast_1d(rr["Vp_diag"]), rtol=rtol, atol=atol)
+        assert np.allclose(np.diag(m.statistics_["Ve"])[perm], np.atleast_1d(rr["Ve_diag"]), rtol=rtol, atol=atol)
+        if check_vc and rr["Vc_diag"] is not None and len(m.statistics_["sp"]) > 0:
+            assert m.statistics_["Vc"] is not None
+            assert np.allclose(np.diag(m.statistics_["Vc"])[perm], np.atleast_1d(rr["Vc_diag"]), rtol=rtol, atol=atol)
+        if check_sv:
+            sv = m.sp_vcov()
+            if rr["sp_vcov"] is None:
+                assert sv is None
+            else:
+                assert sv is not None
+                assert np.allclose(sv, np.atleast_2d(np.asarray(rr["sp_vcov"], dtype=float)), rtol=sv_rtol, atol=sv_atol)
+        sd = m.summary_dict()
+        assert np.allclose(sd["p_t"], np.atleast_1d(rr["p_t"]), rtol=5e-4, atol=1e-4)
+        assert np.allclose(sd["p_pv"], np.atleast_1d(rr["p_pv"]), rtol=5e-4, atol=1e-6)
+        if len(np.atleast_1d(rr["s_stat"])) > 0:
+            assert np.allclose(sd["chi_sq"], np.atleast_1d(rr["s_stat"]), rtol=5e-4, atol=1e-4)
+            assert np.allclose(sd["s_pv"], np.atleast_1d(rr["s_pv"]), rtol=5e-4, atol=1e-6)
+
+    # Fixed-sp ML objective parity (tight tolerances).
+    _cmp(GAMCore("s(0,k=8,bs='cr',sp=1.5)+s(1,k=8,bs='cr',sp=2.5)+l(2)", method="ML").fit(X, y), r["ml_fix"], rtol=1e-9, atol=1e-9, sv_atol=1e-8, sv_rtol=1e-8)
+    _cmp(GAMCore("s(0,k=8,bs='cr',sp=1.5)+s(1,k=8,bs='cr',sp=2.5)+l(2)", method="ML", gamma=1.4).fit(X, y), r["ml_fix_g"], rtol=1e-9, atol=1e-9, sv_atol=1e-8, sv_rtol=1e-8)
+    _cmp(GAMCore("s(0,k=8,bs='cr',sp=1.5)+s(1,k=8,bs='cr',sp=2.5)+l(2)", method="ML").fit(X, y, weights=w), r["ml_fix_w"], rtol=1e-9, atol=1e-9, sv_atol=1e-8, sv_rtol=1e-8)
+    _cmp(GAMCore("s(0,k=8,bs='cr',sp=1.5)+s(1,k=8,bs='cr',sp=2.5)+l(2)", method="ML").fit(X, y, weights=w0), r["ml_fix_w0"], check_ll=False, rtol=1e-9, atol=1e-9, sv_atol=1e-8, sv_rtol=1e-8)
+    _cmp(GAMCore("s(0,k=8,bs='cr',sp=1.5)+s(1,k=8,bs='cr',sp=2.5)+l(2)", method="ML", scale=0.25).fit(X, y), r["ml_fix_sc"], rtol=1e-9, atol=1e-9)
+
+    # Free-sp ML fits across variants.
+    m_ml_free = GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="ML").fit(X, y)
+    _cmp(m_ml_free, r["ml_free"])
+    assert "-ML =" in m_ml_free.summary()
+    _, se_unc = m_ml_free.predict(X[:5], se_fit=True, unconditional=True)
+    assert np.all(np.isfinite(se_unc))
+    _cmp(GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="ML", gamma=1.4).fit(X, y), r["ml_g14"])
+    _cmp(GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="ML").fit(X, y, weights=w), r["ml_w"])
+    _cmp(GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="ML").fit(X, y, weights=w0), r["ml_w0"], check_ll=False)
+    m_ml_sc = GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="ML", scale=0.25).fit(X, y)
+    _cmp(m_ml_sc, r["ml_sc"])
+    assert m_ml_sc.sp_vcov().shape == (2, 2)  # no log-scale block when scale is known
+    assert "z value" in m_ml_sc.summary() and "Chi.sq" in m_ml_sc.summary()
+    # te() margin 0 sits on a flat linear upper-bound plateau (DG11: 4.8e5 vs 7.2e10),
+    # so compare identifiable margin sp and non-plateau sp_vcov subblock tightly.
+    m_ml_te = GAMCore("te(0,1,k=[5,5],bs='cr')", method="ML").fit(X[:, :2], y)
+    _cmp(m_ml_te, r["ml_te"], check_sp=False, rtol=5e-3, atol=1e-3, sv_rtol=0.1, sv_atol=0.1)
+    assert m_ml_te.statistics_["sp"][0] > 1e4 and r["ml_te"]["sp"][0] > 1e4
+    assert np.isclose(m_ml_te.statistics_["sp"][1], r["ml_te"]["sp"][1], rtol=1e-4)
+    assert np.allclose(
+        m_ml_te.sp_vcov()[1:, 1:],
+        np.asarray(r["ml_te"]["sp_vcov"], dtype=float)[1:, 1:],
+        rtol=1e-3,
+        atol=1e-4,
+    )
+    # select=True null-space penalty sp[3] for s(1) sits on a flat upper-bound
+    # plateau (DG11: 2.36e9 vs 4.55e4); check sp[0:3], Vc (plateau-safe tol), and non-plateau sp_vcov.
+    m_ml_sel = GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')", method="ML", select=True).fit(X[:, :2], y)
+    _cmp(m_ml_sel, r["ml_sel"], check_sp=False, check_vc=False, check_sv=False, rtol=1e-3, atol=1e-4)
+    assert np.allclose(
+        np.diag(m_ml_sel.statistics_["Vc"])[_perm_mgcv(m_ml_sel)],
+        np.atleast_1d(r["ml_sel"]["Vc_diag"]),
+        rtol=0.07,
+        atol=1e-4,
+    )
+    assert np.allclose(m_ml_sel.statistics_["sp"][:3], np.asarray(r["ml_sel"]["sp"])[:3], rtol=1e-3)
+    assert m_ml_sel.statistics_["sp"][3] > 1e4 and r["ml_sel"]["sp"][3] > 1e4
+    sel_idx = [0, 1, 2, 4]
+    assert np.allclose(
+        m_ml_sel.sp_vcov()[np.ix_(sel_idx, sel_idx)],
+        np.asarray(r["ml_sel"]["sp_vcov"], dtype=float)[np.ix_(sel_idx, sel_idx)],
+        rtol=1e-3,
+        atol=5e-4,
+    )
+    _cmp(GAMCore("s(0,k=8,bs='cr')+l(2)", method="ML", fit_intercept=False).fit(X, y), r["ml_ni"])
+    _cmp(GAMCore("l(2)", method="ML").fit(X, y), r["ml_param"], rtol=1e-9, atol=1e-9)
+    _cmp(GAMCore("s(0,k=8,bs='cr',fx=True)+l(2)", method="ML").fit(X, y), r["ml_fx"], rtol=1e-9, atol=1e-9)
+
+    # Known-scale REML and GCV.Cp -> UBRE (including weighted and zero-weight UBRE).
+    m_reml_sc = GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="REML", scale=0.25).fit(X, y)
+    _cmp(m_reml_sc, r["reml_sc"])
+    assert m_reml_sc.sp_vcov().shape == (2, 2)
+    _cmp(GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="REML", scale=0.25).fit(X, y, weights=w), r["reml_sc_w"])
+    m_ubre = GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="GCV.Cp", scale=0.25).fit(X, y)
+    _cmp(m_ubre, r["ubre"])
+    assert "UBRE =" in m_ubre.summary() and "z value" in m_ubre.summary() and "Chi.sq" in m_ubre.summary()
+    _cmp(GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="GCV.Cp", scale=0.25).fit(X, y, weights=w), r["ubre_w"])
+    _cmp(GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="GCV.Cp", scale=0.25).fit(X, y, weights=w0), r["ubre_w0"], check_ll=False)
+    _cmp(GAMCore("s(0,k=8,bs='cr')+s(1,k=8,bs='cr')+l(2)", method="GCV.Cp", scale=0.25, gamma=1.4).fit(X, y), r["ubre_g14"])
+
+    # Known-scale prediction intervals use normal quantiles.
+    lp_u, se_u = m_ubre.predict(X[:3], se_fit=True)
+    pi_u = m_ubre.prediction_intervals(X[:3], width=0.95)
+    from scipy.stats import norm
+    z95 = norm.ppf(0.975)
+    assert np.allclose(pi_u[:, 1] - lp_u, z95 * np.sqrt(se_u**2 + 0.25), atol=1e-12)
+
+    # Constant response with known scale preserves criterion value.
+    y_const = np.full(n, 3.0)
+    mc = GAMCore("s(0,k=6,bs='cr')", method="GCV.Cp", scale=0.25).fit(X[:, :1], y_const)
+    assert mc.statistics_["method"] == "UBRE"
+    assert mc.scale_ == 0.25
+    assert mc.statistics_["score"] != 0.0
+
+    # LinGAM and gridsearch with ML and known scale.
+    lm_ml = LinGAM(k=8, bs="cr", method="ML").fit(x1, y)
+    assert lm_ml.statistics_["method"] == "ML"
+    lm_ubre = LinGAM(k=8, bs="cr", method="GCV.Cp", scale=0.25).fit(x1, y)
+    assert lm_ubre.statistics_["method"] == "UBRE" and lm_ubre.scale_ == 0.25
+    gs_ml = GAMCore("s(0,bs='cr')+l(2)", method="ML").gridsearch(X, y, n_splines=[[6, 8]])
+    assert gs_ml.statistics_["method"] == "ML"
+    gs_ubre = LinGAM(bs="cr", method="GCV.Cp", scale=0.25).gridsearch(x1, y, n_splines=[6, 8])
+    assert gs_ubre.statistics_["method"] == "UBRE" and gs_ubre.scale_ == 0.25
+
+    # Validation errors for scale and unsupported criteria.
+    for bad_scale in (0.0, -1.0, float("nan"), float("inf"), True, "bad"):
+        with pytest.raises(ValueError, match="scale"):
+            GAMCore("s(0)", scale=bad_scale)
+        with pytest.raises(ValueError, match="scale"):
+            fit_wood_engine(np.column_stack([np.ones(n), x1]), y, [np.zeros((2, 2))], scale=bad_scale)
+    for bad_method in ("P-REML", "P-ML", "GACV.Cp", "NCV", "UBRE"):
+        with pytest.raises(ValueError, match="Unknown method"):
+            GAMCore("s(0)", method=bad_method)
+
+
+def test_item44_edge_cases_review_fixes_vs_mgcv():
+    rng = np.random.default_rng(77)
+    n = 100
+    x = rng.uniform(0.0, 1.0, n)
+    z = rng.normal(0.0, 1.0, n)
+    g = rng.choice(["a", "b", "c", "d", "e"], size=n)
+    eff = {"a": -1.2, "b": -0.5, "c": 0.0, "d": 0.6, "e": 1.4}
+    y = np.sin(2.0 * np.pi * x) + 0.5 * z + np.array([eff[gi] for gi in g]) + rng.normal(0.0, 0.5, n)
+    w = rng.uniform(0.5, 2.5, n)
+    X_xz = np.column_stack([x, z])
+    X_xg = np.column_stack([x, g]).astype(object)
+    y_no_z = np.sin(2.0 * np.pi * x) + np.array([eff[gi] for gi in g]) + rng.normal(0.0, 0.5, n)
+
+    r = run_r(
+        """
+        df <- data.frame(x = payload$x, z = payload$z, g = factor(payload$g),
+                         y = payload$y, y_nz = payload$y_nz)
+        w <- payload$w
+        dump_s <- function(m, disp = NULL) {
+          s <- if (is.null(disp)) summary(m) else summary(m, dispersion = disp)
+          list(
+            fitted = as.numeric(fitted(m)),
+            sp = as.numeric(m$sp),
+            edf = sum(m$edf),
+            edf2 = if (!is.null(m$edf2)) sum(m$edf2) else NULL,
+            scale = m$sig2,
+            score = as.numeric(m$gcv.ubre),
+            logLik = as.numeric(logLik(m)),
+            aic = AIC(m),
+            bic = BIC(m),
+            Vp_diag = as.numeric(diag(m$Vp)),
+            p_t = as.numeric(s$p.t),
+            p_pv = as.numeric(s$p.pv),
+            s_stat = as.numeric(s$chi.sq),
+            s_pv = as.numeric(s$s.pv),
+            s_ref = as.numeric(s$s.table[, "Ref.df"]),
+            s_edf = as.numeric(s$s.table[, "edf"])
+          )
+        }
+        df_sat <- data.frame(x = payload$x[1:8], y = payload$y_nz[1:8])
+        m_sat_sc <- gam(y ~ s(x, k = 10, bs = "ps", fx = TRUE), data = df_sat,
+                        method = "REML", scale = 0.25)
+        m_re_est <- gam(y_nz ~ s(x, k = 8, bs = "cr") + s(g, bs = "re"),
+                        data = df, method = "REML")
+        m_re_est_w <- gam(y_nz ~ s(x, k = 8, bs = "cr") + s(g, bs = "re"),
+                          data = df, method = "REML", weights = w)
+        # mgcv::summary.gam scales Vp by dispersion/sig2 but forgets to update
+        # object$sig2 <- dispersion before calling reTest(), leaving bs='re'
+        # unscaled; compare against gam(..., sp=m$sp, scale=0.5) (exact fix).
+        m_re_disp_ref <- gam(y_nz ~ s(x, k = 8, bs = "cr") + s(g, bs = "re"),
+                             data = df, method = "REML", sp = m_re_est$sp, scale = 0.5)
+        m_re_disp_w_ref <- gam(y_nz ~ s(x, k = 8, bs = "cr") + s(g, bs = "re"),
+                               data = df, method = "REML", sp = m_re_est_w$sp, weights = w, scale = 0.5)
+        cat(toJSON(list(
+          reml_s2 = dump_s(gam(y ~ s(x, k = 8, bs = "cr") + z, data = df, method = "REML", scale = 2.0)),
+          reml_s001 = dump_s(gam(y ~ s(x, k = 8, bs = "cr") + z, data = df, method = "REML", scale = 0.01)),
+          reml_s2_w = dump_s(gam(y ~ s(x, k = 8, bs = "cr") + z, data = df, method = "REML", scale = 2.0, weights = w)),
+          ml_s2 = dump_s(gam(y ~ s(x, k = 8, bs = "cr") + z, data = df, method = "ML", scale = 2.0)),
+          ubre_s2 = dump_s(gam(y ~ s(x, k = 8, bs = "cr") + z, data = df, method = "GCV.Cp", scale = 2.0)),
+          re_sc = dump_s(gam(y_nz ~ s(x, k = 8, bs = "cr") + s(g, bs = "re"), data = df, method = "REML", scale = 0.25)),
+          re_sc_w = dump_s(gam(y_nz ~ s(x, k = 8, bs = "cr") + s(g, bs = "re"), data = df, method = "REML", scale = 0.25, weights = w)),
+          re_disp = dump_s(m_re_disp_ref),
+          re_disp_w = dump_s(m_re_disp_w_ref),
+          re_disp_sx = as.numeric(summary(m_re_est, dispersion = 0.5)$chi.sq[1]),
+          re_disp_w_sx = as.numeric(summary(m_re_est_w, dispersion = 0.5)$chi.sq[1]),
+          ts_sc = dump_s(gam(y_nz ~ s(x, k = 8, bs = "ts"), data = df, method = "REML", scale = 0.25)),
+          sat_sc = dump_s(m_sat_sc)
+        ), digits = 12, auto_unbox = TRUE, null = "null"))
+        """,
+        payload={"x": x, "z": z, "g": g.tolist(), "y": y, "y_nz": y_no_z, "w": w},
+    )
+
+    # 1. Non-matching known scales (2.0 and 0.01) across REML/ML/UBRE/weighted REML,
+    #    including statistics_ <-> summary_dict consistency.
+    for key, meth, sc, wt in (
+        ("reml_s2", "REML", 2.0, None),
+        ("reml_s001", "REML", 0.01, None),
+        ("reml_s2_w", "REML", 2.0, w),
+        ("ml_s2", "ML", 2.0, None),
+        ("ubre_s2", "GCV.Cp", 2.0, None),
+    ):
+        m = GAMCore("s(0,k=8,bs='cr') + l(1)", method=meth, scale=sc).fit(X_xz, y, weights=wt)
+        rr = r[key]
+        sd = m.summary_dict()
+        assert np.allclose(m.fitted(), rr["fitted"], rtol=1e-4, atol=1e-5)
+        assert np.isclose(m.statistics_["score"], rr["score"], rtol=1e-4, atol=1e-5)
+        assert np.isclose(m.loglikelihood(), rr["logLik"], rtol=1e-9, atol=1e-9)
+        assert np.isclose(m.aic(), rr["aic"], rtol=1e-4, atol=1e-3)
+        assert np.isclose(m.bic(), rr["bic"], rtol=1e-4, atol=1e-3)
+        assert np.allclose(sd["chi_sq"], np.atleast_1d(rr["s_stat"]), rtol=1e-3, atol=1e-4)
+        assert np.allclose(sd["s_pv"], np.atleast_1d(rr["s_pv"]), rtol=5e-3, atol=1e-5)
+        assert np.isclose(m.statistics_["f_stat_per_term"][0], sd["chi_sq"][0], atol=1e-12)
+        assert np.isclose(m.statistics_["p_values_per_term"][0], sd["s_pv"][0], atol=1e-12)
+        assert "_training_offset" not in m.__dict__
+        assert "reml_scale" not in m.statistics_
+
+    # 2. Zero-null-space smooths (bs='re', bs='ts') with known scale and dispersion=.
+    for key, formula, X_in, wt, disp in (
+        ("re_sc", "s(0,k=8,bs='cr') + s(1,bs='re')", X_xg, None, None),
+        ("re_sc_w", "s(0,k=8,bs='cr') + s(1,bs='re')", X_xg, w, None),
+        ("re_disp", "s(0,k=8,bs='cr') + s(1,bs='re')", X_xg, None, 0.5),
+        ("re_disp_w", "s(0,k=8,bs='cr') + s(1,bs='re')", X_xg, w, 0.5),
+        ("ts_sc", "s(0,k=8,bs='ts')", X_xz[:, :1], None, None),
+    ):
+        sc = None if disp is not None else 0.25
+        m = GAMCore(formula, method="REML", scale=sc).fit(X_in, y_no_z, weights=wt)
+        rr = r[key]
+        sd = m.summary_dict(dispersion=disp)
+        assert np.allclose(sd["chi_sq"], np.atleast_1d(rr["s_stat"]), rtol=1e-3, atol=1e-3)
+        assert np.allclose(sd["s_pv"], np.atleast_1d(rr["s_pv"]), rtol=5e-3, atol=1e-5)
+        assert np.allclose([row["ref_df"] for row in sd["s_table"]], np.atleast_1d(rr["s_ref"]), rtol=1e-3, atol=1e-4)
+        assert np.allclose(sd["edf"], np.atleast_1d(rr["s_edf"]), rtol=1e-4, atol=1e-4)
+        if disp is None:
+            assert np.allclose(m.statistics_["f_stat_per_term"], sd["chi_sq"], atol=1e-12)
+            assert np.allclose(m.statistics_["p_values_per_term"], sd["s_pv"], atol=1e-12)
+        elif key == "re_disp":
+            assert np.isclose(sd["chi_sq"][0], r["re_disp_sx"], rtol=1e-5, atol=1e-5)
+        elif key == "re_disp_w":
+            assert np.isclose(sd["chi_sq"][0], r["re_disp_w_sx"], rtol=1e-5, atol=1e-5)
+
+    # 3. Saturated model (n=8, k=10, ps, fx=True) with known scale=0.25 vs mgcv,
+    #    and estimated-scale saturated summary(dispersion=0.5) must not crash.
+    m_sat = GAMCore("s(0,k=10,bs='ps',fx=True)", method="REML", scale=0.25).fit(
+        x[:8, None], y_no_z[:8]
+    )
+    rr = r["sat_sc"]
+    sd_sat = m_sat.summary_dict()
+    assert m_sat.scale_ == 0.25
+    assert not m_sat.statistics_["saturated"]
+    assert np.all(np.isfinite(m_sat.statistics_["Vp"]))
+    assert np.isclose(m_sat.edf_, rr["edf"], atol=1e-8)
+    # REML score differs by ~1.48 on rank-deficient n=8 < p=10 due to Item 10's
+    # documented min-norm eigen determinant vs mgcv's pivoted-column minor;
+    # all statistical outputs (fit, edf, logLik, AIC, t/p, chi_sq/p) match to ~1e-13.
+    assert np.allclose(m_sat.fitted(), rr["fitted"], rtol=1e-11, atol=1e-11)
+    assert np.isfinite(m_sat.statistics_["score"])
+    assert np.isclose(m_sat.loglikelihood(), rr["logLik"], rtol=1e-9, atol=1e-9)
+    assert np.isclose(m_sat.aic(), rr["aic"], rtol=1e-6, atol=1e-6)
+    assert np.allclose(sd_sat["p_t"], np.atleast_1d(rr["p_t"]), rtol=1e-4, atol=1e-4)
+    assert np.allclose(sd_sat["p_pv"], np.atleast_1d(rr["p_pv"]), rtol=1e-4, atol=1e-5)
+    assert np.allclose(sd_sat["chi_sq"], np.atleast_1d(rr["s_stat"]), rtol=1e-3, atol=1e-4)
+    assert np.allclose(sd_sat["s_pv"], np.atleast_1d(rr["s_pv"]), rtol=1e-3, atol=1e-5)
+    assert np.allclose([row["ref_df"] for row in sd_sat["s_table"]], np.atleast_1d(rr["s_ref"]), atol=1e-6)
+    assert isinstance(m_sat.summary(), str)
+
+    m_sat_est = GAMCore("s(0,k=10,bs='ps',fx=True)", method="REML").fit(
+        x[:8, None], y_no_z[:8]
+    )
+    assert m_sat_est.statistics_["saturated"]
+    assert isinstance(m_sat_est.summary(dispersion=0.5), str)

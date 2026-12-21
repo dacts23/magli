@@ -2,7 +2,7 @@
 
 **magli (Modelo Aditivo Generalizado Lineal)**: Modern Pythonic Generalized Additive Models (GAMs) based on classical statistical literature. Choose your engine explicitly via `magli.wood` (Simon Wood's `mgcv` splines + REML/GCV) or `magli.eilers` (Eilers & Marx P-splines + shape constraints), each providing single-term (`LinGAM` / `GAM`) and multi-term formula (`GAMCore`) models.
 
-> **Scope:** magli currently fits **Gaussian identity-link** models with observation weights, smooth/parametric/tensor/factor terms, and Eilers shape constraints. Non-Gaussian families/links, offsets, ML/P-REML criteria, and `bam`/`gamm` workflows are not implemented.
+> **Scope:** magli currently fits **Gaussian identity-link** models with observation weights, additive offsets (`offset(j)` / `offset=`), `REML`/`ML`/`GCV.Cp` (and known-`scale` `UBRE`), smooth/parametric/tensor/factor terms, and Eilers shape constraints. Non-Gaussian families/links, `P-REML`/`P-ML`/`GACV.Cp`/`NCV`, factor `by`, `t2()`, multivariate `tp`/`ts`, and `bam`/`gamm` workflows are not implemented.
 >
 > **Full documentation:** [https://dacts23.github.io/magli/](https://dacts23.github.io/magli/)
 
@@ -32,13 +32,13 @@ The Eilers & Marx engine provides uniform B-splines, difference penalties, GCV g
 ## Features
 
 - **Dual backend engines**: choose between `wood` (Wood 2011) and `eilers` (Eilers & Marx 1996)
-- **Automatic hyperparameter tuning**: continuous REML/GCV optimization or cached QR+Cholesky GCV grid search
+- **Automatic hyperparameter tuning**: continuous `REML`/`ML`/`GCV.Cp` (and known-`scale` `UBRE`) optimization or cached QR+Cholesky GCV grid search
 - **Rich basis suite**: thin plate splines, cubic regression splines, cyclic cubic splines, P-splines, B-splines, random effects
-- **Tensor-product interactions**: multidimensional smooths (`te`) with Kronecker sum penalties
+- **Tensor-product interactions**: multidimensional smooths (`te`, `ti`) with Kronecker sum penalties
 - **Shape constraints**: monotonic increasing/decreasing, convex, concave, and periodic
-- **Observation weights**: prior precision or frequency weights (`weights=...`) in `fit()` and `gridsearch()`
-- **Uncertainty quantification**: Bayesian posterior covariance and frequentist confidence/prediction intervals
-- **Summary tables**: parametric coefficients, EDF, approximate F-statistics, and p-values (Wood 2013)
+- **Observation weights and offsets**: prior weights (`weights=...`) and additive offsets (`offset(col)` / `offset=...`) in `fit()`, `gridsearch()`, and prediction
+- **Uncertainty quantification, accessors, and diagnostics**: Bayesian/frequentist/unconditional (`Vc`) covariance, confidence/prediction intervals, `fitted()`, `residuals()`, `vcov()`, `model_matrix()`, `influence()`, `cooks_distance()`, `concurvity()`, `sp_vcov()`, `check()`, and `anova()`
+- **Summary tables**: parametric coefficients, EDF, approximate F/chi-square tests, and p-values (Wood 2013)
 
 ---
 
@@ -144,6 +144,7 @@ weighted_model.fit(x, y, weights=w)
 | `ti(c1, c2, ...)` | Pure interaction only, for use with `s()` main effects | `s(0) + s(1) + ti(0, 1)` |
 | `f(col, ...)` | Categorical factor | `f(2, coding='dummy')` or `f(2, coding='one-hot')` |
 | `l(col, ...)` | Parametric linear effect | `l(3)` |
+| `offset(col)` | Fixed additive linear-predictor offset (Gaussian identity) | `offset(4)` |
 
 *Options: `k`/`n_splines` (basis size), `sp`/`lam` (fixed smoothing), `fx` (wood fixed unpenalized smooth, equivalent to `sp=0`), `bs` (wood basis type), `m` (wood, `ps`/`cp`/`bs` bases), `by` (wood), `constraint` (eilers only; wood: `periodic`), `coding` (f only). `GAMCore(..., select=True)` adds Wood null-space shrinkage penalties (`H = U0 U0^T`); it does not switch basis types. See the [Quick Start](https://dacts23.github.io/magli/quickstart.html) for the full list.*
 
@@ -155,7 +156,8 @@ weighted_model.fit(x, y, weights=w)
 
 magli targets Gaussian identity-link GAMs and documents deliberate divergences where R `mgcv` behavior is unstable, quirky, or outside the current scope:
 
-- **Default method:** magli defaults to `REML`; R `mgcv::gam` defaults to `GCV.Cp`. Accepted case-insensitive values are `REML`, `GCV.Cp`, and the `GCV` alias (normalized to `GCV.CP`); `ML`/`P-REML` raise clear errors.
+- **Default method:** magli defaults to `REML`; R `mgcv::gam` defaults to `GCV.Cp`. Accepted case-insensitive values are `REML`, `ML`, `GCV.Cp`, and the `GCV` alias (normalized to `GCV.CP`). Supplying a known positive residual variance `scale=` switches `GCV.Cp` to `UBRE` (matching `mgcv`), uses normal/chi-square summary inference, and omits the `+1` scale parameter from AIC/BIC. `P-REML`/`P-ML`/`GACV.Cp`/`NCV` raise clear `ValueError` errors.
+- **Offsets:** Both formula `offset(col)` and explicit `offset=` arguments are supported on Gaussian identity-link models (and sum if both are given). Formula `offset(col)` is evaluated automatically during response/link prediction, while an explicit `offset=` supplied at fit time is not stored into `predict()` unless passed again (matching `mgcv`). Offsets are excluded from `type='terms'`/`'iterms'`/`'lpmatrix'`. For no-intercept models with offsets, magli uses the centered working response `y - offset` in `null_deviance` rather than `mgcv`'s REML quirk of dropping the offset.
 - **Zero weights:** Wood keeps all-row basis/knots/summary `n` and REML residual df like `mgcv`, but keeps `logLik`/AIC finite by omitting zero-weight rows from the log-weight sum (R `mgcv` returns `-Inf`/`Inf`); Eilers uses active-row semantics.
 - **No-intercept models:** With `fit_intercept=False`, Wood smooths remain sum-to-zero constrained (matching `mgcv`'s `-1`/`0+` formulas), and the first dummy factor uses all levels; smooth-only no-intercept models therefore cannot fit a nonzero mean.
 - **`cs` shrinkage:** magli uses a deterministic canonical (constant, centered-linear) null-space orientation, whereas `mgcv` uses LAPACK eigenvectors; penalty eigenvalues match, but fits can differ by that rotation.

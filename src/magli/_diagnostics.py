@@ -34,6 +34,7 @@ def check_basis_dim(
     seed: Optional[int] = None,
     plot: bool = False,
     weights: Optional[ArrayLike] = None,
+    offset: Optional[ArrayLike] = None,
 ) -> Dict[str, Any]:
     """Run mgcv-style basis dimension adequacy checks using weighted residuals.
 
@@ -62,7 +63,16 @@ def check_basis_dim(
             if stored is not None and len(stored) == len(y_arr)
             else None
         )
-    rsd = y_arr - model.predict(x_arr)
+    if offset is not None:
+        off_arr = model._validate_explicit_offset(offset, len(y_arr))
+    else:
+        stored_off = getattr(model, "_training_explicit_offset", None)
+        off_arr = (
+            np.asarray(stored_off, dtype=float)
+            if stored_off is not None and len(stored_off) == len(y_arr)
+            else None
+        )
+    rsd = y_arr - model.predict(x_arr, offset=off_arr)
     if w_arr is not None:
         rsd = np.sqrt(w_arr) * rsd
     if not np.all(np.isfinite(rsd)):
@@ -256,7 +266,7 @@ def check_basis_dim(
         lines.append(f"{row['term']:9s} {row['k_prime']:3d} {row['edf']:5.2f} {ki} {pv}")
 
     if plot:
-        model.plot_diagnostics(x_arr, y_arr, weights=w_arr)
+        model.plot_diagnostics(x_arr, y_arr, weights=w_arr, offset=off_arr)
 
     return {
         "terms": rows,

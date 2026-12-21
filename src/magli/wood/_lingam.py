@@ -49,7 +49,7 @@ class LinGAM(GAMCore):
         Alias for `lam`.
     bs : {'tp', 'ts', 'cr', 'cs', 'cc', 'ps', 'cp', 'bs', 're'}, default='tp'
         Spline basis constructor (``'re'`` treats values as categorical random-effect levels).
-    method : {'REML', 'GCV.Cp', 'GCV'}, default='REML'
+    method : {'REML', 'ML', 'GCV.Cp', 'GCV'}, default='REML'
         Smoothing optimization criterion (case-insensitive; ``'GCV'`` aliases
         ``'GCV.Cp'``). Magli defaults to ``'REML'`` whereas R ``mgcv`` defaults
         to ``'GCV.Cp'``; unsupported methods raise ``ValueError``.
@@ -60,6 +60,8 @@ class LinGAM(GAMCore):
         smooth remains sum-to-zero constrained (matching R ``mgcv``'s ``-1``/
         ``0+`` semantics), so a smooth-only model cannot represent a nonzero
         mean.
+    scale : float, optional
+        Known residual variance; see :class:`GAMCore`.
 
     Notes
     -----
@@ -81,6 +83,7 @@ class LinGAM(GAMCore):
         method: str = "REML",
         gamma: float = 1.0,
         fit_intercept: bool = True,
+        scale: Optional[float] = None,
     ) -> None:
         n_splines_val, lam_val, spline_order_val = _resolve_lingam_params(
             n_splines, k, lam, sp, spline_order, default_lam=None
@@ -112,6 +115,7 @@ class LinGAM(GAMCore):
             gamma=gamma,
             fit_intercept=fit_intercept,
             spline_order=spline_order_val,
+            scale=scale,
         )
 
     @property
@@ -220,8 +224,9 @@ class LinGAM(GAMCore):
         x: ArrayLike,
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "LinGAM":
-        r"""Fit single-term GAM model using Simon Wood's REML or GCV criterion.
+        r"""Fit single-term GAM model using Simon Wood's REML, ML, GCV, or UBRE criterion.
 
         Parameters
         ----------
@@ -231,6 +236,8 @@ class LinGAM(GAMCore):
             Response values.
         weights : array_like of shape (n_samples,), optional
             Non-negative prior observation weights :math:`w_i`. Default is None.
+        offset : array_like of shape (n_samples,), optional
+            Fixed additive linear-predictor offset (Gaussian identity scope).
 
         Returns
         -------
@@ -242,7 +249,7 @@ class LinGAM(GAMCore):
         state = self._snapshot_fit_state()
         try:
             self._compile(x_arr)
-            self._fit_compiled(x_arr, y_arr, w_arr)
+            self._fit_compiled(x_arr, y_arr, w_arr, offset=offset)
             self._set_knots_attrs(x_arr)
         except Exception:
             self._restore_fit_state(state)
@@ -267,8 +274,9 @@ class LinGAM(GAMCore):
         lam: Optional[ArrayLike] = None,
         gamma: Optional[float] = None,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "LinGAM":
-        r"""Select optimal basis dimension `k` (and optionally `lam`) via REML or GCV.
+        r"""Select optimal basis dimension `k` (and optionally `lam`) via REML, ML, GCV, or UBRE.
 
         Candidate selection criterion: with ``method='REML'`` and a grid that
         varies only ``lam`` at a fixed ``k`` with all positive candidates,
@@ -292,6 +300,8 @@ class LinGAM(GAMCore):
             GCV penalty inflation multiplier.
         weights : array_like of shape (n_samples,), optional
             Observation weights.
+        offset : array_like of shape (n_samples,), optional
+            Fixed additive linear-predictor offset (Gaussian identity scope).
 
         Returns
         -------
@@ -307,7 +317,7 @@ class LinGAM(GAMCore):
         if self.bs == "re":
             if lam is None:
                 self.gamma = gamma
-                return self.fit(x_arr, y_arr, weights=w_arr)
+                return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
             k_list = [self.n_splines]
         else:
             default_k = [self.n_splines] if lam is not None else np.arange(5, 25, 2)
@@ -343,6 +353,7 @@ class LinGAM(GAMCore):
                     gamma=gamma,
                     spline_order=self.spline_order,
                     fit_intercept=self.fit_intercept,
+                    scale=self.scale,
                 )
                 cand_base._compile(x_compile)
             except (ValueError, np.linalg.LinAlgError) as exc:
@@ -362,7 +373,8 @@ class LinGAM(GAMCore):
                     ]
                     cand.lam = l_cand
                     cand._fit_compiled(
-                        x_arr, y_arr, w_arr, compute_inference=False, clear_cache=False
+                        x_arr, y_arr, w_arr, compute_inference=False,
+                        clear_cache=False, offset=offset,
                     )
                     if best_cand is None or cand.statistics_[crit_key] < best_score:
                         best_score = cand.statistics_[crit_key]
@@ -379,8 +391,9 @@ class LinGAM(GAMCore):
                 compute_inference=True,
                 clear_cache=True,
                 sp_opt=best_cand.statistics_.get(
-                "full_sp", best_cand.statistics_["sp"]
-            ),
+                    "full_sp", best_cand.statistics_["sp"]
+                ),
+                offset=offset,
             )
             self.gamma = gamma
             self._adopt_fit(best_cand)

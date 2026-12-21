@@ -672,6 +672,52 @@ The REML score itself is reported in ``statistics_`` along with the
 estimated :math:`\lambda` values, so you can compare models on the
 restricted likelihood.
 
+**Maximum likelihood (``method='ML'``).**  In R ``mgcv``, Gaussian ML
+integrates only over the penalized range space :math:`U_r` spanned by the
+active penalties (leaving the unpenalized null space fixed), with scale profile
+:math:`\hat\sigma^2 = D_p / n`:
+
+.. math::
+
+   \ell_{\text{ML}}(\boldsymbol{\lambda}) \;=\;
+   \frac{D_p}{2\gamma\hat\sigma^2}
+   + \frac{n}{2\gamma}\log(2\pi\hat\sigma^2)
+   + \frac{1}{2}\log\bigl|U_r^\top H U_r\bigr|
+   - \frac{1}{2}\log |S_{\boldsymbol{\lambda}}|_+ .
+
+The gradient and analytical outer Hessian (for ``edf2``, ``Vc``, and
+``sp_vcov()``) replace :math:`H^{-1}` with
+:math:`M_{\text{ML}} = U_r (U_r^\top H U_r)^{-1} U_r^\top` in the
+log-determinant trace terms, while :math:`\hat{\boldsymbol{\beta}}`,
+:math:`D_p`, :math:`J`, and :math:`V_{b,\text{corr}}` continue to use the full
+penalized normal matrix :math:`H`.
+
+**Known residual variance (``scale=``) and UBRE.**  When a positive residual
+variance :math:`\sigma^2` is supplied, ``REML`` and ``ML`` substitute
+:math:`\sigma^2` directly into the objective and drop the log-scale block from
+the outer Hessian (so ``sp_vcov()`` is :math:`m \times m`, or ``None`` when all
+smoothing parameters are fixed).  With ``method='GCV.Cp'``, supplying ``scale=``
+switches the criterion to **UBRE** (Un-Biased Risk Estimator, matching
+``mgcv``):
+
+.. math::
+
+   V_u(\boldsymbol{\lambda}) \;=\;
+   \frac{\text{RSS}}{n} - \sigma^2 + \frac{2\gamma\,\text{EDF}\,\sigma^2}{n}.
+
+Under a known scale, summary tables use normal (:math:`z`) and chi-square
+inference, prediction intervals use normal quantiles, and ``loglikelihood()`` /
+``aic()`` / ``bic()`` use ``mgcv``'s known-scale Gaussian formula without adding
+``+1`` for an estimated scale parameter.
+
+**Additive offsets.**  For Gaussian identity models with an offset vector
+:math:`\mathbf{o}` (from formula ``offset(j)``, explicit ``offset=``, or their
+sum), fitting solves on the working response
+:math:`\mathbf{y}_{\text{work}} = \mathbf{y} - \mathbf{o}` and adds
+:math:`\mathbf{o}` back to fitted values and response/link predictions, while
+retaining raw :math:`\mathbf{y}` for ``mgcv``'s adjusted :math:`R^2`
+denominator.
+
 .. _section-wood-inference:
 
 Inference with Two Covariances and Wood's F-Test

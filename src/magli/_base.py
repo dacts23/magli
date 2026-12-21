@@ -69,7 +69,12 @@ def _require_int(val: Any, name: str) -> int:
     return int(val)
 
 
-_WOOD_METHOD_ALIASES = {"REML": "REML", "GCV.CP": "GCV.CP", "GCV": "GCV.CP"}
+_WOOD_METHOD_ALIASES = {
+    "REML": "REML",
+    "ML": "ML",
+    "GCV.CP": "GCV.CP",
+    "GCV": "GCV.CP",
+}
 
 
 def _normalize_wood_method(method: Any) -> str:
@@ -79,15 +84,30 @@ def _normalize_wood_method(method: Any) -> str:
     key = method.strip().upper()
     if key in _WOOD_METHOD_ALIASES:
         return _WOOD_METHOD_ALIASES[key]
-    if key in ("ML", "P-REML", "P-ML", "FREML", "NCV", "UBRE", "GACV.CP"):
+    if key in ("P-REML", "P-ML", "FREML", "NCV", "UBRE", "GACV.CP"):
         raise ValueError(
             f"Unknown method '{method}': not implemented in magli; "
-            "choose 'REML' or 'GCV.Cp'."
+            "choose 'REML', 'ML', or 'GCV.Cp'."
         )
     raise ValueError(
-        f"Unknown method '{method}'. Choose 'REML' or 'GCV.Cp' "
+        f"Unknown method '{method}'. Choose 'REML', 'ML', or 'GCV.Cp' "
         "('GCV' is accepted as an alias for 'GCV.Cp')."
     )
+
+
+def _validate_scale(scale: Any) -> Optional[float]:
+    """Validate optional known residual variance scale."""
+    if scale is None:
+        return None
+    if isinstance(scale, bool):
+        raise ValueError("scale must be finite and positive when supplied.")
+    try:
+        scale_val = float(scale)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("scale must be finite and positive when supplied.") from exc
+    if not np.isfinite(scale_val) or scale_val <= 0.0:
+        raise ValueError("scale must be finite and positive when supplied.")
+    return scale_val
 
 
 def _require_bool(val: Any, name: str, *, allow_int01: bool = False) -> bool:
@@ -289,8 +309,14 @@ def _fit_summary_stats(
     edf: float,
     *,
     n_total: Optional[int] = None,
+    y_rsq: Optional[np.ndarray] = None,
 ) -> Tuple[float, float, float, float, int]:
-    """Compute null deviance, deviance explained, adjusted R^2, log-weight sum, and n."""
+    """Compute null deviance, deviance explained, adjusted R^2, log-weight sum, and n.
+
+    ``y`` is the working response for residuals/null deviance (``y - offset``
+    when an offset is present); ``y_rsq`` optionally supplies the raw response
+    used for mgcv's adjusted R^2 denominator.
+    """
     if weights is not None:
         mask = weights > 0
         w_pos = weights[mask]
@@ -303,12 +329,19 @@ def _fit_summary_stats(
         w_sqrt = np.sqrt(w_pos)
         y0_w = w_sqrt * (y_pos - y_mean)
         res_w = w_sqrt * (y_pos - y_hat_pos)
+        if y_rsq is not None:
+            yr_pos = y_rsq[mask]
+            yr_mean = float(np.average(yr_pos, weights=w_pos))
+            y0_rsq = w_sqrt * (yr_pos - yr_mean)
+        else:
+            y0_rsq = y0_w
     else:
         n_obs = len(y)
         y0_w = y - float(np.mean(y))
         null_deviance = float(np.sum(y0_w**2))
         log_w_sum = 0.0
         res_w = y - y_hat
+        y0_rsq = y_rsq - float(np.mean(y_rsq)) if y_rsq is not None else y0_w
 
     n_count = n_total if n_total is not None else n_obs
     dev_explained = (
@@ -316,7 +349,7 @@ def _fit_summary_stats(
         if null_deviance > 0.0
         else float("nan")
     )
-    var_y0 = float(np.var(y0_w))
+    var_y0 = float(np.var(y0_rsq))
     r_sq_adj = (
         1.0 - (float(np.var(res_w)) * (n_count - 1)) / (var_y0 * max(n_count - edf, 1.0))
         if var_y0 > 0.0
@@ -387,6 +420,8 @@ class _GAMBase:
     _training_y: Optional[np.ndarray] = None
     _training_weights: Optional[np.ndarray] = None
     _training_fitted: Optional[np.ndarray] = None
+    _training_explicit_offset: Optional[np.ndarray] = None
+    _offset_features: List[int] = []
 
     @property
     def is_fitted(self) -> bool:
@@ -418,11 +453,15 @@ class _GAMBase:
         s = float(self.statistics_["scale"])
         return s if self._scale_is_var else s * s
 
-    def fitted(self, x: Optional[ArrayLike] = None) -> np.ndarray:
+    def fitted(
+        self,
+        x: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
+    ) -> np.ndarray:
         """Return training fitted values (or predictions for supplied ``x``)."""
         self._check_fitted()
         if x is not None:
-            return np.asarray(self.predict(x), dtype=float)
+            return np.asarray(self.predict(x, offset=offset), dtype=float)
         if self._training_fitted is None:
             raise RuntimeError("Training fitted values are not available.")
         return np.array(self._training_fitted, dtype=float, copy=True)
@@ -606,7 +645,7 @@ class _GAMBase:
         """
         self._check_fitted()
         st = self.statistics_
-        if st.get("method") != "REML":
+        if st.get("method") not in ("REML", "ML"):
             return None
         opt = st.get("optimizer") or {}
         hess = opt.get("hess")
@@ -701,6 +740,7 @@ class _GAMBase:
             "_training_y",
             "_training_x",
             "_training_fitted",
+            "_training_explicit_offset",
         )
         present = [name for name in names if hasattr(self, name)]
         return {
@@ -722,6 +762,7 @@ class _GAMBase:
             "_training_y",
             "_training_x",
             "_training_fitted",
+            "_training_explicit_offset",
         )
         present = set(state["_present"])
         for name in names:
@@ -743,6 +784,8 @@ class _GAMBase:
                 feats.append(by)
             if feats:
                 req_max = max(req_max, max(int(f) for f in feats) + 1)
+        for f in getattr(self, "_offset_features", None) or []:
+            req_max = max(req_max, int(f) + 1)
         return req_max
 
     def _validate_feature_indices(self, n_cols: int) -> None:
@@ -762,6 +805,62 @@ class _GAMBase:
                         f"({self._term_label(term)}) is out of range for "
                         f"input with {n_cols} column(s)."
                     )
+        for f in getattr(self, "_offset_features", None) or []:
+            if int(f) < 0 or int(f) >= n_cols:
+                raise ValueError(
+                    f"Feature index {int(f)} in offset({int(f)}) is out of "
+                    f"range for input with {n_cols} column(s)."
+                )
+
+    @staticmethod
+    def _validate_explicit_offset(
+        offset: ArrayLike, n: int, *, allow_nan: bool = False
+    ) -> np.ndarray:
+        """Validate an explicit additive offset vector."""
+        if np.iscomplexobj(offset):
+            raise ValueError("offset must be real-valued, not complex.")
+        try:
+            off_raw = np.asarray(offset, dtype=float)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("offset must be real-valued numeric data.") from exc
+        if off_raw.ndim > 2 or (off_raw.ndim == 2 and off_raw.shape[1] != 1):
+            raise ValueError(
+                f"offset must be 1D (or column vector of shape (n, 1)), got shape {off_raw.shape}."
+            )
+        off = off_raw.ravel()
+        if len(off) != n:
+            raise ValueError(
+                f"offset length ({len(off)}) must match n_samples ({n})."
+            )
+        if not allow_nan and not np.all(np.isfinite(off)):
+            raise ValueError("offset must be finite.")
+        return off
+
+    def _evaluate_offset(
+        self,
+        x: np.ndarray,
+        offset: Optional[ArrayLike] = None,
+        *,
+        allow_nan: bool = False,
+    ) -> np.ndarray:
+        """Evaluate formula offset column(s) plus an optional explicit offset."""
+        n = len(x)
+        total = np.zeros(n, dtype=float)
+        for f in getattr(self, "_offset_features", None) or []:
+            try:
+                col = np.asarray(x[:, int(f)], dtype=float).ravel()
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"offset() feature {int(f)} must be numeric."
+                ) from exc
+            if not allow_nan and not np.all(np.isfinite(col)):
+                raise ValueError("offset() column contains NaN or infinity.")
+            total = total + col
+        if offset is not None:
+            total = total + self._validate_explicit_offset(
+                offset, n, allow_nan=allow_nan
+            )
+        return total
 
     def _compile(self, x: np.ndarray) -> None:
         n_cols = x.shape[1] if x.ndim > 1 else 1
@@ -785,6 +884,8 @@ class _GAMBase:
         blocks = [t.build_columns(x) for t in terms]
         if fit_intercept:
             blocks.append(np.ones((len(x), 1), dtype=float))
+        if not blocks:
+            return np.zeros((len(x), 0), dtype=float)
         return np.hstack(blocks).astype(float)
 
     def _build_model_matrix(self, x: np.ndarray) -> np.ndarray:
@@ -878,7 +979,7 @@ class _GAMBase:
             Term labels/indices whose contributions are excluded.
         unconditional : bool, default=False
             Use stored smoothing-parameter-uncertainty covariance ``Vc`` for
-            standard errors when available (Wood free-REML fits); otherwise
+            standard errors when available (Wood free-REML/ML fits); otherwise
             warn and fall back to ``Vp``.
         se_with_mean : bool, default=False
             For ``type='terms'``, include intercept covariance in term SEs.
@@ -887,7 +988,10 @@ class _GAMBase:
             Missing-value handling; ``omit``/``exclude`` drop incomplete rows.
             Alias ``na.action`` is also accepted.
         offset : array_like, optional
-            Additive offset added to the linear predictor (length ``len(x)``).
+            Additive offset added to the response/link linear predictor
+            (length ``len(x)``). Formula ``offset(j)`` columns are evaluated
+            automatically for response/link predictions; offsets are excluded
+            from ``type='terms'``/``'iterms'``/``'lpmatrix'`` like R ``mgcv``.
 
         Returns
         -------
@@ -965,11 +1069,10 @@ class _GAMBase:
             row_missing |= _missing_mask(x_arr[:, col])
         offset_arr: Optional[np.ndarray] = None
         if offset is not None:
-            offset_arr = np.asarray(offset, dtype=float).ravel()
-            if len(offset_arr) != n_orig:
-                raise ValueError(
-                    f"offset length ({len(offset_arr)}) must match x length ({n_orig})."
-                )
+            offset_arr = self._validate_explicit_offset(
+                offset, n_orig, allow_nan=True
+            )
+            row_missing |= _missing_mask(offset_arr)
         if na_key in ("omit", "exclude") and np.any(row_missing):
             keep = ~row_missing
             x_arr = x_arr[keep]
@@ -1083,7 +1186,12 @@ class _GAMBase:
             for j in excluded_idx:
                 s0, s1 = self._coef_slices[j]
                 X[:, s0:s1] = 0.0
-        lp = X @ self.coef_
+        formula_offset = (
+            self._evaluate_offset(x_arr, allow_nan=True)
+            if getattr(self, "_offset_features", None)
+            else np.zeros(n, dtype=float)
+        )
+        lp = X @ self.coef_ + formula_offset
         if offset_arr is not None:
             lp = lp + offset_arr
         if se_fit:
@@ -1203,7 +1311,12 @@ class _GAMBase:
             return contrib, se
         return contrib
 
-    def confidence_intervals(self, x: ArrayLike, width: float = 0.95) -> np.ndarray:
+    def confidence_intervals(
+        self,
+        x: ArrayLike,
+        width: float = 0.95,
+        offset: Optional[ArrayLike] = None,
+    ) -> np.ndarray:
         r"""Compute pointwise confidence intervals for the true mean function :math:`E[y|x]`.
 
         Calculates upper and lower confidence bounds reflecting epistemic parameter
@@ -1255,9 +1368,14 @@ class _GAMBase:
         >>> bool(ci[0, 0] < ci[0, 1])
         True
         """
-        return self._compute_intervals(x, width, prediction=False)
+        return self._compute_intervals(x, width, prediction=False, offset=offset)
 
-    def prediction_intervals(self, x: ArrayLike, width: float = 0.95) -> np.ndarray:
+    def prediction_intervals(
+        self,
+        x: ArrayLike,
+        width: float = 0.95,
+        offset: Optional[ArrayLike] = None,
+    ) -> np.ndarray:
         r"""Compute pointwise prediction intervals for future observable responses :math:`y_{\text{new}}`.
 
         Unlike confidence intervals which quantify uncertainty in the expected mean :math:`E[y|x]`,
@@ -1306,15 +1424,19 @@ class _GAMBase:
         >>> bool((pi[0, 1] - pi[0, 0]) > (ci[0, 1] - ci[0, 0]))
         True
         """
-        return self._compute_intervals(x, width, prediction=True)
+        return self._compute_intervals(x, width, prediction=True, offset=offset)
 
     def _compute_intervals(
-        self, x: ArrayLike, width: float, prediction: bool
+        self,
+        x: ArrayLike,
+        width: float,
+        prediction: bool,
+        offset: Optional[ArrayLike] = None,
     ) -> np.ndarray:
         self._check_fitted()
         if not (0.0 < width < 1.0):
             raise ValueError("width must be strictly between 0 and 1.")
-        lp, se_fit = self.predict(x, se_fit=True)
+        lp, se_fit = self.predict(x, se_fit=True, offset=offset)
         var = se_fit**2
         if prediction:
             s = self.statistics_["scale"]
@@ -1322,8 +1444,11 @@ class _GAMBase:
 
         alpha = (1.0 - width) / 2.0
         df = max(self.statistics_["n_samples"] - self.statistics_["edof"], 1.0)
-        # mgcv confidence bands use normal quantiles with the Bayesian covariance
-        dist = stats.norm if (self._scale_is_var and not prediction) else stats.t(df=df)
+        # mgcv confidence bands (and known-scale prediction intervals) use normal quantiles
+        use_norm = self._scale_is_var and (
+            not prediction or not self.statistics_.get("scale_estimated", True)
+        )
+        dist = stats.norm if use_norm else stats.t(df=df)
         q_lo = dist.ppf(alpha)
         q_hi = dist.ppf(1.0 - alpha)
 
@@ -1356,6 +1481,23 @@ class _GAMBase:
         n = self.statistics_["n_samples"]
         rss = self.statistics_["rss"]
         s = self.statistics_["scale"]
+        log_w = self.statistics_.get("log_weights_sum", 0.0)
+        if not self.statistics_.get("scale_estimated", True):
+            # mgcv known-scale Gaussian logLik/AIC uses dev1 = scale * sum(w)
+            # (constant in residuals) rather than the residual deviance.
+            w = (
+                np.ones(int(n), dtype=float)
+                if self._training_weights is None
+                else np.asarray(self._training_weights, dtype=float)
+            )
+            sumw = float(np.sum(w))
+            n_rows = float(n)
+            scale_val = max(float(s), np.finfo(float).tiny)
+            return float(
+                -0.5 * n_rows * (np.log(2.0 * np.pi * scale_val * sumw / n_rows) + 1.0)
+                - 1.0
+                + 0.5 * log_w
+            )
         if self._scale_is_var:
             s2 = rss / n
             if self.statistics_.get("zero_scale", False):
@@ -1370,16 +1512,16 @@ class _GAMBase:
         else:
             s2 = s**2
         s2 = max(s2, np.finfo(float).tiny)
-        log_w = self.statistics_.get("log_weights_sum", 0.0)
         return float(
             -0.5 * n * np.log(2.0 * np.pi * s2) - 0.5 * rss / s2 + 0.5 * log_w
         )
 
     def _ll_df(self) -> float:
-        """Degrees of freedom for AIC/BIC; mgcv uses edf2 (smoothing-parameter-uncertainty corrected) when available."""
+        """Degrees of freedom for AIC/BIC; mgcv uses edf2 when available and adds 1 only for estimated scale."""
         st = self.statistics_
-        df = st.get("edof_aic", st["edof"]) + 1
-        return float(min(df, len(self.coef_) + 1)) if self._scale_is_var else float(df)
+        scale_estimated = st.get("scale_estimated", True)
+        df = float(st.get("edof_aic", st["edof"])) + (1.0 if scale_estimated else 0.0)
+        return float(min(df, len(self.coef_) + 1)) if self._scale_is_var else df
 
     def aic(self) -> float:
         r"""Compute the Akaike Information Criterion (AIC).
@@ -1522,13 +1664,17 @@ class _GAMBase:
                     label = f"{kind}({','.join(str(f) for f in feats)}{by_str})"
                 f_val = float(st["f_stat_per_term"][i])
                 ref_val = float(st["ref_df_per_term"][i])
+                if bool(st.get("scale_estimated", True)):
+                    f_out, chi_out = f_val, f_val * ref_val
+                else:
+                    f_out, chi_out = float("nan"), f_val
                 s_rows.append(
                     {
                         "term": label,
                         "edf": float(st["edf_per_term"][i]),
                         "ref_df": ref_val,
-                        "f": f_val,
-                        "chi_sq": f_val * ref_val,
+                        "f": f_out,
+                        "chi_sq": chi_out,
                         "stat": f_val,
                         "p_value": float(st["p_values_per_term"][i]),
                     }
@@ -1566,7 +1712,7 @@ class _GAMBase:
             cov_unscaled = cov / sig2
         else:
             cov_unscaled = np.full_like(cov, np.nan)
-        est_disp = dispersion is None
+        est_disp = dispersion is None and bool(st.get("scale_estimated", True))
         if dispersion is not None:
             cov_scaled = dispersion * cov_unscaled
             disp_used = dispersion
@@ -1577,7 +1723,7 @@ class _GAMBase:
         p_rows, p_terms_rows, s_rows = self._term_rows()
         # Default path preserves the exact existing statistics; freq/dispersion
         # recompute tables from the requested covariance/scale.
-        if not freq and dispersion is None:
+        if not freq and est_disp:
             se_all = np.asarray(st["se"], dtype=float)
         else:
             se_all = np.sqrt(np.maximum(np.diag(cov_scaled), 0.0))
@@ -1692,11 +1838,63 @@ class _GAMBase:
             # Recompute smooth term tests with Vp scaled by dispersion/sig2.
             R_fit = st.get("R")
             Vp = st.get("Vp")
-            if R_fit is not None and Vp is not None:
-                from .wood._tests import wood_test_stat
+            if (
+                R_fit is not None
+                and Vp is not None
+                and np.isfinite(sig2)
+                and sig2 > 0.0
+                and np.all(np.isfinite(Vp))
+            ):
+                R_arr = np.asarray(R_fit, dtype=float)
+                Vp_scaled = disp_used * (np.asarray(Vp, dtype=float) / sig2)
+                S_final = st.get("_S_final")
+                if S_final is not None:
+                    from .wood._optimizer import _compute_term_tests
 
-                Vp_scaled = dispersion * (np.asarray(Vp, dtype=float) / sig2)
-                R_fit = np.asarray(R_fit, dtype=float)
+                    if self._training_weights is not None:
+                        w_pos = np.asarray(self._training_weights, dtype=float)
+                        w_pos = w_pos[w_pos > 0.0]
+                        w_scale = float(np.mean(w_pos)) if w_pos.size else 1.0
+                    else:
+                        w_scale = 1.0
+                    edf_c = np.asarray(st["edof_per_coef"], dtype=float)
+                    edf1_c = np.asarray(st.get("_edof1_per_coef", edf_c), dtype=float)
+                    _, stats_all, pvals_all, refs_all = _compute_term_tests(
+                        np.asarray(self.coef_, dtype=float),
+                        R_arr,
+                        np.asarray(S_final, dtype=float),
+                        Vp_scaled,
+                        disp_used / w_scale,
+                        self._coef_slices,
+                        st.get("_pen_bounds", []),
+                        edf_c,
+                        edf1_c,
+                        -1.0,
+                        S_unit=st.get("_S_unit"),
+                        ref_df_override=st.get("ref_df_per_term"),
+                    )
+                else:
+                    from .wood._tests import wood_test_stat
+
+                    stats_all, pvals_all, refs_all = [], [], []
+                    for i, t in enumerate(self._terms):
+                        tname = type(t).__name__
+                        if "SplineTerm" not in tname and "TensorTerm" not in tname:
+                            stats_all.append(float("nan"))
+                            pvals_all.append(float("nan"))
+                            refs_all.append(float("nan"))
+                            continue
+                        start, end = self._coef_slices[i]
+                        stat_s, p_s, rank_s = wood_test_stat(
+                            np.asarray(self.coef_[start:end], dtype=float),
+                            R_arr[:, start:end],
+                            Vp_scaled[start:end, start:end],
+                            float(st["ref_df_per_term"][i]),
+                            -1.0,
+                        )
+                        stats_all.append(float(stat_s))
+                        pvals_all.append(float(p_s))
+                        refs_all.append(float(rank_s))
                 new_s_rows = []
                 for i, t in enumerate(self._terms):
                     tname = type(t).__name__
@@ -1713,30 +1911,29 @@ class _GAMBase:
                         label = (
                             f"{kind}({','.join(str(f) for f in feats)}{by_str})"
                         )
-                    start, end = self._coef_slices[i]
-                    stat_s, p_s, rank_s = wood_test_stat(
-                        np.asarray(self.coef_[start:end], dtype=float),
-                        R_fit[:, start:end],
-                        Vp_scaled[start:end, start:end],
-                        float(st["ref_df_per_term"][i]),
-                        -1.0,
-                    )
                     new_s_rows.append(
                         {
                             "term": label,
                             "edf": float(st["edf_per_term"][i]),
-                            "ref_df": float(rank_s),
+                            "ref_df": float(refs_all[i]),
                             "f": float("nan"),
-                            "chi_sq": float(stat_s),
-                            "stat": float(stat_s),
-                            "p_value": float(p_s),
+                            "chi_sq": float(stats_all[i]),
+                            "stat": float(stats_all[i]),
+                            "p_value": float(pvals_all[i]),
                         }
                     )
                 s_rows = new_s_rows
 
         score_val = float(st.get("score", st["GCV"]))
-        method = str(getattr(self, "method", "GCV")).upper()
-        method_label = "-REML" if method == "REML" else "GCV"
+        method = str(st.get("method", getattr(self, "method", "GCV"))).upper()
+        if method == "REML":
+            method_label = "-REML"
+        elif method == "ML":
+            method_label = "-ML"
+        elif method == "UBRE":
+            method_label = "UBRE"
+        else:
+            method_label = "GCV"
         p_coeff = np.array([row["estimate"] for row in p_rows], dtype=float)
         p_t = np.array([row["stat"] for row in p_rows], dtype=float)
         p_pv = np.array([row["p_value"] for row in p_rows], dtype=float)
@@ -1931,6 +2128,7 @@ class _GAMBase:
         y: ArrayLike,
         figsize: Optional[Tuple[int, int]] = None,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> Tuple[Any, np.ndarray]:
         r"""Generate a four-panel diagnostic plot for model validation and residual inspection.
 
@@ -1967,7 +2165,9 @@ class _GAMBase:
         --------
         plot_decomposition : Visualize individual additive term contributions.
         """
-        return _plot_diagnostics_fn(self, x, y, figsize=figsize, weights=weights)
+        return _plot_diagnostics_fn(
+            self, x, y, figsize=figsize, weights=weights, offset=offset
+        )
 
     def check(
         self,
@@ -1978,6 +2178,7 @@ class _GAMBase:
         seed: Optional[int] = None,
         plot: bool = False,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> Dict[str, Any]:
         """Run mgcv-style basis dimension checks using weighted residuals.
 
@@ -1993,6 +2194,7 @@ class _GAMBase:
             seed=seed,
             plot=plot,
             weights=weights,
+            offset=offset,
         )
 
     def anova(

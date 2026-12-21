@@ -428,6 +428,7 @@ def plot_diagnostics(
     y: ArrayLike,
     figsize: Optional[Tuple[int, int]] = None,
     weights: Optional[ArrayLike] = None,
+    offset: Optional[ArrayLike] = None,
 ) -> Tuple[Any, np.ndarray]:
     """Generate a four-panel residual diagnostic plot for a fitted GAM.
 
@@ -443,7 +444,16 @@ def plot_diagnostics(
     model._check_fitted()
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
 
-    y_fit = model.predict(x_arr)
+    if offset is not None:
+        off_arr = model._validate_explicit_offset(offset, len(y_arr))
+    else:
+        stored_off = getattr(model, "_training_explicit_offset", None)
+        off_arr = (
+            np.asarray(stored_off, dtype=float)
+            if stored_off is not None and len(stored_off) == len(y_arr)
+            else None
+        )
+    y_fit = model.predict(x_arr, offset=off_arr)
     if weights is not None:
         w_arr = _validate_weights(weights, len(y_arr))
     else:

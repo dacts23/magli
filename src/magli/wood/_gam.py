@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _GAMBase, _iter_1d, _normalize_wood_method, _require_bool, _require_int, _validate_xyw
+from .._base import _GAMBase, _iter_1d, _normalize_wood_method, _require_bool, _require_int, _validate_scale, _validate_xyw
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
@@ -34,11 +34,12 @@ class GAMCore(_GAMBase):
     ----------
     formula : str
         Additive formula expression (e.g. ``"s(0, k=10) + te(1, 2) + l(3)"``).
-    method : {'REML', 'GCV.Cp', 'GCV'}, default='REML'
+    method : {'REML', 'ML', 'GCV.Cp', 'GCV'}, default='REML'
         Smoothing optimization criterion (case-insensitive; ``'GCV'`` is an
         alias for ``'GCV.Cp'``). Magli defaults to ``'REML'`` whereas R
-        ``mgcv::gam`` defaults to ``'GCV.Cp'``. ``'ML'``/penalized criteria
-        are not implemented and raise a clear ``ValueError``.
+        ``mgcv::gam`` defaults to ``'GCV.Cp'``. Penalized criteria
+        (``P-REML``/``P-ML``/``GACV.Cp``/``NCV``) are not implemented and
+        raise a clear ``ValueError``.
     gamma : float, default=1.0
         GCV penalty inflation multiplier.
     fit_intercept : bool, default=True
@@ -49,6 +50,11 @@ class GAMCore(_GAMBase):
         Default spline polynomial order.
     select : bool, default=False
         If True, applies extra null-space shrinkage penalties for feature selection.
+    scale : float, optional
+        Known residual variance (Gaussian identity scope). If supplied,
+        ``GCV.Cp`` switches to the known-scale UBRE criterion (matching R
+        ``mgcv``), ``REML``/``ML`` use the fixed scale in the objective and
+        inference, and AIC/BIC use edf2 without the extra scale parameter.
     """
 
     _scale_is_var = True
@@ -61,6 +67,7 @@ class GAMCore(_GAMBase):
         fit_intercept: bool = True,
         spline_order: int = 3,
         select: bool = False,
+        scale: Optional[float] = None,
     ) -> None:
         self.formula = formula
         self.method = _normalize_wood_method(method)
@@ -72,8 +79,13 @@ class GAMCore(_GAMBase):
         if self.spline_order < 1:
             raise ValueError("spline_order must be >= 1.")
         self.select = _require_bool(select, "select")
+        self.scale = _validate_scale(scale)
 
         configs = parse_formula(formula)
+        self._offset_features = [
+            int(cfg["features"][0]) for cfg in configs if cfg["type"] == "offset"
+        ]
+        configs = [cfg for cfg in configs if cfg["type"] != "offset"]
         deduped = []
         seen = set()
         for cfg in configs:
@@ -102,6 +114,7 @@ class GAMCore(_GAMBase):
         self._training_y: Optional[np.ndarray] = None
         self._training_x: Optional[np.ndarray] = None
         self._training_fitted: Optional[np.ndarray] = None
+        self._training_explicit_offset: Optional[np.ndarray] = None
 
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
@@ -116,6 +129,7 @@ class GAMCore(_GAMBase):
         x: ArrayLike,
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "GAMCore":
         r"""Fit multi-term GAM model using REML or GCV criteria.
 
@@ -127,6 +141,10 @@ class GAMCore(_GAMBase):
             Response values.
         weights : array_like of shape (n_samples,), optional
             Non-negative prior observation weights :math:`w_i`.
+        offset : array_like of shape (n_samples,), optional
+            Fixed additive linear-predictor offset (Gaussian identity scope).
+            Formula ``offset(j)`` terms are also supported and summed with
+            this vector.
 
         Returns
         -------
@@ -137,7 +155,7 @@ class GAMCore(_GAMBase):
         state = self._snapshot_fit_state()
         try:
             self._compile(x_arr)
-            return self._fit_compiled(x_arr, y_arr, w_arr)
+            return self._fit_compiled(x_arr, y_arr, w_arr, offset=offset)
         except Exception:
             self._restore_fit_state(state)
             raise
@@ -150,6 +168,7 @@ class GAMCore(_GAMBase):
         compute_inference: bool = True,
         clear_cache: bool = True,
         sp_opt: Optional[List[float]] = None,
+        offset: Optional[ArrayLike] = None,
     ) -> "GAMCore":
         self._compute_coef_slices()
         X = self._build_model_matrix(x_arr)
@@ -185,6 +204,14 @@ class GAMCore(_GAMBase):
                     term_sps[pen_idx] if pen_idx < len(term_sps) else None
                 )
 
+        explicit_offset = (
+            None
+            if offset is None
+            else self._validate_explicit_offset(offset, len(x_arr)).copy()
+        )
+        offset_vec = self._evaluate_offset(x_arr)
+        if explicit_offset is not None:
+            offset_vec = offset_vec + explicit_offset
         fit_res = fit_wood_engine(
             X=X,
             y=y_arr,
@@ -198,11 +225,16 @@ class GAMCore(_GAMBase):
             weights=w_arr,
             compute_inference=compute_inference,
             sp_opt=sp_opt,
+            offset=offset_vec,
+            scale=self.scale,
         )
 
         self.coef_ = fit_res["coef"]
         self._training_x = np.array(x_arr, copy=True)
-        self._training_fitted = np.asarray(X @ self.coef_, dtype=float).copy()
+        self._training_explicit_offset = explicit_offset
+        self._training_fitted = np.asarray(
+            X @ self.coef_ + offset_vec, dtype=float
+        ).copy()
 
         sp_idx = 0
         for term, n_pens in zip(self._terms, pen_counts):
@@ -229,6 +261,7 @@ class GAMCore(_GAMBase):
             "GCV": fit_res["GCV"],
             "score": fit_res["score"],
             "method": fit_res["method"],
+            "scale_estimated": fit_res.get("scale_estimated", True),
             "sp": fit_res["free_sp"],
             "free_sp": fit_res["free_sp"],
             "full_sp": fit_res["full_sp"],
@@ -244,6 +277,11 @@ class GAMCore(_GAMBase):
             "constant_response": fit_res["constant_response"],
             "saturated": fit_res["saturated"],
             "R": fit_res["R"],
+            "_S_final": fit_res["_S_final"],
+            "_S_unit": fit_res["_S_unit"],
+            "_pen_bounds": fit_res["_pen_bounds"],
+            "_edof1_per_coef": fit_res["_edof1_per_coef"],
+            "offset": offset_vec.copy(),
         }
         self._training_weights = (
             None if w_arr is None else np.asarray(w_arr, dtype=float).copy()
@@ -260,6 +298,7 @@ class GAMCore(_GAMBase):
         n_splines: Optional[Any] = None,
         search_terms: Optional[Any] = None,
         weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
         **kwargs: Any,
     ) -> "GAMCore":
         """Search over candidate basis dimensions k for smooth terms via GCV.
@@ -307,7 +346,7 @@ class GAMCore(_GAMBase):
                     f"n_splines/k gridsearch requires at least one smooth term (got '{self.formula}')."
                 )
             self.gamma = gamma
-            return self.fit(x_arr, y_arr, weights=w_arr)
+            return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
 
         selected = self._parse_search_terms(
             search_terms,
@@ -328,7 +367,7 @@ class GAMCore(_GAMBase):
                     "search_terms did not select any smooth term for n_splines/k gridsearch."
                 )
             self.gamma = gamma
-            return self.fit(x_arr, y_arr, weights=w_arr)
+            return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
 
         if n_splines_grids is None:
             grids = [
@@ -417,12 +456,15 @@ class GAMCore(_GAMBase):
                 cand_model.fit_intercept = self.fit_intercept
                 cand_model.spline_order = self.spline_order
                 cand_model.select = self.select
+                cand_model.scale = self.scale
+                cand_model._offset_features = list(self._offset_features)
                 cand_model._store_design_matrix = self._store_design_matrix
                 cand_model.n_features_in_ = n_features
                 cand_model._terms = cand_terms
                 cand_model._term_configs = configs_copy
                 cand_model._fit_compiled(
-                    x_arr, y_arr, w_arr, compute_inference=False, clear_cache=False
+                    x_arr, y_arr, w_arr, compute_inference=False,
+                    clear_cache=False, offset=offset,
                 )
                 if best_model is None or cand_model.statistics_["GCV"] < best_gcv:
                     best_gcv = cand_model.statistics_["GCV"]
@@ -441,6 +483,7 @@ class GAMCore(_GAMBase):
                 sp_opt=best_model.statistics_.get(
                     "full_sp", best_model.statistics_["sp"]
                 ),
+                offset=offset,
             )
             self.gamma = gamma
             self._adopt_fit(best_model)
@@ -460,6 +503,7 @@ class GAMCore(_GAMBase):
         self._training_y = other._training_y
         self._training_x = other._training_x
         self._training_fitted = other._training_fitted
+        self._training_explicit_offset = other._training_explicit_offset
 
     def plot_decomposition(
         self,
