@@ -837,11 +837,9 @@ def fit_wood_engine(
         for i, idx in enumerate(free_indices):
             best_sp[idx] = float(np.exp(opt.x[i]))
 
-    scale_val = (
-        best_rss / max(n_obs - best_edf, 1.0)
-        if len(free_indices) < n_pens
-        else best_scale
-    )
+    # mgcv reports scale.est = RSS/(n - edf); the REML profile scale can differ
+    # from it for rank-deficient/overlapping fits.
+    scale_val = best_rss / max(n_obs - best_edf, 1.0)
     Vp = best_H_inv * scale_val
     H_inv_RtR = best_H_inv @ RtR
     Ve = (H_inv_RtR @ best_H_inv) * scale_val
