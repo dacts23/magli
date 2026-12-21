@@ -117,7 +117,13 @@ def build_cr_basis(
     knots: Optional[np.ndarray] = None,
     shrink: bool = False,
 ) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
-    """Cubic regression spline basis ('cr') or with shrinkage ('cs')."""
+    """Cubic regression spline basis ('cr') or with shrinkage ('cs').
+
+    For 'cs' the 2D null space is canonicalized to (constant, centered linear)
+    with shrinkage weights (0.01, 0.1) * smallest positive eigenvalue. R mgcv
+    instead uses LAPACK eigenvectors for the same null space, so fits and
+    penalties differ only by that arbitrary rotation while eigenvalues match.
+    """
     x = np.asarray(x, dtype=float).ravel()
     if k < 3:
         raise ValueError(f"k must be at least 3 for bs='{'cs' if shrink else 'cr'}', got {k}.")

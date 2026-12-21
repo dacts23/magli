@@ -1094,3 +1094,107 @@ def test_valid_boundary_k_and_m_metadata_matches_mgcv():
     # cs k=3 accepted; numeric canonicalization difference tracked under item 23.
     m_cs = LinGAM(k=3, bs="cs", method="REML").fit(x, y)
     assert m_cs.is_fitted and np.isfinite(m_cs.statistics_["score"])
+
+def test_cs_canonical_shrinkage_eigenvalues_and_directions_vs_mgcv():
+    from magli.wood._smooths import build_smooth_basis
+
+    rng = np.random.default_rng(115)
+    x = rng.uniform(size=80)
+    for k in (3, 4, 8, 12):
+        X, [S], meta = build_smooth_basis(x, bs="cs", k=k)
+        ev_py = np.sort(np.linalg.eigvalsh(S))
+        r = run_r(
+            f"""
+            d <- data.frame(x = payload$x)
+            sm <- smoothCon(s(x, bs = "cs", k = {k}), data = d,
+                            absorb.cons = FALSE, scale.penalty = FALSE)[[1]]
+            cat(toJSON(list(ev = as.numeric(eigen(sm$S[[1]], symmetric = TRUE,
+                                                   only.values = TRUE)$values)),
+                       digits = 15, auto_unbox = TRUE))
+            """,
+            payload={"x": x},
+        )
+        ev_r = np.sort(np.asarray(r["ev"]))
+        assert X.shape == (80, k)
+        assert meta["rank"] == k and meta["null_space_dim"] == 0
+        assert np.allclose(ev_py, ev_r, rtol=1e-6, atol=1e-8)
+
+        xk = meta["xp"]
+        u0 = np.ones(k) / np.sqrt(k)
+        u1 = xk - np.mean(xk)
+        u1 = u1 / np.linalg.norm(u1)
+        s_min = ev_py[2]
+        assert np.allclose(S @ u0, (0.01 * s_min) * u0, atol=1e-10)
+        assert np.allclose(S @ u1, (0.1 * s_min) * u1, atol=1e-10)
+
+
+def test_cs_single_and_tensor_fit_tolerance_vs_mgcv():
+    rng = np.random.default_rng(116)
+    n = 90
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, n)
+    for k in (4, 8, 12):
+        m = LinGAM(k=k, bs="cs", method="REML").fit(x, y)
+        r = run_r(
+            f"""
+            d <- data.frame(x = payload$x, y = payload$y)
+            m <- gam(y ~ s(x, bs = "cs", k = {k}), data = d, method = "REML")
+            cat(toJSON(list(fit = as.numeric(fitted(m)), edf = sum(m$edf),
+                            score = as.numeric(m$gcv.ubre), sp = as.numeric(m$sp)),
+                       digits = 15, auto_unbox = TRUE))
+            """,
+            payload={"x": x, "y": y},
+        )
+        # cs null-space rotation ambiguity band (canonical vs mgcv LAPACK basis).
+        assert np.max(np.abs(m.predict(x) - np.asarray(r["fit"]))) < 1e-3
+        assert abs(m.edf_ - r["edf"]) < 0.02
+        assert np.isclose(m.statistics_["sp"][0], r["sp"], rtol=0.02)
+        assert abs(m.statistics_["score"] - r["score"]) < 1.0
+
+    x0 = rng.uniform(size=n)
+    x1 = rng.uniform(size=n)
+    yt = np.sin(2.0 * np.pi * x0) * np.cos(np.pi * x1) + rng.normal(0.0, 0.1, n)
+    X = np.column_stack([x0, x1])
+    cases = [
+        ("cs_cs", "te(0,1,bs='cs',k=4)", 'c("cs","cs")', (0.06, 1.5, 4.0)),
+        ("cs_cr", "te(0,1,bs=['cs','cr'],k=4)", 'c("cs","cr")', (1e-3, 1e-2, 1.0)),
+        ("cr_cr", "te(0,1,bs='cr',k=4)", 'c("cr","cr")', (1e-5, 1e-4, 1e-3)),
+    ]
+    for tag, pyf, rbs, (tol_fit, tol_edf, tol_score) in cases:
+        r = run_r(
+            f"""
+            d <- data.frame(x0 = payload$x0, x1 = payload$x1, y = payload$y)
+            sm <- smoothCon(te(x0, x1, bs = {rbs}, k = c(4, 4)), data = d,
+                            absorb.cons = TRUE, scale.penalty = FALSE)[[1]]
+            ev <- lapply(sm$S, function(S) as.numeric(eigen(S, symmetric = TRUE,
+                                                            only.values = TRUE)$values))
+            m <- gam(y ~ te(x0, x1, bs = {rbs}, k = c(4, 4)), data = d,
+                     method = "REML")
+            cat(toJSON(list(ev = ev, fit = as.numeric(fitted(m)),
+                            edf = sum(m$edf), score = as.numeric(m$gcv.ubre),
+                            sp = as.numeric(m$sp)),
+                       digits = 15, auto_unbox = TRUE))
+            """,
+            payload={"x0": x0, "x1": x1, "y": yt},
+        )
+        m = GAMCore(pyf, method="REML").fit(X, yt)
+        assert np.max(np.abs(m.predict(X) - np.asarray(r["fit"]))) < tol_fit
+        assert abs(m.edf_ - r["edf"]) < tol_edf
+        assert abs(m.statistics_["score"] - r["score"]) < tol_score
+        assert np.all(np.isfinite(m.statistics_["sp"]))
+        assert np.all(np.asarray(m.statistics_["sp"]) > 0.0)
+        if tag == "cs_cr":
+            assert np.allclose(m.statistics_["sp"], r["sp"], rtol=0.01)
+
+        # Orientation-invariant penalty spectra: cr marginals match tightly;
+        # cs marginals differ only by the canonical vs LAPACK null-space rotation.
+        pens = m._terms[0].build_penalties()
+        assert len(pens) == 2
+        for i, P in enumerate(pens):
+            ev_py = np.sort(np.linalg.eigvalsh(P))
+            ev_r = np.sort(np.asarray(r["ev"][i]))
+            spec_diff = np.max(np.abs(ev_py / ev_py[-1] - ev_r / ev_r[-1]))
+            if tag == "cr_cr" or (tag == "cs_cr" and i == 1):
+                assert spec_diff < 1e-10
+            else:
+                assert spec_diff < 0.01

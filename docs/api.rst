@@ -59,6 +59,12 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
      - ``str``, optional
      - Eilers shape constraint: ``'periodic'``, ``'mono_inc'`` (or ``'monotonic_inc'``), ``'mono_dec'`` (or ``'monotonic_dec'``), ``'convex'``, ``'concave'``. Wood supports periodic smooths through cyclic bases.
 
+.. note::
+   For ``bs='cs'``, magli fixes the 2D null-space shrinkage orientation to the
+   canonical (constant, centered-linear) basis. R ``mgcv`` uses the LAPACK
+   eigenvector basis, whose null-space orientation is arbitrary, so single and
+   tensor ``cs`` fits can differ by that rotation while penalty eigenvalues match.
+
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 
 Constructs multidimensional interaction smooths :math:`f(x_1, x_2)` invariant to coordinate scaling:
