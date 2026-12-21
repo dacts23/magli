@@ -715,7 +715,12 @@ def build_smooth_basis(
     knots: Optional[np.ndarray] = None,
     m: Optional[Union[int, Tuple[int, int]]] = None,
 ) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
-    """Dispatch to the requested basis constructor."""
+    """Dispatch to the requested basis constructor.
+
+    Note: ``bs='re'`` treats numeric and string values as categorical levels
+    (mgcv factor semantics); mgcv's numeric 1-column continuous ridge is not
+    represented by magli's numpy array contract.
+    """
     bs = bs.lower()
     if bs in ("tp", "ts"):
         if knots is not None:

@@ -353,6 +353,35 @@ def test_by_negative_random_and_zero_extension():
     assert np.allclose(m0.predict(X0), np.mean(y), atol=1e-6)
 
 
+def test_re_numeric_is_categorical_like_mgcv_factor():
+    rng = np.random.default_rng(100)
+    n = 90
+    g = np.tile([0.0, 1.0, 2.0], 30)
+    y = np.array([0.5, -0.8, 1.2])[g.astype(int)] + rng.normal(0.0, 0.2, n)
+    r = run_r(
+        """
+        d <- data.frame(g = factor(payload$g), y = payload$y)
+        m <- gam(y ~ s(g, bs = "re"), data = d, method = "REML")
+        sm_num <- smoothCon(s(g, bs = "re"), data = data.frame(g = payload$g),
+                            absorb.cons = FALSE, scale.penalty = FALSE)[[1]]
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), edf = sum(m$edf), scale = m$sig2,
+          score = as.numeric(m$gcv.ubre), numeric_ncol = ncol(sm_num$X)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"g": g, "y": y},
+    )
+    model = LinGAM(bs="re", method="REML").fit(g, y)
+    assert np.max(np.abs(model.predict(g) - np.asarray(r["fit"]))) < 1e-8
+    assert np.isclose(model.edf_, r["edf"], atol=1e-6)
+    assert np.isclose(model.scale_, r["scale"], rtol=1e-8)
+    assert np.isclose(model.statistics_["score"], r["score"], atol=1e-6)
+    # mgcv numeric re is a 1-column continuous ridge; magli's numpy contract is
+    # categorical (factor semantics), documented as a porting trap.
+    assert r["numeric_ncol"] == 1
+    assert model.n_coefs == 3
+
+
 def test_cp_k3_and_penalty_validation_matches_mgcv():
     rng = np.random.default_rng(99)
     n = 80
