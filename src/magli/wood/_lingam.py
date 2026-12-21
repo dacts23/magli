@@ -221,9 +221,14 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
         x_act = _active_x(x_arr, w_arr)
-        self._compile(x_act)
-        self._fit_compiled(x_arr, y_arr, w_arr)
-        self._set_knots_attrs(x_act)
+        state = self._snapshot_fit_state()
+        try:
+            self._compile(x_act)
+            self._fit_compiled(x_arr, y_arr, w_arr)
+            self._set_knots_attrs(x_act)
+        except Exception:
+            self._restore_fit_state(state)
+            raise
         return self
 
     def predict(

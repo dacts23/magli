@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -387,6 +388,41 @@ class _GAMBase:
                     f"Invalid search_terms element: {item!r}. Expected int or str."
                 )
         return [i for i in range(len(self._terms)) if i in allowed]
+
+    def _snapshot_fit_state(self) -> Dict[str, Any]:
+        names = (
+            "_terms",
+            "_coef_slices",
+            "coef_",
+            "statistics_",
+            "_design_matrix_",
+            "n_features_in_",
+            "edge_knots_",
+            "knots_",
+        )
+        present = [name for name in names if hasattr(self, name)]
+        return {
+            "_present": present,
+            **{name: copy.deepcopy(getattr(self, name)) for name in present},
+        }
+
+    def _restore_fit_state(self, state: Dict[str, Any]) -> None:
+        names = (
+            "_terms",
+            "_coef_slices",
+            "coef_",
+            "statistics_",
+            "_design_matrix_",
+            "n_features_in_",
+            "edge_knots_",
+            "knots_",
+        )
+        present = set(state["_present"])
+        for name in names:
+            if name in present:
+                setattr(self, name, state[name])
+            elif hasattr(self, name):
+                delattr(self, name)
 
     def _compile(self, x: np.ndarray) -> None:
         self.n_features_in_ = x.shape[1] if x.ndim > 1 else 1

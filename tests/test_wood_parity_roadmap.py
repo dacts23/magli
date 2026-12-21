@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from magli.wood import GAMCore
+from magli.wood import GAMCore, LinGAM
 
 from _mgcv_harness import RSCRIPT_PATH, run_r
 
@@ -203,6 +203,40 @@ def test_reml_extreme_weight_bound_restart_vs_mgcv():
     assert np.isclose(model.edf_, r["edf"], atol=1e-5)
     assert np.isclose(model.scale_, r["scale"], rtol=1e-5)
     assert np.isclose(model.statistics_["score"], r["score"], atol=1e-4)
+
+
+def test_failed_refit_preserves_fitted_gamcore():
+    rng = np.random.default_rng(40)
+    n = 60
+    X = rng.uniform(size=(n, 2))
+    y = np.sin(2.0 * np.pi * X[:, 0]) + rng.normal(0.0, 0.1, n)
+    model = GAMCore("s(0,bs='cr',k=6)+s(1,bs='cr',k=6)", method="REML").fit(X, y)
+    pred = model.predict(X[:5])
+    coef = model.coef_.copy()
+    score = model.statistics_["score"]
+    X_bad = X.copy()
+    X_bad[:, 0] = X_bad[:, 0] * 2.0 + 5.0
+    X_bad[:, 1] = 0.5
+    with pytest.raises(ValueError):
+        model.fit(X_bad, y)
+    assert model.is_fitted
+    assert np.allclose(model.predict(X[:5]), pred, atol=1e-12)
+    assert np.allclose(model.coef_, coef, atol=1e-12)
+    assert model.statistics_["score"] == score
+
+
+def test_failed_refit_preserves_fitted_lingam():
+    rng = np.random.default_rng(41)
+    x = rng.uniform(size=50)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 50)
+    model = LinGAM(k=8, bs="cr", method="REML").fit(x, y)
+    pred = model.predict(x[:5])
+    coef = model.coef_.copy()
+    with pytest.raises(ValueError):
+        model.fit(np.full(50, 0.5), y)
+    assert model.is_fitted
+    assert np.allclose(model.predict(x[:5]), pred, atol=1e-12)
+    assert np.allclose(model.coef_, coef, atol=1e-12)
 
 
 def test_reml_extreme_weight_local_plateau_multistart_vs_mgcv():

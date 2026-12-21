@@ -110,8 +110,13 @@ class GAMCore(_GAMBase):
             Fitted model instance.
         """
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        self._compile(_active_x(x_arr, w_arr))
-        return self._fit_compiled(x_arr, y_arr, w_arr)
+        state = self._snapshot_fit_state()
+        try:
+            self._compile(_active_x(x_arr, w_arr))
+            return self._fit_compiled(x_arr, y_arr, w_arr)
+        except Exception:
+            self._restore_fit_state(state)
+            raise
 
     def _fit_compiled(
         self,
