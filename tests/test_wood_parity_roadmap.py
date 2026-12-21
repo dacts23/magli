@@ -275,6 +275,39 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+def test_tensor_np_threshold_matches_mgcv():
+    rng = np.random.default_rng(95)
+    n = 80
+    x = np.linspace(0.0, 1.0, n)
+    z = np.sin(np.pi * x / 2.0)
+    formula = (
+        "te(0,1,bs='ps',k=10,m=((3,2),(3,2)),"
+        "knots=([-0.24,1.24],[-0.24,1.24]))"
+    )
+    model = GAMCore(formula, method="REML")
+    term = model._terms[0]
+    term.compile(np.column_stack([x, z]))
+    assert all(v is not None for v in term._marginal_Xp_inv)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z)
+        sm <- smoothCon(te(x, z, bs = "ps", k = 10,
+                           m = list(c(3, 2), c(3, 2))),
+                        data = d, knots = list(x = c(-0.24, 1.24),
+                                               z = c(-0.24, 1.24)),
+                        absorb.cons = FALSE, scale.penalty = FALSE)[[1]]
+        cat(toJSON(list(
+          XP1 = as.matrix(sm$XP[[1]]), XP2 = as.matrix(sm$XP[[2]])
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": z},
+    )
+    for py_xp, r_xp in zip(term._marginal_Xp_inv, (r["XP1"], r["XP2"])):
+        r_arr = np.asarray(r_xp)
+        scale = np.max(np.abs(r_arr))
+        assert np.allclose(py_xp / scale, r_arr / scale, atol=1e-10)
+
+
 @pytest.mark.parametrize("bs", ["ps", "bs", "cp"])
 def test_ps_bs_cp_knot_range_and_unordered_boundary_match_mgcv(bs):
     rng = np.random.default_rng(93)

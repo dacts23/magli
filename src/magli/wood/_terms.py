@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -269,13 +270,23 @@ class _WoodTensorTerm(_WoodTerm):
                 X_p = predict_smooth_basis(x_p, meta_i)
                 if Zi is not None:
                     X_p = X_p @ Zi
-                if np.linalg.cond(X_p) < 1e10:  # mgcv np=TRUE marginal reparameterization
-                    Xp_inv = np.linalg.inv(X_p)
+                svd_u, svd_s, svd_vt = np.linalg.svd(X_p)
+                if (
+                    svd_s[0] > 0.0
+                    and svd_s[-1] / svd_s[0] >= np.finfo(float).eps ** 0.66
+                ):  # mgcv np=TRUE marginal reparameterization
+                    Xp_inv = (svd_vt.T / svd_s[None, :]) @ svd_u.T
                     Xi = Xi @ Xp_inv
                     S_0 = Xp_inv.T @ Si[0] @ Xp_inv
                     Si = [0.5 * (S_0 + S_0.T)]
                     self._marginal_Xp_inv.append(Xp_inv)
                 else:
+                    warnings.warn(
+                        "Tensor marginal reparameterization skipped due to "
+                        "ill-conditioning.",
+                        RuntimeWarning,
+                        stacklevel=2,
+                    )
                     self._marginal_Xp_inv.append(None)
             else:
                 self._marginal_Xp_inv.append(None)
