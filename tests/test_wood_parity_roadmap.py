@@ -1783,3 +1783,32 @@ def test_check_multidim_by_gradient_overlap_vs_mgcv():
         assert np.isclose(c["k_index"][0], r[name][0][2], rtol=1e-4)
         assert np.isclose(c["edf"][0], r[name][0][1], atol=1e-4)
         assert c["p_value"][0] == r[name][0][3] == 0.0
+
+def test_check_zero_residual_guard_and_weight_scale_invariance():
+    rng = np.random.default_rng(147)
+    n = 80
+    x = rng.uniform(size=n)
+    X = x.reshape(-1, 1)
+    # Safety guard: constant responses and exact linear fits return NaN check
+    # statistics instead of mgcv's roundoff-driven p=0 / arbitrary k-index.
+    for y in (np.full(n, 5.0), np.zeros(n), 2.0 * x + 1.0):
+        for method in ("REML", "GCV"):
+            m = GAMCore("s(0,bs='cr',k=6)", method=method).fit(X, y)
+            c = m.check(X, y, n_rep=100, seed=0)
+            assert np.isnan(c["k_index"][0]) and np.isnan(c["p_value"][0])
+    # Exact non-constant data with real residual from finite k remains checkable.
+    y_sin = np.sin(2.0 * np.pi * x)
+    m_sin = GAMCore("s(0,bs='cr',k=6)", method="REML").fit(X, y_sin)
+    c_sin = m_sin.check(X, y_sin, n_rep=100, seed=0)
+    assert np.isfinite(c_sin["k_index"][0]) and np.isfinite(c_sin["p_value"][0])
+
+    # Weight scaling must not trigger the zero-residual guard or change check.
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, n)
+    w = rng.uniform(0.5, 2.0, n)
+    m1 = GAMCore("s(0,bs='cr',k=6)", method="REML").fit(X, y, w)
+    m2 = GAMCore("s(0,bs='cr',k=6)", method="REML").fit(X, y, w * 1e-12)
+    c1 = m1.check(X, y, n_rep=100, seed=3)
+    c2 = m2.check(X, y, n_rep=100, seed=3)
+    assert np.isfinite(c1["k_index"][0]) and np.isfinite(c2["k_index"][0])
+    assert np.isclose(c1["k_index"][0], c2["k_index"][0], rtol=1e-10)
+    assert c1["p_value"][0] == c2["p_value"][0]

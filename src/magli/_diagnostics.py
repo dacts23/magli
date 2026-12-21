@@ -34,7 +34,12 @@ def check_basis_dim(
     plot: bool = False,
     weights: Optional[ArrayLike] = None,
 ) -> Dict[str, Any]:
-    """Run mgcv-style basis dimension adequacy checks using weighted residuals."""
+    """Run mgcv-style basis dimension adequacy checks using weighted residuals.
+
+    Numerically zero weighted residuals (exact fits / constant responses) return
+    NaN k-index and p-value as a safety guard instead of mgcv's roundoff-driven
+    ``p=0``/``NaN`` values.
+    """
     from ._base import _require_int, _validate_weights, _validate_y
 
     model._check_fitted()
@@ -65,11 +70,23 @@ def check_basis_dim(
     if len(rsd) > subsample:
         idx = rng.choice(len(rsd), size=subsample, replace=False)
         x_sub, y_sub, rsd_sub = x_arr[idx], y_arr[idx], rsd[idx]
+        w_sub = w_arr[idx] if w_arr is not None else None
     else:
         x_sub, y_sub, rsd_sub = x_arr, y_arr, rsd
+        w_sub = w_arr
     nr = len(rsd_sub)
     ms_rsd = float(np.mean(rsd_sub**2)) if nr > 0 else 0.0
-    zero_rsd = ms_rsd <= np.finfo(float).eps * (float(np.mean(y_sub**2)) if nr > 0 else 0.0)
+    if nr > 0:
+        y_scale = (
+            float(np.mean(w_sub * y_sub**2))
+            if w_sub is not None
+            else float(np.mean(y_sub**2))
+        )
+    else:
+        y_scale = 0.0
+    # Safety guard (DG9): numerically zero residuals have no meaningful k-index
+    # or permutation p-value; mgcv instead reports p=0 or roundoff-driven values.
+    zero_rsd = ms_rsd <= np.finfo(float).eps * y_scale
 
     rows: List[Dict[str, Any]] = []
     for i, t in enumerate(model._terms):

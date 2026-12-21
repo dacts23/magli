@@ -85,7 +85,9 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    rows and columns.
    Model ``check()`` uses weighted residuals ``sqrt(w) * (y - mu)``, defaulting
    to stored training weights (zero-weight rows contribute zero residuals while
-   retaining all rows), matching R ``mgcv::k.check``.
+   retaining all rows), matching R ``mgcv::k.check``. Numerically zero residuals
+   (exact fits or constant responses) return NaN k-index and p-value by design
+   instead of R ``mgcv``'s roundoff-driven ``p=0``/``NaN`` values.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 
