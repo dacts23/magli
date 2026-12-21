@@ -275,6 +275,35 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+@pytest.mark.parametrize(
+    "eps,expected_warning",
+    [(1e-4, "Near-collinear"), (1e-10, "Rank-deficient")],
+)
+def test_near_collinear_policy_is_finite_and_diagnosed(eps, expected_warning):
+    rng = np.random.default_rng(90)
+    n = 80
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, n)
+    x2 = x + eps * np.sin(97.0 * x)
+    X = np.column_stack([x, x2])
+    with pytest.warns(UserWarning, match=expected_warning):
+        model = GAMCore("s(0,bs='cr',k=6)+s(1,bs='cr',k=6)", method="REML").fit(
+            X, y
+        )
+    opt = model.statistics_["optimizer"]
+    assert opt["ill_conditioned"] is True
+    assert np.isfinite(opt["condition_number"]) or opt["rank_deficient"]
+    assert np.isfinite(model.edf_) and model.edf_ >= 0.0
+    assert np.isfinite(model.scale_) and model.scale_ > 0.0
+    assert np.isfinite(model.statistics_["score"])
+    assert np.all(np.isfinite(model.statistics_["se"]))
+    assert np.all(model.statistics_["se"] >= 0.0)
+    if eps == 1e-4:
+        assert opt["rank_deficient"] is False
+    else:
+        assert opt["rank_deficient"] is True
+
+
 def test_duplicate_identical_smooth_deduped_vs_mgcv():
     rng = np.random.default_rng(80)
     n = 60

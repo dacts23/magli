@@ -973,15 +973,42 @@ def fit_wood_engine(
         )
     else:
         rank_H = 0
+    if compute_inference:
+        col_norms = np.linalg.norm(X_w, axis=0)
+        if col_norms.size and np.all(col_norms > np.finfo(float).tiny):
+            svals = linalg.svdvals(X_w / col_norms[None, :])
+            condition_number = (
+                float(svals[0] / svals[-1])
+                if svals[-1] > np.finfo(float).tiny
+                else float("inf")
+            )
+        else:
+            condition_number = float("inf")
+    else:
+        condition_number = None
+    ill_conditioned = bool(
+        rank_H < p
+        or (condition_number is not None and condition_number > 1e4)
+    )
     optimizer_info["rank"] = rank_H
     optimizer_info["rank_deficient"] = bool(rank_H < p)
-    if compute_inference and optimizer_info["rank_deficient"]:
-        warnings.warn(
-            "Rank-deficient model matrix/penalty: coefficients, REML score, "
-            "and edf2 may be parameterization-dependent.",
-            UserWarning,
-            stacklevel=2,
-        )
+    optimizer_info["condition_number"] = condition_number
+    optimizer_info["ill_conditioned"] = ill_conditioned
+    if compute_inference:
+        if optimizer_info["rank_deficient"]:
+            warnings.warn(
+                "Rank-deficient model matrix/penalty: coefficients, REML score, "
+                "and edf2 may be parameterization-dependent.",
+                UserWarning,
+                stacklevel=2,
+            )
+        elif ill_conditioned:
+            warnings.warn(
+                "Near-collinear model matrix/penalty: coefficients and standard "
+                "errors may be numerically unstable.",
+                UserWarning,
+                stacklevel=2,
+            )
 
     edf2_per_coef = None
     if compute_inference and method == "REML" and free_indices and scale_val > 0.0:
