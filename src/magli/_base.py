@@ -422,6 +422,7 @@ class _GAMBase:
             "n_features_in_",
             "edge_knots_",
             "knots_",
+            "_training_weights",
         )
         present = [name for name in names if hasattr(self, name)]
         return {
@@ -439,6 +440,7 @@ class _GAMBase:
             "n_features_in_",
             "edge_knots_",
             "knots_",
+            "_training_weights",
         )
         present = set(state["_present"])
         for name in names:
@@ -1089,10 +1091,22 @@ class _GAMBase:
         n_rep: int = 400,
         seed: Optional[int] = None,
         plot: bool = False,
+        weights: Optional[ArrayLike] = None,
     ) -> Dict[str, Any]:
-        """Run mgcv-style basis dimension adequacy checks (k-index and permutation p-values)."""
+        """Run mgcv-style basis dimension checks using weighted residuals.
+
+        If ``weights`` is omitted, stored training weights are used when their
+        length matches ``y``; weighted residuals are ``sqrt(w) * (y - mu)``.
+        """
         return check_basis_dim(
-            self, x, y, subsample=subsample, n_rep=n_rep, seed=seed, plot=plot
+            self,
+            x,
+            y,
+            subsample=subsample,
+            n_rep=n_rep,
+            seed=seed,
+            plot=plot,
+            weights=weights,
         )
 
     def anova(self, *others: "_GAMBase") -> Union[str, Dict[str, Any]]:

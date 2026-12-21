@@ -107,6 +107,9 @@ class GAMCore(_GAMBase):
             Fitted model instance.
         """
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        self._training_weights = (
+            None if w_arr is None else np.asarray(w_arr, dtype=float).copy()
+        )
         self._compile(_active_x(x_arr, w_arr))
         self._fit_internal(x_arr, y_arr, weights=w_arr)
         return self
@@ -118,6 +121,9 @@ class GAMCore(_GAMBase):
         weights: Optional[np.ndarray] = None,
         gamma: float = 1.4,
     ) -> None:
+        self._training_weights = (
+            None if weights is None else np.asarray(weights, dtype=float).copy()
+        )
         n = len(x)
         X = self._build_model_matrix(x)
         self._design_matrix_ = X if self._store_design_matrix else None

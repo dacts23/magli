@@ -83,6 +83,9 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    deduplicated, and dependent columns of later smooths (processed by smooth
    dimension then formula order) are dropped together with matching penalty
    rows and columns.
+   Model ``check()`` uses weighted residuals ``sqrt(w) * (y - mu)``, defaulting
+   to stored training weights (zero-weight rows contribute zero residuals while
+   retaining all rows), matching R ``mgcv::k.check``.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 

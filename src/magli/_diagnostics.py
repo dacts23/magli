@@ -18,9 +18,10 @@ def check_basis_dim(
     n_rep: int = 400,
     seed: Optional[int] = None,
     plot: bool = False,
+    weights: Optional[ArrayLike] = None,
 ) -> Dict[str, Any]:
-    """Run mgcv-style basis dimension adequacy checks (k-index and permutation p-values)."""
-    from ._base import _require_int, _validate_y
+    """Run mgcv-style basis dimension adequacy checks using weighted residuals."""
+    from ._base import _require_int, _validate_weights, _validate_y
 
     model._check_fitted()
     subsample = _require_int(subsample, "subsample")
@@ -32,7 +33,18 @@ def check_basis_dim(
     if len(x_arr) != len(y_arr):
         raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
 
+    if weights is not None:
+        w_arr = _validate_weights(weights, len(y_arr))
+    else:
+        stored = getattr(model, "_training_weights", None)
+        w_arr = (
+            np.asarray(stored, dtype=float)
+            if stored is not None and len(stored) == len(y_arr)
+            else None
+        )
     rsd = y_arr - model.predict(x_arr)
+    if w_arr is not None:
+        rsd = np.sqrt(w_arr) * rsd
     if not np.all(np.isfinite(rsd)):
         raise ValueError("Input data contains NaN or infinity.")
     rng = np.random.default_rng(seed)

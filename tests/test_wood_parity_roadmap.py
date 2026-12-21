@@ -1649,3 +1649,93 @@ def test_gam_side_equivalent_identifiability_constraints_vs_mgcv():
             np.atleast_1d(rr["p_terms"]),
             atol=1e-3,
         )
+
+def test_weighted_check_residuals_and_zero_weights_vs_mgcv():
+    rng = np.random.default_rng(140)
+    n = 120
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    y = np.sin(4.0 * np.pi * x) + rng.normal(0.0, 0.2, n)
+    w = rng.uniform(0.2, 3.0, n)
+    w_zero = w.copy()
+    w_zero[:20] = 0.0
+    y_sm = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.25, n)
+    r = run_r(
+        """
+        w <- payload$w; wz <- payload$w_zero; y <- payload$y
+        d <- data.frame(x = payload$x, z = payload$z, y = y, w = w, wz = wz)
+        m1 <- gam(y ~ s(x, bs = "cr", k = 4), data = d, weights = w,
+                  method = "REML")
+        mz <- gam(y ~ s(x, bs = "cr", k = 4), data = d, weights = wz,
+                  method = "REML")
+        m2 <- gam(y ~ te(x, z, bs = "cr", k = 4), data = d, weights = w,
+                  method = "REML")
+        d2 <- data.frame(x = payload$x, y = payload$y_sm, w = w)
+        ms <- gam(y ~ s(x, bs = "cr", k = 8), data = d2, weights = w,
+                  method = "REML")
+        set.seed(123)
+        cat(toJSON(list(
+          k1 = unname(as.matrix(k.check(m1, n.rep = 400))),
+          kz = unname(as.matrix(k.check(mz, n.rep = 400))),
+          k2 = unname(as.matrix(k.check(m2, n.rep = 400))),
+          ks = unname(as.matrix(k.check(ms, n.rep = 400)))
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={
+            "x": x,
+            "z": z,
+            "y": y,
+            "w": w,
+            "w_zero": w_zero,
+            "y_sm": y_sm,
+        },
+    )
+    X1 = x.reshape(-1, 1)
+    X2 = np.column_stack([x, z])
+
+    # 1D positive weights: weighted residuals match mgcv k-index/edf exactly.
+    m1 = GAMCore("s(0,bs='cr',k=4)", method="REML").fit(X1, y, w)
+    c1 = m1.check(X1, y, n_rep=400, seed=0)
+    assert np.isclose(c1["k_index"][0], r["k1"][0][2], rtol=1e-5)
+    assert np.isclose(c1["edf"][0], r["k1"][0][1], atol=1e-5)
+    assert c1["p_value"][0] == 0.0
+    # Stored training weights are used by default; explicit override matches.
+    c1_explicit = m1.check(X1, y, n_rep=400, seed=0, weights=w)
+    assert np.array_equal(c1["k_index"], c1_explicit["k_index"])
+    assert np.array_equal(c1["p_value"], c1_explicit["p_value"])
+    c1_unw = m1.check(X1, y, n_rep=400, seed=0, weights=np.ones(n))
+    assert not np.isclose(c1["k_index"][0], c1_unw["k_index"][0], rtol=1e-3)
+
+    # 2D tensor weighted check matches mgcv.
+    m2 = GAMCore("te(0,1,bs='cr',k=4)", method="REML").fit(X2, y, w)
+    c2 = m2.check(X2, y, n_rep=400, seed=0)
+    assert np.isclose(c2["k_index"][0], r["k2"][0][2], rtol=1e-5)
+    assert np.isclose(c2["edf"][0], r["k2"][0][1], atol=1e-5)
+
+    # Zero weights: zero residuals on inactive rows, all rows retained like mgcv.
+    mz = GAMCore("s(0,bs='cr',k=4)", method="REML").fit(X1, y, w_zero)
+    cz = mz.check(X1, y, n_rep=400, seed=0)
+    assert np.isclose(cz["k_index"][0], r["kz"][0][2], rtol=1e-5)
+    assert np.isclose(cz["edf"][0], r["kz"][0][1], atol=1e-5)
+    cz_unw = mz.check(X1, y, n_rep=400, seed=0, weights=np.ones(n))
+    assert not np.isclose(cz["k_index"][0], cz_unw["k_index"][0], rtol=1e-3)
+
+    # Intermediate p-value: deterministic with seed and close to mgcv permutation p.
+    m_s = GAMCore("s(0,bs='cr',k=8)", method="REML").fit(X1, y_sm, w)
+    cs_a = m_s.check(X1, y_sm, n_rep=400, seed=7)
+    cs_b = m_s.check(X1, y_sm, n_rep=400, seed=7)
+    assert np.array_equal(cs_a["k_index"], cs_b["k_index"])
+    assert np.array_equal(cs_a["p_value"], cs_b["p_value"])
+    assert 0.0 <= cs_a["p_value"][0] <= 1.0
+    assert np.isclose(cs_a["k_index"][0], r["ks"][0][2], rtol=1e-5)
+    assert abs(cs_a["p_value"][0] - r["ks"][0][3]) < 0.2
+
+    # Gridsearch adoption preserves stored training weights for check().
+    gs = LinGAM(bs="cr", method="REML").gridsearch(
+        x, y, n_splines=[6], weights=w
+    )
+    assert np.allclose(gs._training_weights, w)
+    assert np.allclose(gs.check(X1, y, n_rep=20, seed=0)["k_index"],
+                       LinGAM(k=6, bs="cr", method="REML").fit(x, y, w).check(
+                           X1, y, n_rep=20, seed=0
+                       )["k_index"])
