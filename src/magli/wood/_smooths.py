@@ -333,6 +333,12 @@ def build_ps_basis(
         raise ValueError(f"k must be at least {min_k} for bs='ps' with m={m}, got {k}.")
     if m_pen >= k:
         raise ValueError(f"Penalty order m[1] ({m_pen}) must be less than k ({k}) for bs='ps'.")
+    if len(np.unique(x)) < k:
+        warnings.warn(
+            "basis dimension is larger than number of unique covariates",
+            UserWarning,
+            stacklevel=2,
+        )
     nk_interior = k - m_basis
 
     order = m_basis + 2
@@ -454,6 +460,12 @@ def build_bs_basis(
         raise ValueError(f"k must be at least {m1 + 1} for bs='bs' with m={m}, got {k}.")
     if m2 > m1:
         raise ValueError(f"Penalty order m[1] ({m2}) must be <= spline degree m[0] ({m1}) for bs='bs'.")
+    if len(np.unique(x)) < k:
+        warnings.warn(
+            "basis dimension is larger than number of unique covariates",
+            UserWarning,
+            stacklevel=2,
+        )
     nk = k - m1 + 1
 
     order = m1 + 1

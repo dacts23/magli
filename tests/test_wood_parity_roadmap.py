@@ -910,3 +910,187 @@ def test_reml_reported_scale_duplicate_columns_vs_mgcv():
     assert np.max(np.abs(model.predict(X) - np.asarray(r["fit"]))) < 1e-8
     assert np.isclose(model.edf_, r["edf"], atol=1e-6)
     assert np.isclose(model.statistics_["scale"], r["sig2"], rtol=1e-8)
+
+def test_small_k_and_m_validation_matrix_vs_mgcv():
+    from magli.wood._smooths import build_smooth_basis
+
+    rng = np.random.default_rng(106)
+    x = rng.uniform(size=80)
+    xu = np.repeat(np.linspace(0.0, 1.0, 6), 10)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, 80)
+    yu = np.sin(2.0 * np.pi * xu) + rng.normal(0.0, 0.15, 60)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        du <- data.frame(x = payload$xu, y = payload$yu)
+        sc <- function(dat, formula_text) {
+          warns <- character(0)
+          expr <- parse(text = sprintf(
+            "smoothCon(%s, data=dat, absorb.cons=FALSE, scale.penalty=FALSE)[[1]]",
+            formula_text))
+          res <- withCallingHandlers(
+            try(eval(expr), silent = TRUE),
+            warning = function(w) {
+              warns <<- c(warns, conditionMessage(w))
+              invokeRestart("muffleWarning")
+            })
+          if (inherits(res, "try-error")) {
+            return(list(error = as.character(res), warn = warns))
+          }
+          list(ncol = ncol(res$X), rank = res$rank, null = res$null.space.dim,
+               warn = warns, S0 = as.numeric(res$S[[1]]))
+        }
+        out <- list(
+          cr_k2 = sc(d, 's(x, bs="cr", k=2)'),
+          cs_k2 = sc(d, 's(x, bs="cs", k=2)'),
+          cc_k3 = sc(d, 's(x, bs="cc", k=3)'),
+          tp_k2 = sc(d, 's(x, bs="tp", k=2)'),
+          ts_k2 = sc(d, 's(x, bs="ts", k=2)'),
+          cr_m1 = sc(d, 's(x, bs="cr", k=6, m=1)'),
+          cr_nom = sc(d, 's(x, bs="cr", k=6)'),
+          cs_m1 = sc(d, 's(x, bs="cs", k=6, m=1)'),
+          cs_nom = sc(d, 's(x, bs="cs", k=6)'),
+          cc_m1 = sc(d, 's(x, bs="cc", k=6, m=1)'),
+          cc_nom = sc(d, 's(x, bs="cc", k=6)'),
+          ps_m4 = sc(d, 's(x, bs="ps", k=4, m=c(2,4))'),
+          ps_m5 = sc(d, 's(x, bs="ps", k=4, m=c(2,5))'),
+          tp_m1 = sc(d, 's(x, bs="tp", k=6, m=1)'),
+          ts_m1 = sc(d, 's(x, bs="ts", k=6, m=1)'),
+          bs_k4m32 = sc(d, 's(x, bs="bs", k=4, m=c(3,2))'),
+          ps_few = sc(du, 's(x, bs="ps", k=10)'),
+          cp_few = sc(du, 's(x, bs="cp", k=10)'),
+          bs_few = sc(du, 's(x, bs="bs", k=10)'),
+          cr_few = sc(du, 's(x, bs="cr", k=10)'),
+          cc_few = sc(du, 's(x, bs="cc", k=10)'),
+          tp_few = sc(du, 's(x, bs="tp", k=10)')
+        )
+        gam_ps_m4 <- try(
+          gam(y ~ s(x, bs = "ps", k = 4, m = c(2, 4)), data = d, method = "REML"),
+          silent = TRUE)
+        out$gam_ps_m4_error <- inherits(gam_ps_m4, "try-error")
+        cat(toJSON(out, digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "xu": xu, "y": y, "yu": yu},
+    )
+
+    def warn_text(key):
+        w = r[key].get("warn", "")
+        return " ".join(w) if isinstance(w, list) else str(w)
+
+    # mgcv warns and silently increases k; magli keeps stricter ValueError.
+    for key, basis in (
+        ("cr_k2", "cr"),
+        ("cs_k2", "cs"),
+        ("cc_k3", "cc"),
+        ("tp_k2", "tp"),
+        ("ts_k2", "ts"),
+    ):
+        assert "increased to minimum possible" in warn_text(key)
+        with pytest.raises(ValueError):
+            build_smooth_basis(x, bs=basis, k=2 if basis != "cc" else 3)
+
+    # mgcv ignores m for cr/cs/cc; magli rejects unsupported m explicitly.
+    for mkey, nkey, basis in (
+        ("cr_m1", "cr_nom", "cr"),
+        ("cs_m1", "cs_nom", "cs"),
+        ("cc_m1", "cc_nom", "cc"),
+    ):
+        assert r[mkey]["ncol"] == r[nkey]["ncol"]
+        assert r[mkey]["rank"] == r[nkey]["rank"]
+        assert r[mkey]["null"] == r[nkey]["null"]
+        with pytest.raises(ValueError, match="m is not supported"):
+            build_smooth_basis(x, bs=basis, k=6, m=1)
+
+    # mgcv ps with m_pen >= k returns a zero penalty and rank<=0 (gam errors);
+    # magli rejects it as a clear validation error.
+    for key, rank_val, null_val in (("ps_m4", 0, 4), ("ps_m5", -1, 5)):
+        assert r[key]["rank"] == rank_val
+        assert r[key]["null"] == null_val
+        assert np.allclose(r[key]["S0"], 0.0)
+        with pytest.raises(ValueError, match="Penalty order"):
+            build_smooth_basis(x, bs="ps", k=4, m=(2, 4 if key == "ps_m4" else 5))
+    assert r["gam_ps_m4_error"] is True
+
+    # mgcv supports higher/lower order tp/ts penalties; magli fixes order 2.
+    assert r["tp_m1"]["ncol"] == 6 and r["tp_m1"]["rank"] == 5
+    assert r["ts_m1"]["ncol"] == 6 and r["ts_m1"]["rank"] == 6
+    for basis in ("tp", "ts"):
+        with pytest.raises(ValueError, match="m must be 2"):
+            build_smooth_basis(x, bs=basis, k=6, m=1)
+
+    # mgcv bandchol fails for bs pord>0 with one interval; magli Gauss integration
+    # remains mathematically valid (PSD penalty of expected rank).
+    assert "error" in r["bs_k4m32"]
+    X_bs, [S_bs], meta_bs = build_smooth_basis(x, bs="bs", k=4, m=(3, 2))
+    assert X_bs.shape == (80, 4)
+    assert np.linalg.matrix_rank(S_bs) == 2
+    assert np.min(np.linalg.eigvalsh(S_bs)) >= -1e-10
+    assert meta_bs["rank"] == 2 and meta_bs["null_space_dim"] == 2
+
+    # Fewer unique covariates than k: mgcv warns for ps/bs, is silent for cp,
+    # and errors for cr/cc/tp; magli matches this matrix.
+    for key in ("ps_few", "bs_few"):
+        assert "larger than number of unique covariates" in warn_text(key)
+        assert r[key]["ncol"] == 10
+    assert warn_text("cp_few") == ""
+    assert r["cp_few"]["ncol"] == 10
+    for key in ("cr_few", "cc_few", "tp_few"):
+        assert "error" in r[key]
+    for basis in ("ps", "bs"):
+        with pytest.warns(UserWarning, match="larger than number of unique covariates"):
+            build_smooth_basis(xu, bs=basis, k=10)
+        m_few = GAMCore(f"s(0, bs='{basis}', k=10)", method="REML").fit(xu, yu)
+        assert np.isfinite(m_few.statistics_["score"])
+    import warnings as _warnings
+
+    with _warnings.catch_warnings(record=True) as caught:
+        _warnings.simplefilter("always")
+        build_smooth_basis(xu, bs="cp", k=10)
+    assert not [w for w in caught if "unique" in str(w.message)]
+    for basis in ("cr", "cs", "cc", "tp", "ts"):
+        with pytest.raises(ValueError):
+            build_smooth_basis(xu, bs=basis, k=10)
+
+
+def test_valid_boundary_k_and_m_metadata_matches_mgcv():
+    from magli.wood._smooths import build_smooth_basis
+
+    rng = np.random.default_rng(107)
+    x = rng.uniform(size=60)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 60)
+    cases = [
+        ("cr", 3, None, 's(x, bs="cr", k=3)'),
+        ("cs", 3, None, 's(x, bs="cs", k=3)'),
+        ("cc", 4, None, 's(x, bs="cc", k=4)'),
+        ("tp", 3, None, 's(x, bs="tp", k=3)'),
+        ("ts", 3, None, 's(x, bs="ts", k=3)'),
+        ("ps", 3, (1, 1), 's(x, bs="ps", k=3, m=c(1,1))'),
+        ("ps", 4, None, 's(x, bs="ps", k=4)'),
+        ("cp", 3, (1, 2), 's(x, bs="cp", k=3, m=c(1,2))'),
+        ("cp", 3, None, 's(x, bs="cp", k=3)'),
+        ("bs", 3, (2, 2), 's(x, bs="bs", k=3, m=c(2,2))'),
+        ("bs", 4, (2, 1), 's(x, bs="bs", k=4, m=c(2,1))'),
+        ("bs", 5, None, 's(x, bs="bs", k=5)'),
+    ]
+    for basis, k, m, rformula in cases:
+        r = run_r(
+            f"""
+            d <- data.frame(x = payload$x)
+            sm <- smoothCon({rformula}, data = d, absorb.cons = FALSE,
+                            scale.penalty = FALSE)[[1]]
+            cat(toJSON(list(ncol = ncol(sm$X), rank = sm$rank,
+                            null = sm$null.space.dim),
+                       digits = 15, auto_unbox = TRUE))
+            """,
+            payload={"x": x},
+        )
+        X, [S], meta = build_smooth_basis(x, bs=basis, k=k, m=m)
+        assert X.shape[1] == r["ncol"]
+        assert meta["rank"] == r["rank"]
+        assert meta["null_space_dim"] == r["null"]
+        assert np.linalg.matrix_rank(S) == meta["rank"]
+        assert np.min(np.linalg.eigvalsh(S)) >= -1e-9
+
+    # cs k=3 accepted; numeric canonicalization difference tracked under item 23.
+    m_cs = LinGAM(k=3, bs="cs", method="REML").fit(x, y)
+    assert m_cs.is_fitted and np.isfinite(m_cs.statistics_["score"])
