@@ -275,6 +275,50 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+@pytest.mark.parametrize("bs", ["ps", "bs", "cp"])
+def test_ps_bs_cp_knot_range_and_unordered_boundary_match_mgcv(bs):
+    rng = np.random.default_rng(93)
+    n = 60
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+    with pytest.raises(ValueError, match="knot range does not include data"):
+        GAMCore(
+            f"s(0,bs='{bs}',k=6,knots=[0.2,0.8])", method="REML"
+        ).fit(x.reshape(-1, 1), y)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, bs = payload$bs, k = 6), data = d, method = "REML",
+                 knots = list(x = c(1.1, -0.1)))
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), edf = sum(m$edf), sp = as.numeric(m$sp)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y, "bs": bs},
+    )
+    model = GAMCore(
+        f"s(0,bs='{bs}',k=6,knots=[1.1,-0.1])", method="REML"
+    ).fit(x.reshape(-1, 1), y)
+    assert np.max(np.abs(model.predict(x.reshape(-1, 1)) - np.asarray(r["fit"]))) < 1e-5
+    assert np.isclose(model.edf_, r["edf"], atol=1e-4)
+    assert np.isclose(model.statistics_["sp"][0], r["sp"], rtol=1e-3)
+    full = np.linspace(0.2, 0.8, 10 if bs != "cp" else 7).tolist()
+    with pytest.raises(ValueError, match="data must be in the range|out of range"):
+        GAMCore(
+            f"s(0,bs='{bs}',k=6,knots={full!r})", method="REML"
+        ).fit(x.reshape(-1, 1), y)
+
+
+def test_cc_unordered_boundary_knots_sorted_like_mgcv():
+    from magli.wood._smooths import build_smooth_basis
+
+    rng = np.random.default_rng(94)
+    x = rng.uniform(size=60)
+    _, _, meta_sorted = build_smooth_basis(x, bs="cc", k=7, knots=[-0.1, 1.1])
+    _, _, meta_unsorted = build_smooth_basis(x, bs="cc", k=7, knots=[1.1, -0.1])
+    assert np.allclose(meta_sorted["xp"], meta_unsorted["xp"], atol=1e-12)
+
+
 def test_cr_cs_explicit_knots_require_k_unique_values():
     knots = np.linspace(0.0, 1.0, 10).tolist()
     y = np.linspace(-1.0, 1.0, 50)

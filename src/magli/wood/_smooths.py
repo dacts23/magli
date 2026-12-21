@@ -185,6 +185,8 @@ def build_cc_basis(
         xk = _place_knots(x, k)
     else:
         knots_arr = np.asarray(knots, dtype=float).ravel()
+        if len(knots_arr) == 2:
+            knots_arr = np.sort(knots_arr)
         _validate_strictly_increasing(knots_arr)
         if len(knots_arr) == 2:
             xk = _place_knots(np.concatenate([knots_arr, x]), k)
@@ -302,11 +304,12 @@ def _uniform_knots_from_bounds(
     bs_name: str,
 ) -> np.ndarray:
     """Build padded uniform knot sequence from data range or 2-element boundary knots."""
-    xl, xu = (
-        (float(knots_arr[0]), float(knots_arr[1]))
-        if knots_arr is not None
-        else (float(np.min(x)), float(np.max(x)))
-    )
+    if knots_arr is not None:
+        xl, xu = float(np.min(knots_arr)), float(np.max(knots_arr))
+        if xl > float(np.min(x)) or xu < float(np.max(x)):
+            raise ValueError("knot range does not include data")
+    else:
+        xl, xu = float(np.min(x)), float(np.max(x))
     if xu <= xl:
         raise ValueError(f"Covariate must have at least 2 unique values for bs='{bs_name}'.")
     xr = xu - xl
@@ -332,7 +335,10 @@ def build_ps_basis(
         raise ValueError(f"Penalty order m[1] ({m_pen}) must be less than k ({k}) for bs='ps'.")
     nk_interior = k - m_basis
 
+    order = m_basis + 2
     knots_arr = np.asarray(knots, dtype=float).ravel() if knots is not None else None
+    if knots_arr is not None and len(knots_arr) == 2:
+        knots_arr = np.sort(knots_arr)
     if knots_arr is not None:
         _validate_strictly_increasing(knots_arr)
     if knots_arr is None or len(knots_arr) == 2:
@@ -344,8 +350,11 @@ def build_ps_basis(
                 f"Expected 2 boundary knots or {expected_knots} full knots for bs='ps' (k={k}, m={m}), got {len(knots_arr)}."
             )
         knots_full = knots_arr
+        lo = float(knots_full[order - 1])
+        hi = float(knots_full[len(knots_full) - order])
+        if float(np.min(x)) < lo or float(np.max(x)) > hi:
+            raise ValueError(f"x data must be in the range {lo} to {hi}")
 
-    order = m_basis + 2
     X = _spline_design(knots_full, x, order, extrapolate_linear=True)
     D = np.diff(np.eye(k), n=m_pen, axis=0)
     S = D.T @ D
@@ -382,6 +391,8 @@ def build_cp_basis(
     nk = k + 1
 
     knots_arr = np.asarray(knots, dtype=float).ravel() if knots is not None else None
+    if knots_arr is not None and len(knots_arr) == 2:
+        knots_arr = np.sort(knots_arr)
     if knots_arr is not None:
         _validate_strictly_increasing(knots_arr)
     if knots_arr is None or len(knots_arr) == 2:
@@ -392,11 +403,17 @@ def build_cp_basis(
         )
         if x1 <= x0:
             raise ValueError("Covariate must have at least 2 unique values for bs='cp'.")
+        if knots_arr is not None and (
+            x0 > float(np.min(x)) or x1 < float(np.max(x))
+        ):
+            raise ValueError("knot range does not include data")
         knots_seq = np.linspace(x0, x1, nk)
     else:
         if len(knots_arr) != nk:
             raise ValueError(f"there should be {nk} supplied knots")
         knots_seq = knots_arr
+        if float(np.min(x)) < float(knots_seq[0]) or float(np.max(x)) > float(knots_seq[-1]):
+            raise ValueError("x out of range")
 
     order = m_basis + 2
     X = _c_spline_des(x, knots_seq, ord=order)
@@ -439,7 +456,10 @@ def build_bs_basis(
         raise ValueError(f"Penalty order m[1] ({m2}) must be <= spline degree m[0] ({m1}) for bs='bs'.")
     nk = k - m1 + 1
 
+    order = m1 + 1
     knots_arr = np.asarray(knots, dtype=float).ravel() if knots is not None else None
+    if knots_arr is not None and len(knots_arr) == 2:
+        knots_arr = np.sort(knots_arr)
     if knots_arr is not None:
         _validate_strictly_increasing(knots_arr)
     if knots_arr is None or len(knots_arr) == 2:
@@ -451,8 +471,11 @@ def build_bs_basis(
                 f"Expected 2 boundary knots or {expected_knots} full knots for bs='bs' (k={k}, m={m}), got {len(knots_arr)}."
             )
         knots_full = knots_arr
+        lo = float(knots_full[order - 1])
+        hi = float(knots_full[len(knots_full) - order])
+        if float(np.min(x)) < lo or float(np.max(x)) > hi:
+            raise ValueError(f"x data must be in the range {lo} to {hi}")
 
-    order = m1 + 1
     X = _spline_design(knots_full, x, order, extrapolate_linear=True)
 
     k0 = knots_full[m1 : m1 + nk]

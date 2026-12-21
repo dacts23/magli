@@ -733,7 +733,7 @@ def test_audit6_overlap_scale_and_optimizer_helpers():
     y5 = np.sin(2.0 * np.pi * x5 / 1e6) + rng.normal(0.0, 0.1, 80)
     with warnings.catch_warnings(record=True) as wrec:
         warnings.simplefilter("always")
-        m5 = GAMCore("s(0, bs='bs', k=8, knots=[0.0, 1.0])", select=True).fit(x5, y5)
+        m5 = GAMCore("s(0, bs='bs', k=8, knots=[0.0, 1e6])", select=True).fit(x5, y5)
     assert not [w for w in wrec if issubclass(w.category, RuntimeWarning)]
     assert np.isfinite(m5.statistics_["score"])
     p_list = m5._terms[0].build_penalties()
