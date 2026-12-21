@@ -841,10 +841,20 @@ class _GAMBase:
         n = self.statistics_["n_samples"]
         rss = self.statistics_["rss"]
         s = self.statistics_["scale"]
-        s2 = max(
-            rss / n if self._scale_is_var else s**2,  # mgcv uses the ML scale dev/n
-            np.finfo(float).tiny,
-        )
+        if self._scale_is_var:
+            s2 = rss / n
+            if self.statistics_.get("zero_scale", False):
+                s2 = max(
+                    s2,
+                    float(
+                        self.statistics_.get(
+                            "zero_scale_floor", 100.0 * np.finfo(float).eps**2
+                        )
+                    ),
+                )
+        else:
+            s2 = s**2
+        s2 = max(s2, np.finfo(float).tiny)
         log_w = self.statistics_.get("log_weights_sum", 0.0)
         return float(
             -0.5 * n * np.log(2.0 * np.pi * s2) - 0.5 * rss / s2 + 0.5 * log_w
@@ -961,8 +971,12 @@ class _GAMBase:
         if self.fit_intercept:
             b0 = self.coef_[-1]
             se0 = self.statistics_["se"][-1]
-            t0 = b0 / max(se0, tiny)
-            p0 = float(2.0 * stats.t.sf(np.abs(t0), df=df_res))
+            if se0 > 0.0:
+                t0 = b0 / se0
+                p0 = float(2.0 * stats.t.sf(np.abs(t0), df=df_res))
+            else:
+                t0 = 0.0
+                p0 = 1.0
             param_rows.append(("(Intercept)", b0, se0, t0, p0))
 
         for i, t in enumerate(self._terms):
@@ -972,16 +986,24 @@ class _GAMBase:
                 for j, level in enumerate(levels):
                     k = self._coef_slices[i][0] + j
                     b, se_b = self.coef_[k], self.statistics_["se"][k]
-                    tb = b / max(se_b, tiny)
-                    pb = float(2.0 * stats.t.sf(np.abs(tb), df=df_res))
+                    if se_b > 0.0:
+                        tb = b / se_b
+                        pb = float(2.0 * stats.t.sf(np.abs(tb), df=df_res))
+                    else:
+                        tb = 0.0
+                        pb = 1.0
                     lvl_str = f"{level:g}" if isinstance(level, (int, float, np.number)) else str(level)
                     param_rows.append((f"f({t.feature}){lvl_str}", b, se_b, tb, pb))
             if "LinearTerm" in tname:
                 start, _ = self._coef_slices[i]
                 b = self.coef_[start]
                 se_b = self.statistics_["se"][start]
-                tb = b / max(se_b, tiny)
-                pb = float(2.0 * stats.t.sf(np.abs(tb), df=df_res))
+                if se_b > 0.0:
+                    tb = b / se_b
+                    pb = float(2.0 * stats.t.sf(np.abs(tb), df=df_res))
+                else:
+                    tb = 0.0
+                    pb = 1.0
                 param_rows.append((f"l({t.feature})", b, se_b, tb, pb))
 
         if param_rows:
@@ -1027,9 +1049,21 @@ class _GAMBase:
             [
                 f"R-sq.(adj) = {self.statistics_['r_sq_adj']:.4f}   Deviance explained = {self.statistics_['deviance_explained'] * 100:.1f}%",
                 f"{score_name} = {score_val:10.4f}  {scale_lbl} = {self.statistics_['scale']:.4f}   n = {n}",
-                "",
             ]
         )
+        if self.statistics_.get("constant_response", False):
+            lines.append(
+                "Note: constant response; smooth term tests are undefined (F=0, p=1)."
+            )
+        elif self.statistics_.get("saturated", False):
+            lines.append(
+                "Note: saturated model (n <= edof); term tests and scale are undefined."
+            )
+        elif self.statistics_.get("zero_scale", False):
+            lines.append(
+                "Note: exact fit (zero residual scale); scale reported as 0."
+            )
+        lines.append("")
         return "\n".join(lines)
 
     def _diagnostics_title(self) -> str:

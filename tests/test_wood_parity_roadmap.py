@@ -1812,3 +1812,113 @@ def test_check_zero_residual_guard_and_weight_scale_invariance():
     assert np.isfinite(c1["k_index"][0]) and np.isfinite(c2["k_index"][0])
     assert np.isclose(c1["k_index"][0], c2["k_index"][0], rtol=1e-10)
     assert c1["p_value"][0] == c2["p_value"][0]
+
+def test_constant_response_exact_fit_and_saturated_regimes_vs_mgcv():
+    rng = np.random.default_rng(151)
+    n = 80
+    x = rng.uniform(size=n)
+    X = x.reshape(-1, 1)
+
+    # mgcv reference: constant y errors under REML and gives NaN F/p under GCV;
+    # exact linear is significant; saturated GCV has NaN F/p.
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x)
+        d$y <- rep(5, nrow(d))
+        const_reml_err <- inherits(
+          try(suppressWarnings(gam(y ~ s(x, bs = "cr", k = 6), data = d,
+                                   method = "REML")), silent = TRUE),
+          "try-error")
+        m_g <- suppressWarnings(gam(y ~ s(x, bs = "cr", k = 6), data = d,
+                                    method = "GCV.Cp"))
+        st_g <- summary(m_g)$s.table
+        d$y <- 2 * payload$x + 1
+        m_lin <- suppressWarnings(gam(y ~ s(x, bs = "cr", k = 6), data = d,
+                                      method = "REML"))
+        st_lin <- summary(m_lin)$s.table
+        ds <- data.frame(x = seq(0, 1, length.out = 6))
+        ds$y <- sin(2 * pi * ds$x)
+        m_sat <- suppressWarnings(gam(y ~ s(x, bs = "cr", k = 6), data = ds,
+                                      method = "GCV.Cp"))
+        st_sat <- summary(m_sat)$s.table
+        cat(toJSON(list(
+          const_reml_err = const_reml_err,
+          const_gcv_F = as.numeric(st_g[,"F"]),
+          const_gcv_p = as.numeric(st_g[,"p-value"]),
+          linear_p = as.numeric(st_lin[,"p-value"]),
+          sat_gcv_F = as.numeric(st_sat[,"F"]),
+          sat_gcv_p = as.numeric(st_sat[,"p-value"])
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x},
+    )
+    def _is_nan_json(v):
+        return v == "NaN" or (isinstance(v, (int, float)) and np.isnan(v))
+
+    assert r["const_reml_err"] is True
+    assert _is_nan_json(r["const_gcv_F"]) and _is_nan_json(r["const_gcv_p"])
+    assert r["linear_p"] == 0.0
+    assert _is_nan_json(r["sat_gcv_F"]) and _is_nan_json(r["sat_gcv_p"])
+
+    import warnings as _warnings
+
+    # Constant response: explicit zero-scale contract, no spurious significance.
+    results = {}
+    for val in (5.0, 0.0):
+        for method in ("REML", "GCV"):
+            with _warnings.catch_warnings(record=True) as caught:
+                _warnings.simplefilter("always")
+                m = GAMCore("s(0,bs='cr',k=6)", method=method).fit(
+                    X, np.full(n, val)
+                )
+                text_summary = m.summary()
+            assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+            st = m.statistics_
+            assert st["constant_response"] is True and st["zero_scale"] is True
+            assert st["scale"] == 0.0 and st["rss"] == 0.0
+            assert st["score"] == 0.0 and st["GCV"] == 0.0
+            assert st["f_stat_per_term"] == [0.0]
+            assert st["p_values_per_term"] == [1.0]
+            assert st["ref_df_per_term"] == [0.0]
+            assert np.isfinite(m.loglikelihood())
+            assert np.isfinite(m.aic()) and np.isfinite(m.bic())
+            assert "constant response" in text_summary
+            assert "Scale est. (var) = 0.0000" in text_summary
+            results[(val, method)] = (m.loglikelihood(), m.aic())
+    # Constant y=5 and y=0 share the deterministic likelihood floor (AIC differs
+    # only by edf, not by roundoff scale).
+    assert np.isclose(results[(5.0, "REML")][0], results[(0.0, "REML")][0], rtol=0, atol=1e-10)
+    assert abs(results[(5.0, "REML")][1] - results[(0.0, "REML")][1]) < 100.0
+
+    # Exact non-constant linear fit: zero scale but significance preserved.
+    y_lin = 2.0 * x + 1.0
+    for method in ("REML", "GCV"):
+        with _warnings.catch_warnings(record=True) as caught:
+            _warnings.simplefilter("always")
+            m_lin = GAMCore("s(0,bs='cr',k=6)", method=method).fit(X, y_lin)
+            text_summary = m_lin.summary()
+        assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+        st = m_lin.statistics_
+        assert st["zero_scale"] is True and st["constant_response"] is False
+        assert st["scale"] == 0.0 and st["rss"] == 0.0
+        assert st["p_values_per_term"][0] < 1e-6
+        assert np.isfinite(st["f_stat_per_term"][0]) and st["f_stat_per_term"][0] > 0.0
+        assert np.isfinite(m_lin.loglikelihood())
+        assert np.isfinite(m_lin.aic()) and np.isfinite(m_lin.bic())
+        assert "exact fit" in text_summary
+
+    # Saturated n <= edof: undefined term tests/scale, finite IC, GCV inf kept.
+    xs = np.linspace(0.0, 1.0, 5)
+    ys = np.sin(2.0 * np.pi * xs)
+    m_sat = LinGAM(k=5, bs="cr", sp=0.0, method="GCV", gamma=1.4).fit(xs, ys)
+    st = m_sat.statistics_
+    assert st["saturated"] is True
+    assert np.isclose(m_sat.edf_, 5.0, atol=1e-4)
+    assert np.isinf(st["GCV"])
+    assert st["scale"] == 0.0 and st["zero_scale"] is True
+    assert np.all(np.isnan(st["f_stat_per_term"]))
+    assert np.all(np.isnan(st["p_values_per_term"]))
+    assert st["ref_df_per_term"] == [0.0]
+    assert np.isfinite(m_sat.loglikelihood())
+    assert np.isfinite(m_sat.aic()) and np.isfinite(m_sat.bic())
+    assert "saturated model" in m_sat.summary()

@@ -88,6 +88,11 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    retaining all rows), matching R ``mgcv::k.check``. Numerically zero residuals
    (exact fits or constant responses) return NaN k-index and p-value by design
    instead of R ``mgcv``'s roundoff-driven ``p=0``/``NaN`` values.
+   Constant responses report zero scale/score, ``F=0``, ``p=1``, ``Ref.df=0``,
+   finite information criteria via a deterministic zero-scale likelihood floor,
+   and a summary note; exact non-constant fits report zero scale while keeping
+   term significance; saturated models (``n <= edof``) report NaN term tests and
+   scale with a summary note while retaining finite information criteria.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 

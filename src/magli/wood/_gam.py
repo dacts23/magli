@@ -230,6 +230,10 @@ class GAMCore(_GAMBase):
             "edof_aic": fit_res["edof_aic"],
             "log_weights_sum": fit_res["log_weights_sum"],
             "optimizer": fit_res["optimizer"],
+            "zero_scale": fit_res["zero_scale"],
+            "zero_scale_floor": fit_res["zero_scale_floor"],
+            "constant_response": fit_res["constant_response"],
+            "saturated": fit_res["saturated"],
         }
         self._training_weights = (
             None if w_arr is None else np.asarray(w_arr, dtype=float).copy()

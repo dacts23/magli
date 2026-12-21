@@ -951,6 +951,33 @@ def fit_wood_engine(
     edf_per_coef = np.diag(H_inv_RtR)
     total_edf = float(np.sum(edf_per_coef))
 
+    eps = np.finfo(float).eps
+    if weights is not None:
+        active_mask = weights > 0
+    else:
+        active_mask = np.ones(n, dtype=bool)
+    y_active = y_raw[active_mask]
+    if y_active.size:
+        y_max = float(np.max(np.abs(y_active)))
+        constant_response = bool(
+            np.ptp(y_active)
+            <= eps * max(y_max, np.finfo(float).tiny)
+        )
+    else:
+        constant_response = False
+    best_rss_out = best_rss * w_scale
+    w_ref = weights if weights is not None else np.ones_like(y_raw)
+    y_scale_sum = float(np.sum(w_ref * y_raw**2))
+    zero_scale = bool(
+        constant_response
+        or best_rss_out <= 0.0
+        or best_rss_out <= 100.0 * eps**2 * max(y_scale_sum, 0.0)
+    )
+    is_saturated = bool(
+        n_obs <= total_edf + 1e-5 * max(1.0, float(n_obs))
+    )
+    zero_scale_floor = 100.0 * eps**2
+
     F_mat = H_inv_RtR
     edf1_per_coef = 2.0 * edf_per_coef - np.einsum("ij,ji->i", F_mat, F_mat)
     S_final = np.zeros((p, p), dtype=float)
@@ -1025,19 +1052,42 @@ def fit_wood_engine(
         except (linalg.LinAlgError, ValueError):
             edf2_per_coef = None
     if compute_inference and coef_slices is not None:
-        edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
-            best_coef, R, S_final, Vp, scale_val, coef_slices, pen_bounds,
-            edf_per_coef, edf1_per_coef, max(n_obs - total_edf, 1.0), S_unit=S_unit,
-        )
+        if constant_response or is_saturated:
+            edf_per_term = [
+                float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices
+            ]
+            if constant_response:
+                f_stat_per_term = [0.0] * len(coef_slices)
+                p_values_per_term = [1.0] * len(coef_slices)
+            else:
+                f_stat_per_term = [float("nan")] * len(coef_slices)
+                p_values_per_term = [float("nan")] * len(coef_slices)
+            ref_df_per_term = [0.0] * len(coef_slices)
+        else:
+            edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
+                best_coef, R, S_final, Vp, scale_val, coef_slices, pen_bounds,
+                edf_per_coef, edf1_per_coef, max(n_obs - total_edf, 1.0), S_unit=S_unit,
+            )
     else:
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = [], [], [], []
-    best_rss_out = best_rss * w_scale
-    scale_out = scale_val * w_scale
+    rss_report = 0.0 if zero_scale else best_rss_out
+    null_deviance, dev_explained, r_sq_adj, orig_log_w_sum, n_samples = _fit_summary_stats(
+        y_raw, X @ best_coef, weights, rss_report, total_edf, n_total=n
+    )
     best_sp_out = [s * w_scale for s in best_sp]
 
-    null_deviance, dev_explained, r_sq_adj, orig_log_w_sum, n_samples = _fit_summary_stats(
-        y_raw, X @ best_coef, weights, best_rss_out, total_edf, n_total=n
-    )
+    if zero_scale:
+        scale_out = 0.0
+        Vp = np.zeros_like(Vp)
+        Ve = np.zeros_like(Ve)
+        se = np.zeros_like(se)
+    elif is_saturated:
+        scale_out = float("nan")
+        Vp = np.full_like(Vp, np.nan)
+        Ve = np.full_like(Ve, np.nan)
+        se = np.full_like(se, np.nan)
+    else:
+        scale_out = scale_val * w_scale
 
     if method == "REML":
         score_out = best_score
@@ -1055,6 +1105,9 @@ def fit_wood_engine(
             else float(np.inf)
         )
         gcv_score = score_out
+    if constant_response:
+        score_out = 0.0
+        gcv_score = 0.0
 
     return {
         "coef": best_coef,
@@ -1071,8 +1124,8 @@ def fit_wood_engine(
         "ref_df_per_term": ref_df_per_term,
         "edof_aic": float(np.sum(edf2_per_coef if edf2_per_coef is not None else edf_per_coef)),
         "p_values_per_term": p_values_per_term,
-        "rss": best_rss_out,
-        "deviance": best_rss_out,
+        "rss": rss_report,
+        "deviance": rss_report,
         "null_deviance": null_deviance,
         "deviance_explained": dev_explained,
         "r_sq_adj": r_sq_adj,
@@ -1081,5 +1134,9 @@ def fit_wood_engine(
         "method": method,
         "log_weights_sum": orig_log_w_sum,
         "n_samples": n_samples,
+        "zero_scale": zero_scale,
+        "zero_scale_floor": zero_scale_floor,
+        "constant_response": constant_response,
+        "saturated": is_saturated,
         "optimizer": optimizer_info,
     }

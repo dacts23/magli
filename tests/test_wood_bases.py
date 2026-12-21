@@ -647,7 +647,10 @@ def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
     X_wide[:, 1:] = rng.normal(size=(n_w, 6))
     y_wide = rng.normal(size=n_w)
     m_wide = GAMCore("s(0, bs='re') + " + " + ".join(f"l({j})" for j in range(1, 7))).fit(X_wide, y_wide)
-    assert np.isfinite(m_wide.statistics_["f_stat_per_term"][0]) and m_wide.statistics_["f_stat_per_term"][0] < 1.0
+    # DG4: n <= edof is saturated, so term tests are explicitly undefined.
+    assert np.all(np.isfinite(m_wide.predict(X_wide)))
+    assert m_wide.statistics_["saturated"] is True
+    assert np.all(np.isnan(m_wide.statistics_["f_stat_per_term"]))
 
     R_u = rng.normal(size=(4, 7))
     S_u = np.diag([2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0])
