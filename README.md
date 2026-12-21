@@ -2,6 +2,8 @@
 
 **magli (Modelo Aditivo Generalizado Lineal)**: Modern Pythonic Generalized Additive Models (GAMs) based on classical statistical literature. Choose your engine explicitly via `magli.wood` (Simon Wood's `mgcv` splines + REML/GCV) or `magli.eilers` (Eilers & Marx P-splines + shape constraints), each providing single-term (`LinGAM` / `GAM`) and multi-term formula (`GAMCore`) models.
 
+> **Scope:** magli currently fits **Gaussian identity-link** models with observation weights, smooth/parametric/tensor/factor terms, and Eilers shape constraints. Non-Gaussian families/links, offsets, ML/P-REML criteria, and `bam`/`gamm` workflows are not implemented.
+>
 > **Full documentation:** [https://dacts23.github.io/magli/](https://dacts23.github.io/magli/)
 
 ---
@@ -20,7 +22,7 @@ The Eilers & Marx engine provides uniform B-splines, difference penalties, GCV g
 
 ## Why magli?
 
-* **R's `mgcv` parity in pure Python**: `magli` implements Simon Wood's continuous REML smoothing parameter selection, Wood 2013 approximate F-tests and p-values, thin plate splines, and cyclic cubic bases without requiring an R runtime or rpy2.
+* **R's `mgcv` parity for Gaussian identity-link GAMs in pure Python**: `magli` implements Simon Wood's continuous REML/GCV smoothing parameter selection, Wood 2013 approximate F-tests and p-values, thin plate splines, and cyclic cubic bases without requiring an R runtime or rpy2. Intentional differences are documented below.
 * **Shape constraints**: Soft shape constraints (monotonic increasing, monotonic decreasing, convex, concave) via the Eilers-Marx B-spline engine.
 * **Fast and numerically stable**: SVD data augmentation and cached QR with Cholesky factorization avoid squaring condition numbers.
 * **Interpretable machine learning**: Every term produces clean component decomposition plots and Bayesian confidence intervals.
@@ -143,9 +145,26 @@ weighted_model.fit(x, y, weights=w)
 | `f(col, ...)` | Categorical factor | `f(2, coding='dummy')` or `f(2, coding='one-hot')` |
 | `l(col, ...)` | Parametric linear effect | `l(3)` |
 
-*Options: `k`/`n_splines` (basis size), `sp`/`lam` (fixed smoothing), `bs` (wood basis type), `m` (wood, `ps`/`cp`/`bs` bases), `by` (wood), `constraint` (eilers only; wood: `periodic`), `coding` (f only). See the [Quick Start](https://dacts23.github.io/magli/quickstart.html) for the full list.*
+*Options: `k`/`n_splines` (basis size), `sp`/`lam` (fixed smoothing), `fx` (wood fixed unpenalized smooth, equivalent to `sp=0`), `bs` (wood basis type), `m` (wood, `ps`/`cp`/`bs` bases), `by` (wood), `constraint` (eilers only; wood: `periodic`), `coding` (f only). `GAMCore(..., select=True)` adds Wood null-space shrinkage penalties (`H = U0 U0^T`); it does not switch basis types. See the [Quick Start](https://dacts23.github.io/magli/quickstart.html) for the full list.*
 
 *Note: Predictor variables are identified by 0-indexed column numbers in input arrays.*
+
+---
+
+## Scope and Intentional Differences from R `mgcv`
+
+magli targets Gaussian identity-link GAMs and documents deliberate divergences where R `mgcv` behavior is unstable, quirky, or outside the current scope:
+
+- **Default method:** magli defaults to `REML`; R `mgcv::gam` defaults to `GCV.Cp`. Accepted case-insensitive values are `REML`, `GCV.Cp`, and the `GCV` alias (normalized to `GCV.CP`); `ML`/`P-REML` raise clear errors.
+- **Zero weights:** Wood keeps all-row basis/knots/summary `n` and REML residual df like `mgcv`, but keeps `logLik`/AIC finite by omitting zero-weight rows from the log-weight sum (R `mgcv` returns `-Inf`/`Inf`); Eilers uses active-row semantics.
+- **No-intercept models:** With `fit_intercept=False`, Wood smooths remain sum-to-zero constrained (matching `mgcv`'s `-1`/`0+` formulas), and the first dummy factor uses all levels; smooth-only no-intercept models therefore cannot fit a nonzero mean.
+- **`cs` shrinkage:** magli uses a deterministic canonical (constant, centered-linear) null-space orientation, whereas `mgcv` uses LAPACK eigenvectors; penalty eigenvalues match, but fits can differ by that rotation.
+- **`tp` > 2000 unique x:** magli places 2000 deterministic quantile knots; `mgcv` draws a seeded random 2000-subset of unique values. Fits remain close in practice.
+- **`sp=0` / `fx=True`:** magli treats both as fully unpenalized (`fx=TRUE` semantics). Literal `mgcv` `sp=0` uses a tiny-penalty optimization artifact with a different REML score.
+- **Optimizer:** magli uses L-BFGS-B with analytic gradients, multistart, and dynamic rho bounds; flat/multimodal smoothing-parameter surfaces can yield different exact `sp` than `mgcv`'s Newton optimizer. Convergence diagnostics are retained in `statistics_['optimizer']`.
+- **Near-collinearity / rank deficiency:** magli keeps finite fits/SEs using a stable min-norm/eigen cutoff and emits diagnostics/warnings rather than copying `mgcv`'s unstable score/SE behavior.
+- **Small-tail p-values:** magli uses accurate Imhof inversion (with Liu fallback) rather than `mgcv` Davies default `tol=2e-5`, which can truncate small tails; it matches tight-tolerance R where stable.
+- **Zero-residual `check()`:** numerically zero residuals return NaN k-index/p-values by design instead of `mgcv`'s roundoff-driven values.
 
 ---
 

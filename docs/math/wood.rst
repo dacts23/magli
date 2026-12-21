@@ -176,6 +176,10 @@ functions sit one on each data point; the two polynomial terms form the
 **null space**, meaning they have zero curvature and the penalty never touches
 them.
 
+For more than 2000 unique covariate values, magli uses 2000 deterministic
+quantile knots, whereas R ``mgcv`` draws a seeded random 2000-subset of the
+unique values; fits remain close in practice.
+
 **Why** :math:`\boldsymbol{\eta(r) = |r|^3/12}` **?**  It is the Green's
 function of the fourth-derivative operator:
 
@@ -356,7 +360,10 @@ smallest positive one:
    \text{ev}_0 \leftarrow \text{ev}_1 \times 0.1.
 
 The linear trend is now weakly penalised, so a strong :math:`\lambda` can
-shrink the whole term toward zero.
+shrink the whole term toward zero.  magli fixes the null-space orientation to
+the canonical (constant, centered-linear) basis for determinism, whereas R
+``mgcv`` uses LAPACK eigenvectors; the penalty eigenvalues match, but fits can
+differ by that rotation.
 
 .. _section-wood-cc:
 
@@ -493,7 +500,7 @@ zero, while the Eilers-Marx panels rely on the intercept to absorb levels.
    The left panel shows that Eilers-Marx B-spline basis columns (:math:`K = 8`) are non-negative
    and satisfy the partition of unity :math:`\sum_j B_j(x) = 1`, meaning any
    constant shift can be traded with the intercept. The right panel shows how Wood's
-   ``absorb_constraints`` projects the basis onto the :math:`(K-1)`-dimensional
+   ``absorb_sum_to_zero_constraint`` projects the basis onto the :math:`(K-1)`-dimensional
    subspace where every column has zero sample mean (:math:`\mathbf{1}^\top \tilde{X} = \mathbf{0}`),
    guaranteeing a unique, zero-centred partial effect.
 
@@ -502,6 +509,14 @@ Kronecker-sum penalties; each marginal penalty is first normalised by its
 largest eigenvalue (so the dimensions contribute to the penalty on equal
 footing), then the usual ``S.scale`` + ``absorb.cons`` pass runs on the
 full tensor basis.
+
+With ``fit_intercept=False`` every Wood smooth remains sum-to-zero
+constrained (matching R ``mgcv``'s ``-1``/``0+`` behavior), and the first
+dummy-coded factor uses all levels.  Zero-weight rows still participate in
+Wood basis/knot compilation, summary ``n``, and REML residual degrees of
+freedom; ``logLik``/AIC omit zero-weight rows from the log-weight term to stay
+finite where R ``mgcv`` returns ``-Inf``/``Inf`` (Eilers keeps active-row
+semantics).
 
 .. _section-wood-reml:
 
@@ -597,8 +612,9 @@ Why the positive-eigenvalue determinant matters can be seen by taking :math:`S_\
 \lambda S` with :math:`\operatorname{rank}(S) = r`,
 yielding :math:`\log|S_\lambda|_+ = r\log\lambda + \log|S|_+`, which scales
 correctly with the rank.  When each penalty acts on its own disjoint block of
-coefficients, ``_precompute_penalty_structure`` precomputes the rank and
-positive eigenvalues once:
+coefficients, ``_setup_penalties`` precomputes the rank and positive
+eigenvalues once (with overlapping-penalty projections handled by
+``_overlap_log_det_and_grad``):
 
 .. math::
 
@@ -626,22 +642,31 @@ which is notorious for flat minima and occasional near-zero
 :math:`\lambda` solutions.
 
 **Optimising in log space.**  :math:`\lambda` must be positive, so the
-backend optimises :math:`\rho = \log\lambda` (unconstrained, with
-:math:`\lambda = e^\rho`) over the range :math:`\rho \in [-15, 25]`.
-Both single- and multi-penalty models use L-BFGS-B with exact **analytic
-gradients** (``jac=True``), initialized from a diagonal scale heuristic.
-If that optimum lies near a boundary, the backend retries from a coarse grid
-:math:`\rho_0 \in \{-8, -4, 0, 4, 8\}` and keeps the better result.
+backend optimises :math:`\rho = \log\lambda` (with :math:`\lambda = e^\rho`).
+Initial bounds are :math:`[-15, 25]` for typical starts and widen around
+extreme initial estimates (up to :math:`[-150, 150]`); if the optimum hits a
+lower bound with an outward gradient, the bound is expanded in steps down to
+-150.  Both single- and multi-penalty models use L-BFGS-B with exact
+**analytic gradients** (``jac=True``), initialized from a diagonal scale
+heuristic.  If the optimum lies near a boundary or stalls, the backend retries
+from a coarse grid :math:`\rho_0 \in \{-8, -4, 0, 4, 8\}` and keeps the
+better result.  Flat or multimodal smoothing-parameter surfaces can yield
+different exact :math:`\lambda` values than R ``mgcv``'s Newton optimizer;
+convergence diagnostics are retained in ``statistics_['optimizer']``, and
+near-collinear/rank-deficient designs use a stable min-norm/eigen cutoff with
+warnings instead of reproducing ``mgcv``'s unstable score/SE values.
 Because the envelope theorem cancels
 the implicit :math:`\partial\hat{\boldsymbol{\beta}}/\partial\rho_j` terms in
 :math:`\partial D_p / \partial\rho_j = \lambda_j \hat{\boldsymbol{\beta}}^\top S_j \hat{\boldsymbol{\beta}}`,
 both the REML and GCV gradients fall out of the existing Cholesky factor
 :math:`L` in a single pass without finite-difference evaluations.  Individual
 :math:`\lambda` values can be pinned with ``sp=`` if you want some terms
-fixed and others estimated, and ``model.gridsearch()`` is also available on
-Wood models if you wish to search over candidate basis dimensions :math:`k`
-while REML/GCV optimises :math:`\boldsymbol{\lambda}` continuously at each
-candidate :math:`k`.
+fixed and others estimated; ``sp=0`` or ``fx=True`` fixes a smooth as fully
+unpenalized (matching ``mgcv``'s ``fx=TRUE``; literal ``mgcv`` ``sp=0`` uses
+a tiny-penalty artifact).  ``model.gridsearch()`` is also available on Wood
+models if you wish to search over candidate basis dimensions :math:`k` while
+REML/GCV optimises :math:`\boldsymbol{\lambda}` continuously at each
+candidate :math:`k`; Wood ``GAMCore.gridsearch`` ranks candidates by GCV.
 
 The REML score itself is reported in ``statistics_`` along with the
 estimated :math:`\lambda` values, so you can compare models on the

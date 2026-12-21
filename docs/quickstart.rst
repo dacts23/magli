@@ -53,6 +53,19 @@ Running the tutorial notebooks needs the Jupyter stack (``pip install -e .[noteb
 .. _examples/eilers_backend_math_tutorial.ipynb: https://github.com/dacts23/magli/blob/main/examples/eilers_backend_math_tutorial.ipynb
 
 
+Scope and Known Differences
+---------------------------
+
+magli fits **Gaussian identity-link** models only; non-Gaussian families/links,
+offsets, ML/P-REML criteria, and ``bam``/``gamm`` are not implemented.  Wood
+models default to ``method='REML'`` whereas R ``mgcv::gam`` defaults to
+``GCV.Cp``; ``'GCV.Cp'`` and the ``'GCV'`` alias are accepted case-insensitively
+and normalized to ``'GCV.CP'``.  Intentional divergences (zero weights,
+no-intercept smooth constraints, ``cs`` canonical orientation, ``tp`` >2000
+deterministic knots, ``sp=0``/``fx=True``, optimizer plateaus, near-collinearity,
+and small-tail p-values) are summarized in the README and API notes.
+
+
 Explicit Engine Modules
 -----------------------
 
@@ -66,7 +79,9 @@ magli provides two backends via the unified :class:`GAM` (alias :class:`LinGAM`)
 ---------------------------------------
 
 In the Wood engine, smoothing parameters are estimated automatically during fit via REML
-(Restricted Maximum Likelihood) or GCV, so no discrete grid search is necessary.
+(Restricted Maximum Likelihood) by default, or GCV (``method='GCV.Cp'``; ``'GCV'`` is an
+alias), so no discrete grid search is necessary.  This default differs from R ``mgcv``'s
+``GCV.Cp`` default.
 
 .. code-block:: python
 
@@ -153,7 +168,7 @@ the Eilers names (``n_splines``, ``lam``) as aliases.
    * ``m`` (wood only): penalty/basis order or list of orders per margin.
    * ``knots`` (wood only): user-supplied knots per margin.
    * ``by`` (wood only): varying-coefficient covariate column.
-   * Use ``te`` *instead of* ``s(i) + s(j)``. Combining them is collinear.
+   * ``te`` includes main effects and interaction. Adding ``s(i)``/``s(j)`` alongside ``te(i,j)`` is handled by mgcv-style identifiability constraints; use ``ti`` when you want only the interaction.
 
 ``ti(i, j, ...)``: pure tensor interaction (wood backend only)
    Same options as ``te``. Each margin is centred (sum-to-zero) before the product, so
@@ -163,14 +178,16 @@ the Eilers names (``n_splines``, ``lam``) as aliases.
 
 ``f(i, coding='dummy' | 'one-hot')``: categorical factor
    ``dummy`` (wood default) drops the first level; ``one-hot`` (eilers default) keeps all
-   levels and is ridge-penalised.
+   levels and is ridge-penalised. With Wood ``fit_intercept=False``, the first dummy-coded
+   factor uses all levels (like mgcv's ``0 + g``).
 
 ``l(i)``: linear term
    Unpenalised by default; ``lam`` adds a ridge penalty (eilers backend).
 
 Model-level options in ``GAMCore`` (wood backend):
-   * ``select=True``: automatically substitutes shrinkage bases (``'ts'``, ``'cs'``) to penalize null spaces and shrink unneeded smooth terms to zero.
-   * ``predict(X, type='terms', se_fit=True)``: returns component fits and standard errors per term matching mgcv.
+   * ``select=True``: adds mgcv-style null-space shrinkage penalties (``H = U0 U0^T``) to smooth terms so unneeded terms can shrink toward zero; it does not substitute shrinkage bases. Fixed positive scalar ``sp`` with ``select=True`` raises; use per-penalty vectors (length 2 for ``s``, ``d+1`` for ``te``/``ti``) or ``sp=0``/``fx=True``.
+   * ``predict(X, type='terms', se_fit=True)``: returns per-term component fits (and standard errors as the second tuple element) ordered like mgcv (parametric terms first, then smooths). The returned arrays carry ``.names``, ``.columns``, and ``.constant``; ``coef_`` remains in formula-term order with the intercept last.
+   * ``LinGAM`` (both backends) is univariate and accepts ``fit_intercept=True/False``; with Wood ``fit_intercept=False`` the smooth remains sum-to-zero constrained.
 
 Unknown options raise ``ValueError`` in both backends.
 

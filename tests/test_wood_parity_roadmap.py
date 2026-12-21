@@ -2968,3 +2968,31 @@ def test_item41_method_semantics_aliases_gridsearch_and_lingam_intercept():
         assert gs_ni.fit_intercept is False
         assert np.all(np.isfinite(gs_ni.predict(x)))
         assert "univariate" in (Cls.__doc__ or "").lower()
+
+
+def test_item42_documentation_contract_corrections():
+    from pathlib import Path as _Path
+
+    root = _Path(__file__).parents[1]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    quick = (root / "docs" / "quickstart.rst").read_text(encoding="utf-8")
+    math_wood = (root / "docs" / "math" / "wood.rst").read_text(encoding="utf-8")
+
+    assert "Gaussian identity-link" in readme
+    assert "Non-Gaussian families/links, offsets" in readme
+    assert "Intentional Differences from R" in readme
+    for note in ("Zero weights", "No-intercept models", "`cs` shrinkage", "2000 deterministic", "`sp=0` / `fx=True`", "Optimizer", "Near-collinearity"):
+        assert note in readme
+    assert "automatically substitutes shrinkage bases" not in quick
+    assert "H = U0 U0^T" in quick and "does not substitute shrinkage bases" in quick
+    assert ".names" in quick and ".columns" in quick and ".constant" in quick
+    assert "Combining them is collinear" not in quick
+    assert "absorb_constraints" not in math_wood
+    assert "absorb_sum_to_zero_constraint" in math_wood
+    assert "_precompute_penalty_structure" not in math_wood
+    assert "_setup_penalties" in math_wood
+    assert "Initial bounds are" in math_wood and "[-15, 25]" in math_wood and "[-150, 150]" in math_wood
+    assert "canonical (constant, centered-linear)" in math_wood
+    assert "2000 deterministic" in math_wood
+    assert "fit_intercept=False" in math_wood
+    assert "'re'" in (LinGAM.__doc__ or "")
