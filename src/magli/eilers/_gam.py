@@ -217,6 +217,7 @@ class GAMCore(_GAMBase):
             "cov": cov,
             "Vp": Vp,
             "Ve": cov,
+            "Vc": None,
             "se": np.sqrt(np.diag(cov)),
             "rss": rss,
             "null_deviance": null_deviance,

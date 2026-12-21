@@ -2265,3 +2265,147 @@ def test_predict_terms_order_names_constant_vs_mgcv():
             m.predict(X),
             atol=1e-8,
         )
+
+def test_predict_api_expansion_vc_and_options_vs_mgcv():
+    rng = np.random.default_rng(159)
+    n = 80
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    g = np.tile(["a", "b", "c"], 27)[:n]
+    y = (
+        np.sin(2.0 * np.pi * x)
+        + 0.5 * z
+        + np.array([0.0, 1.0, -1.0])[np.unique(g, return_inverse=True)[1]]
+        + rng.normal(0.0, 0.2, n)
+    )
+    X = np.empty((n, 3), dtype=object)
+    X[:, 0] = x
+    X[:, 1] = z
+    X[:, 2] = g
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z,
+                        g = factor(payload$g), y = payload$y)
+        nd <- d[1:5, ]
+        m <- gam(y ~ s(x, bs = "cr", k = 6) + z + g, data = d, method = "REML")
+        pr <- predict(m, newdata = nd, se.fit = TRUE)
+        pr_u <- predict(m, newdata = nd, se.fit = TRUE, unconditional = TRUE)
+        pt <- predict(m, newdata = nd, type = "terms", se.fit = TRUE)
+        pt_ex <- predict(m, newdata = nd, type = "terms", se.fit = TRUE,
+                         exclude = "s(x)")
+        pt_sel <- predict(m, newdata = nd, type = "terms", se.fit = TRUE,
+                          terms = "s(x)")
+        lp <- predict(m, newdata = nd, type = "lpmatrix")
+        pex <- predict(m, newdata = nd, exclude = "s(x)")
+        it <- predict(m, newdata = nd, type = "iterms")
+        dna <- nd
+        dna$x[2] <- NA
+        na_pass <- predict(m, newdata = dna)
+        na_omit <- predict(m, newdata = dna, na.action = na.omit)
+        na_excl <- predict(m, newdata = dna, na.action = na.exclude)
+        cat(toJSON(list(
+          pred = as.numeric(pr$fit), se = as.numeric(pr$se.fit),
+          seu = as.numeric(pr_u$se.fit),
+          terms = unname(as.matrix(pt$fit)),
+          terms_se = unname(as.matrix(pt$se.fit)),
+          terms_ex = unname(as.matrix(pt_ex$fit)),
+          terms_ex_se = unname(as.matrix(pt_ex$se.fit)),
+          terms_sel = unname(as.matrix(pt_sel$fit)),
+          terms_sel_se = unname(as.matrix(pt_sel$se.fit)),
+          lp = unname(lp), pex = as.numeric(pex),
+          it = unname(as.matrix(it)),
+          na_pass = as.numeric(na_pass), na_omit = as.numeric(na_omit),
+          na_excl = as.numeric(na_excl), Vc = as.numeric(m$Vc)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": z, "g": g, "y": y},
+    )
+    import warnings as _warnings
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m = GAMCore(
+            "s(0,bs='cr',k=6)+l(1)+f(2,coding='dummy')", method="REML"
+        ).fit(X, y)
+    Xn = X[:5].copy()
+    pred, se = m.predict(Xn, se_fit=True)
+    assert np.allclose(pred, np.asarray(r["pred"]), atol=1e-5)
+    assert np.allclose(se, np.asarray(r["se"]), atol=1e-5)
+    assert np.allclose(m.predict(Xn, type="link"), pred, atol=1e-12)
+    pred_u, se_u = m.predict(Xn, se_fit=True, unconditional=True)
+    assert np.allclose(se_u, np.asarray(r["seu"]), atol=1e-5)
+    assert np.allclose(pred_u, pred, atol=1e-12)
+
+    # Vc stored and matches mgcv after coefficient permutation.
+    assert m.statistics_["Vc"] is not None
+    Vc_py = np.asarray(m.statistics_["Vc"])
+    Vc_r = np.asarray(r["Vc"]).reshape(Vc_py.shape, order="F")
+    perm = [8, 5, 6, 7, 0, 1, 2, 3, 4]
+    assert np.allclose(Vc_py[np.ix_(perm, perm)], Vc_r, atol=1e-8)
+
+    # Terms / iterms / exclude / terms selection.
+    fit_t, se_t = m.predict(Xn, type="terms", se_fit=True)
+    assert np.allclose(fit_t, np.asarray(r["terms"]), atol=1e-5)
+    assert np.allclose(se_t, np.asarray(r["terms_se"]), atol=1e-5)
+    assert list(fit_t.names) == ["l(1)", "f(2)", "s(0)"]
+    fit_ex, se_ex = m.predict(Xn, type="terms", se_fit=True, exclude="s(0)")
+    assert np.allclose(fit_ex, np.asarray(r["terms_ex"]), atol=1e-5)
+    assert np.allclose(se_ex, np.asarray(r["terms_ex_se"]), atol=1e-5)
+    assert list(fit_ex.names) == ["l(1)", "f(2)"]
+    fit_sel, se_sel = m.predict(Xn, type="terms", se_fit=True, terms="s(0)")
+    assert np.allclose(fit_sel, np.asarray(r["terms_sel"]), atol=1e-5)
+    assert np.allclose(se_sel, np.asarray(r["terms_sel_se"]), atol=1e-5)
+    assert list(fit_sel.names) == ["s(0)"]
+    it = m.predict(Xn, type="iterms")
+    assert np.allclose(it, np.asarray(r["it"]), atol=1e-5)
+    assert list(it.names) == ["l(1)", "f(2)", "s(0)"]
+    pex = m.predict(Xn, exclude="s(0)")
+    assert np.allclose(pex, np.asarray(r["pex"]), atol=1e-5)
+
+    # lpmatrix: shape/values match mgcv after coefficient permutation and
+    # multiply magli coef_ exactly.
+    lp = m.predict(Xn, type="lpmatrix")
+    assert lp.shape == (5, len(m.coef_))
+    assert np.allclose(lp[:, perm], np.asarray(r["lp"]).reshape(5, 9, order="F"), atol=1e-8)
+    assert np.allclose(lp @ m.coef_, pred, atol=1e-10)
+    assert len(lp.names) == lp.shape[1]
+
+    # se_with_mean includes intercept covariance in term SEs.
+    fit_m, se_m = m.predict(Xn, type="terms", se_fit=True, se_with_mean=True)
+    assert np.allclose(fit_m, fit_t)
+    assert np.all(np.isfinite(se_m))
+    assert np.max(np.abs(se_m - se_t)) > 1e-4
+    # alias accepted
+    _, se_alias = m.predict(Xn, type="terms", se_fit=True, seWithMean=True)
+    assert np.allclose(se_alias, se_m)
+
+    # NA handling.
+    dna = Xn.copy()
+    dna[1, 0] = np.nan
+    na_pass = m.predict(dna)
+    r_na_pass = r["na_pass"] if isinstance(r["na_pass"], list) else [r["na_pass"]]
+    r_na_pass = np.array(
+        [np.nan if v in ("NA", None) else float(v) for v in r_na_pass]
+    )
+    assert np.isnan(na_pass[1])
+    assert np.allclose(na_pass[[0, 2, 3, 4]], r_na_pass[[0, 2, 3, 4]], atol=1e-5)
+    na_omit = m.predict(dna, na_action="omit")
+    assert np.allclose(na_omit, np.asarray(r["na_omit"]), atol=1e-5)
+    na_excl = m.predict(dna, na_action="exclude")
+    assert np.allclose(na_excl, np.asarray(r["na_excl"]), atol=1e-5)
+    assert m.predict(dna, type="terms", na_action="omit").shape == (4, 3)
+    assert m.predict(dna, type="lpmatrix", na_action="omit").shape == (4, len(m.coef_))
+
+    # Additive offset support.
+    off = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
+    assert np.allclose(m.predict(Xn, offset=off), pred + off, atol=1e-12)
+
+    # Fixed-sp model has no Vc; unconditional warns and falls back to Vp.
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        mf = GAMCore("s(0,bs='cr',k=6,sp=0.5)", method="REML").fit(X[:, :1], y)
+    assert mf.statistics_["Vc"] is None
+    with pytest.warns(UserWarning, match="uncorrected|corrected covariance|not available"):
+        _, se_f = mf.predict(X[:5, :1], se_fit=True, unconditional=True)
+    _, se_f0 = mf.predict(X[:5, :1], se_fit=True)
+    assert np.allclose(se_f, se_f0)

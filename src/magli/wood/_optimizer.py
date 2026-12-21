@@ -23,7 +23,8 @@ def _edf2_per_coef(
     S_total: np.ndarray,
     hess_scale: Optional[float] = None,
     gamma: float = 1.0,
-) -> np.ndarray:
+    return_vc: bool = False,
+):
     """mgcv's edf2: Vc = Vp + J V_rho J' + vc_scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
     if hess_scale is None:
         hess_scale = vc_scale
@@ -112,7 +113,10 @@ def _edf2_per_coef(
         Vb_corr += a @ a.T
     Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
     Vc = Vp + J @ V_rho @ J.T + vc_scale * Vb_corr
-    return np.einsum("ij,ji->i", Vc, RtR) / vc_scale
+    edf2 = np.einsum("ij,ji->i", Vc, RtR) / vc_scale
+    if return_vc:
+        return edf2, Vc
+    return edf2
 
 
 def _setup_penalties(
@@ -1039,18 +1043,20 @@ def fit_wood_engine(
             )
 
     edf2_per_coef = None
+    vc_cov = None
     if compute_inference and method == "REML" and free_indices and scale_val > 0.0:
         # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
         try:
-            edf2_per_coef = _edf2_per_coef(
+            edf2_per_coef, vc_cov = _edf2_per_coef(
                 best_H_inv, best_coef, best_sp, pen, RtR, Vp,
                 scale_val, max(n_obs / gamma - M_p, 1.0), S_final,
-                hess_scale=best_scale, gamma=gamma,
+                hess_scale=best_scale, gamma=gamma, return_vc=True,
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef
         except (linalg.LinAlgError, ValueError):
             edf2_per_coef = None
+            vc_cov = None
     if compute_inference and coef_slices is not None:
         if constant_response or is_saturated:
             edf_per_term = [
@@ -1081,11 +1087,15 @@ def fit_wood_engine(
         Vp = np.zeros_like(Vp)
         Ve = np.zeros_like(Ve)
         se = np.zeros_like(se)
+        if vc_cov is not None:
+            vc_cov = np.zeros_like(vc_cov)
     elif is_saturated:
         scale_out = float("nan")
         Vp = np.full_like(Vp, np.nan)
         Ve = np.full_like(Ve, np.nan)
         se = np.full_like(se, np.nan)
+        if vc_cov is not None:
+            vc_cov = np.full_like(vc_cov, np.nan)
     else:
         scale_out = scale_val * w_scale
 
@@ -1115,6 +1125,7 @@ def fit_wood_engine(
         "scale": scale_out,
         "Vp": Vp,
         "Ve": Ve,
+        "Vc": vc_cov,
         "se": se,
         "edof": total_edf,
         "edof1": float(np.sum(edf1_per_coef)),

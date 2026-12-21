@@ -213,6 +213,7 @@ class GAMCore(_GAMBase):
             "cov": fit_res["Vp"],
             "Vp": fit_res["Vp"],
             "Ve": fit_res["Ve"],
+            "Vc": fit_res["Vc"],
             "se": fit_res["se"],
             "rss": fit_res["rss"],
             "deviance": fit_res["deviance"],

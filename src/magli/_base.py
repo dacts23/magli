@@ -503,11 +503,62 @@ class _GAMBase:
     def _build_model_matrix(self, x: np.ndarray) -> np.ndarray:
         return self._hstack_terms(self._terms, x, self.fit_intercept)
 
+    @staticmethod
+    def _term_label(term: Any) -> str:
+        tname = term.__class__.__name__
+        if "FactorTerm" in tname:
+            return f"f({term.feature})"
+        if "LinearTerm" in tname:
+            return f"l({term.feature})"
+        by_str = (
+            f",by={term.by}" if getattr(term, "by", None) is not None else ""
+        )
+        if "SplineTerm" in tname:
+            return f"s({term.feature}{by_str})"
+        kind = getattr(term, "kind", "te")
+        feats = getattr(term, "features", [])
+        return f"{kind}({','.join(str(f) for f in feats)}{by_str})"
+
+    def _select_term_indices(
+        self, selection: Any, labels: List[str], *, exclude: bool = False
+    ) -> List[int]:
+        """Resolve term labels or 0-based indices from a terms/exclude selection."""
+        if selection is None:
+            return []
+        items = list(selection) if isinstance(selection, (list, tuple, set)) else [selection]
+        chosen: List[int] = []
+        for item in items:
+            if isinstance(item, str):
+                if item in labels:
+                    chosen.append(labels.index(item))
+                else:
+                    import warnings
+
+                    msg = (
+                        "non-existent exclude terms requested - ignoring"
+                        if exclude
+                        else "non-existent terms requested - ignoring"
+                    )
+                    warnings.warn(msg, UserWarning, stacklevel=3)
+            elif isinstance(item, (int, np.integer)) and not isinstance(item, bool):
+                idx = int(item)
+                if 0 <= idx < len(labels):
+                    chosen.append(idx)
+        return sorted(set(chosen))
+
     def predict(
         self,
         x: ArrayLike,
         type: str = "response",
         se_fit: bool = False,
+        *,
+        terms: Optional[Any] = None,
+        exclude: Optional[Any] = None,
+        unconditional: bool = False,
+        se_with_mean: bool = False,
+        na_action: str = "pass",
+        offset: Optional[ArrayLike] = None,
+        **kwargs: Any,
     ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
         r"""Predict target values or individual additive term contributions for feature data.
 
@@ -518,22 +569,38 @@ class _GAMBase:
         ----------
         x : array_like of shape (n_samples, n_features) or (n_samples,)
             Input evaluation points. If 1D, reshaped to `(n_samples, 1)`.
-        type : {'response', 'terms'}, default='response'
+        type : {'response', 'link', 'terms', 'iterms', 'lpmatrix'}, default='response'
             Prediction target:
 
-            - 'response' : Returns the overall linear predictor :math:`\hat{y} = X\hat{\beta}`.
-            - 'terms' : Returns a 2D array of shape `(n_samples, n_terms)` with
-              columns ordered like R mgcv: parametric terms first (in formula
-              order), then smooth terms (in formula order). The returned array
-              carries ``.names`` (term labels), ``.columns`` (alias), and
-              ``.constant`` (the intercept, or ``None`` when no intercept is
-              fitted). Note ``coef_`` itself remains in formula-term order with
-              the intercept last.
+            - 'response' / 'link' : Overall linear predictor (Gaussian identity
+              link, so both are identical), including any supplied ``offset``.
+            - 'terms' / 'iterms' : Per-term contributions ordered like R mgcv:
+              parametric terms first (formula order), then smooth terms (formula
+              order). The returned array carries ``.names``, ``.columns``, and
+              ``.constant`` (intercept, or ``None`` without an intercept).
+            - 'lpmatrix' : Model matrix in ``coef_`` order, carrying ``.names``.
+              Note ``coef_`` itself remains in formula-term order with the
+              intercept last.
         se_fit : bool, default=False
-            Whether to calculate standard error estimates for each prediction using
-            the model covariance matrix (Bayesian :math:`V_p = (X^T W X + S)^{-1} \hat{\sigma}^2`
-            in :mod:`magli.wood`, or frequentist sandwich :math:`V_e = (X^T W X + S)^{-1} X^T W X (X^T W X + S)^{-1} \hat{\sigma}^2`
-            in :mod:`magli.eilers`).
+            Whether to calculate standard error estimates using the selected
+            covariance matrix (``Vp`` default, ``Ve`` for Eilers, or stored
+            smoothing-corrected ``Vc`` when ``unconditional=True``).
+        terms : sequence or str, optional
+            Subset of term labels/indices for ``type='terms'``/``'iterms'``.
+        exclude : sequence or str, optional
+            Term labels/indices whose contributions are excluded.
+        unconditional : bool, default=False
+            Use stored smoothing-parameter-uncertainty covariance ``Vc`` for
+            standard errors when available (Wood free-REML fits); otherwise
+            warn and fall back to ``Vp``.
+        se_with_mean : bool, default=False
+            For ``type='terms'``, include intercept covariance in term SEs.
+            Alias ``seWithMean`` is also accepted.
+        na_action : {'pass', 'omit', 'exclude'}, default='pass'
+            Missing-value handling; ``omit``/``exclude`` drop incomplete rows.
+            Alias ``na.action`` is also accepted.
+        offset : array_like, optional
+            Additive offset added to the linear predictor (length ``len(x)``).
 
         Returns
         -------
@@ -585,12 +652,77 @@ class _GAMBase:
         >>> ses.shape
         (2,)
         """
+        if "seWithMean" in kwargs:
+            se_with_mean = bool(kwargs.pop("seWithMean"))
+        if "na.action" in kwargs:
+            na_action = kwargs.pop("na.action")
+        if "iterms.type" in kwargs:
+            kwargs.pop("iterms.type")
+        if kwargs:
+            raise TypeError(
+                f"predict() got unexpected keyword argument(s): {', '.join(kwargs)}"
+            )
         self._check_fitted()
         x_arr = self._reshape_x(x)
+        n_orig = len(x_arr)
+        if type not in ("response", "link", "terms", "iterms", "lpmatrix"):
+            raise ValueError(
+                f"Unknown predict type '{type}'. Choose 'response', 'link', "
+                "'terms', 'iterms', or 'lpmatrix'."
+            )
+        na_key = "pass" if na_action is None else str(na_action).lower()
+        if na_key not in ("pass", "omit", "exclude"):
+            raise ValueError("na_action must be 'pass', 'omit', or 'exclude'.")
+        row_missing = np.zeros(n_orig, dtype=bool)
+        for col in range(x_arr.shape[1]):
+            row_missing |= _missing_mask(x_arr[:, col])
+        offset_arr: Optional[np.ndarray] = None
+        if offset is not None:
+            offset_arr = np.asarray(offset, dtype=float).ravel()
+            if len(offset_arr) != n_orig:
+                raise ValueError(
+                    f"offset length ({len(offset_arr)}) must match x length ({n_orig})."
+                )
+        if na_key in ("omit", "exclude") and np.any(row_missing):
+            keep = ~row_missing
+            x_arr = x_arr[keep]
+            if offset_arr is not None:
+                offset_arr = offset_arr[keep]
+        n = len(x_arr)
 
+        labels_all = [self._term_label(t) for t in self._terms]
+        excluded_idx = set(
+            self._select_term_indices(exclude, labels_all, exclude=True)
+        )
         cov = self.statistics_.get("cov")
-        if type == "terms":
-            n = len(x_arr)
+        if unconditional:
+            vc = self.statistics_.get("Vc")
+            if vc is None:
+                import warnings
+
+                warnings.warn(
+                    "Smoothness uncertainty corrected covariance not available",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            else:
+                cov = vc
+
+        if type == "lpmatrix":
+            X = self._build_model_matrix(x_arr)
+            coef_names: List[str] = []
+            for j, term in enumerate(self._terms):
+                lab = labels_all[j]
+                q = int(term.n_coefs)
+                if q <= 1:
+                    coef_names.append(lab)
+                else:
+                    coef_names.extend(f"{lab}.{k + 1}" for k in range(q))
+            if self.fit_intercept:
+                coef_names.append("(Intercept)")
+            return _TermsPrediction(X, coef_names, None)
+
+        if type in ("terms", "iterms"):
             # mgcv orders parametric terms first (formula order), then smooths
             # (formula order); coefficient order in coef_ stays formula order.
             param_idx = []
@@ -602,57 +734,71 @@ class _GAMBase:
                 else:
                     param_idx.append(j)
             order = param_idx + smooth_idx
-            names: List[str] = []
-            for j in order:
-                term = self._terms[j]
-                tname = term.__class__.__name__
-                if "FactorTerm" in tname:
-                    names.append(f"f({term.feature})")
-                elif "LinearTerm" in tname:
-                    names.append(f"l({term.feature})")
-                elif "SplineTerm" in tname:
-                    by_str = (
-                        f",by={term.by}"
-                        if getattr(term, "by", None) is not None
-                        else ""
+            if terms is not None:
+                chosen = set(self._select_term_indices(terms, labels_all))
+                if not chosen:
+                    import warnings
+
+                    warnings.warn(
+                        "non-existent terms requested - ignoring",
+                        UserWarning,
+                        stacklevel=2,
                     )
-                    names.append(f"s({term.feature}{by_str})")
                 else:
-                    by_str = (
-                        f",by={term.by}"
-                        if getattr(term, "by", None) is not None
-                        else ""
-                    )
-                    kind = getattr(term, "kind", "te")
-                    feats = getattr(term, "features", [])
-                    names.append(
-                        f"{kind}({','.join(str(f) for f in feats)}{by_str})"
-                    )
+                    order = [j for j in order if j in chosen]
+            if excluded_idx:
+                order = [j for j in order if j not in excluded_idx]
+            names = [labels_all[j] for j in order]
             constant = float(self.coef_[-1]) if self.fit_intercept else None
             terms_fit = np.zeros((n, len(order)), dtype=float)
             terms_se = (
                 np.zeros((n, len(order)), dtype=float) if se_fit else None
             )
+            intercept_idx = len(self.coef_) - 1 if self.fit_intercept else None
             for col, j in enumerate(order):
                 term = self._terms[j]
                 B_j = term.build_columns(x_arr)
                 start, end = self._coef_slices[j]
                 terms_fit[:, col] = B_j @ self.coef_[start:end]
-                if se_fit and cov is not None:
-                    cov_j = cov[start:end, start:end]
-                    terms_se[:, col] = np.sqrt(
-                        np.maximum(np.sum((B_j @ cov_j) * B_j, axis=1), 0.0)
-                    )
+                if se_fit:
+                    if se_with_mean and intercept_idx is not None:
+                        idx = list(range(start, end)) + [intercept_idx]
+                        B_aug = np.column_stack(
+                            [B_j, np.ones((n, 1), dtype=float)]
+                        )
+                        cov_sub = (
+                            cov[np.ix_(idx, idx)]
+                            if cov is not None
+                            else np.zeros((len(idx), len(idx)))
+                        )
+                        terms_se[:, col] = np.sqrt(
+                            np.maximum(
+                                np.sum((B_aug @ cov_sub) * B_aug, axis=1), 0.0
+                            )
+                        )
+                    else:
+                        cov_j = (
+                            cov[start:end, start:end]
+                            if cov is not None
+                            else np.zeros((end - start, end - start))
+                        )
+                        terms_se[:, col] = np.sqrt(
+                            np.maximum(np.sum((B_j @ cov_j) * B_j, axis=1), 0.0)
+                        )
             fit_out = _TermsPrediction(terms_fit, names, constant)
             if se_fit:
                 return fit_out, _TermsPrediction(terms_se, names, None)
             return fit_out
 
-        if type != "response":
-            raise ValueError(f"Unknown predict type '{type}'. Choose 'response' or 'terms'.")
-
         X = self._build_model_matrix(x_arr)
+        if excluded_idx:
+            X = X.copy()
+            for j in excluded_idx:
+                s0, s1 = self._coef_slices[j]
+                X[:, s0:s1] = 0.0
         lp = X @ self.coef_
+        if offset_arr is not None:
+            lp = lp + offset_arr
         if se_fit:
             se = (
                 np.sqrt(np.maximum(np.sum((X @ cov) * X, axis=1), 0.0))
