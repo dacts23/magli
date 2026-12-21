@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _GAMBase, _iter_1d, _require_int, _validate_xyw
+from .._base import _GAMBase, _iter_1d, _require_bool, _require_int, _validate_xyw
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
@@ -66,11 +66,11 @@ class GAMCore(_GAMBase):
         self.gamma = float(gamma)
         if not np.isfinite(self.gamma) or self.gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
-        self.fit_intercept = bool(fit_intercept)
+        self.fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
         self.spline_order = _require_int(spline_order, "spline_order")
         if self.spline_order < 1:
             raise ValueError("spline_order must be >= 1.")
-        self.select = bool(select)
+        self.select = _require_bool(select, "select")
 
         configs = parse_formula(formula)
         deduped = []
@@ -228,7 +228,9 @@ class GAMCore(_GAMBase):
             "GCV": fit_res["GCV"],
             "score": fit_res["score"],
             "method": fit_res["method"],
-            "sp": fit_res["sp"],
+            "sp": fit_res["free_sp"],
+            "free_sp": fit_res["free_sp"],
+            "full_sp": fit_res["full_sp"],
             "edf_per_term": fit_res["edf_per_term"],
             "f_stat_per_term": fit_res["f_stat_per_term"],
             "p_values_per_term": fit_res["p_values_per_term"],
@@ -282,6 +284,7 @@ class GAMCore(_GAMBase):
         if not np.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
 
         if n_splines_grids is None:
             n_splines_grids = n_splines if n_splines is not None else k_kw
@@ -429,7 +432,9 @@ class GAMCore(_GAMBase):
                 w_arr,
                 compute_inference=True,
                 clear_cache=True,
-                sp_opt=best_model.statistics_["sp"],
+                sp_opt=best_model.statistics_.get(
+                    "full_sp", best_model.statistics_["sp"]
+                ),
             )
             self.gamma = gamma
             self._adopt_fit(best_model)

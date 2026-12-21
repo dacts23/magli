@@ -13,6 +13,7 @@ from .._base import (
     _khatri_rao,
     _kron_blocks,
     _pop_alias,
+    _require_bool,
     _require_int,
     _require_nonneg_float,
 )
@@ -208,8 +209,8 @@ class _WoodSplineTerm(_WoodTerm):
         self.feature = int(feature)
         self.k = _require_int(k, "n_splines (k)")
         self.bs = bs.lower()
-        self.select = bool(select)
-        self.absorb_cons = bool(absorb_cons)
+        self.select = _require_bool(select, "select")
+        self.absorb_cons = _require_bool(absorb_cons, "absorb_cons")
         if constraint is not None and constraint != "periodic":
             raise ValueError(
                 f"Unsupported constraint '{constraint}' for Wood backend. "
@@ -221,8 +222,7 @@ class _WoodSplineTerm(_WoodTerm):
         min_k = 1 if self.bs == "re" else 3
         if self.k < min_k:
             raise ValueError(f"n_splines (k) must be at least {min_k}.")
-        if not isinstance(fx, bool):
-            raise ValueError("fx must be a boolean.")
+        fx = _require_bool(fx, "fx")
         if fx and sp is not None:
             raise ValueError("Specify only one of 'fx=True' or 'sp'.")
         if fx:
@@ -368,8 +368,8 @@ class _WoodTensorTerm(_WoodTerm):
         absorb_cons: bool = True,
     ) -> None:
         self.interaction = interaction
-        self.select = bool(select)
-        self.absorb_cons = bool(absorb_cons)
+        self.select = _require_bool(select, "select")
+        self.absorb_cons = _require_bool(absorb_cons, "absorb_cons")
         self.kind = "ti" if interaction else "te"
         self.features = [int(f) for f in features]
         self.d = len(self.features)
@@ -389,8 +389,7 @@ class _WoodTensorTerm(_WoodTerm):
             if kv < min_k:
                 raise ValueError(f"n_splines (k) must be at least {min_k}.")
 
-        if not isinstance(fx, bool):
-            raise ValueError("fx must be a boolean.")
+        fx = _require_bool(fx, "fx")
         if fx and sp is not None:
             raise ValueError("Specify only one of 'fx=True' or 'sp'.")
         if fx:

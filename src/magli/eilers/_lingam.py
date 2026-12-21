@@ -29,7 +29,9 @@ class LinGAM(GAMCore):
     n_splines : int, default=10
         Number of evenly spaced B-spline basis functions.
     lam : float, default=1.0
-        Smoothing parameter :math:`\lambda \ge 0`.
+        Smoothing parameter :math:`\lambda \ge 0`. After :meth:`fit` or
+        :meth:`gridsearch`, the ``lam`` property returns the active value;
+        assigning a new ``lam`` resets the fitted state.
     spline_order : int, default=3
         Degree of the B-spline polynomial basis (3 = cubic B-splines).
     constraint : {None, 'periodic', 'monotonic_inc', 'monotonic_dec', 'convex', 'concave'}, default=None
@@ -102,6 +104,7 @@ class LinGAM(GAMCore):
 
     @property
     def lam(self) -> float:
+        """Active smoothing parameter (updated by gridsearch); setter resets fit state."""
         return self._term.lam
 
     @lam.setter

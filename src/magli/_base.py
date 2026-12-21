@@ -69,6 +69,24 @@ def _require_int(val: Any, name: str) -> int:
     return int(val)
 
 
+def _require_bool(val: Any, name: str, *, allow_int01: bool = False) -> bool:
+    """Validate a boolean parameter, rejecting strings/other coercions.
+
+    With ``allow_int01=True`` integer 0/1 values are accepted for backwards
+    compatibility (e.g. ``fit_intercept=1``).
+    """
+    if isinstance(val, (bool, np.bool_)):
+        return bool(val)
+    if (
+        allow_int01
+        and isinstance(val, (int, np.integer))
+        and not isinstance(val, bool)
+        and int(val) in (0, 1)
+    ):
+        return bool(val)
+    raise ValueError(f"{name} must be a boolean, got {val!r}.")
+
+
 def _require_nonneg_float(val: Any, name: str = "lam") -> float:
     """Validate and coerce a finite non-negative float parameter, rejecting bools."""
     if isinstance(val, (bool, complex, np.complexfloating)) or not isinstance(val, (int, float, np.number)):
@@ -586,7 +604,7 @@ class _GAMBase:
         x_arr = np.asarray(x)
         if x_arr.ndim > 2:
             raise ValueError(f"Expected 1D or 2D array, got {x_arr.ndim}D.")
-        n_feat = getattr(self, "n_features_in_", 1)
+        n_feat = self._required_feature_count() or getattr(self, "n_features_in_", 1)
         if x_arr.ndim == 0:
             if n_feat > 1:
                 raise ValueError(f"Expected {n_feat} features, got scalar.")
@@ -691,8 +709,43 @@ class _GAMBase:
             elif hasattr(self, name):
                 delattr(self, name)
 
+    def _required_feature_count(self) -> int:
+        """Return the number of leading columns required by all model terms."""
+        req_max = 0
+        for term in getattr(self, "_terms", None) or []:
+            feats = list(
+                getattr(term, "features", None)
+                or [getattr(term, "feature", 0)]
+            )
+            by = getattr(term, "by", None)
+            if by is not None:
+                feats.append(by)
+            if feats:
+                req_max = max(req_max, max(int(f) for f in feats) + 1)
+        return req_max
+
+    def _validate_feature_indices(self, n_cols: int) -> None:
+        """Raise a clear ValueError when any term feature index exceeds n_cols."""
+        for j, term in enumerate(getattr(self, "_terms", None) or []):
+            feats = list(
+                getattr(term, "features", None)
+                or [getattr(term, "feature", 0)]
+            )
+            by = getattr(term, "by", None)
+            if by is not None:
+                feats.append(by)
+            for f in feats:
+                if int(f) < 0 or int(f) >= n_cols:
+                    raise ValueError(
+                        f"Feature index {int(f)} in term {j} "
+                        f"({self._term_label(term)}) is out of range for "
+                        f"input with {n_cols} column(s)."
+                    )
+
     def _compile(self, x: np.ndarray) -> None:
-        self.n_features_in_ = x.shape[1] if x.ndim > 1 else 1
+        n_cols = x.shape[1] if x.ndim > 1 else 1
+        self._validate_feature_indices(n_cols)
+        self.n_features_in_ = n_cols
         for term in self._terms:
             term.compile(x)
 
@@ -1024,10 +1077,14 @@ class _GAMBase:
     def partial_dependence(
         self, term_idx: int, x: ArrayLike, se_fit: bool = False
     ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
-        r"""Evaluate the centered partial contribution of a single model term.
+        r"""Evaluate the partial contribution of a single model term.
 
-        Computes :math:`\hat{f}_j(x_j) = B_j(x_j) \hat{\beta}_j` for the specified term
-        index, isolating its isolated effect from the intercept and all other covariates.
+        Computes the raw term contribution :math:`\hat{f}_j(x_j) = B_j(x_j)
+        \hat{\beta}_j` for the specified term index, excluding the intercept
+        and other terms. Wood smooths with an absorbed sum-to-zero constraint
+        have zero mean over the training rows, but unabsorbed terms (for
+        example ``by=`` varying-coefficient smooths, ``bs='re'`` random
+        effects, and Eilers terms) are not re-centered here.
 
         Parameters
         ----------
@@ -1088,7 +1145,9 @@ class _GAMBase:
             req_cols.append(term.by)
         if x_arr.ndim == 1:
             if len(req_cols) > 1:
-                n_feat = getattr(self, "n_features_in_", max(req_cols) + 1)
+                n_feat = self._required_feature_count() or getattr(
+                    self, "n_features_in_", max(req_cols) + 1
+                )
                 if len(x_arr) == n_feat:
                     x_arr = x_arr.reshape(1, -1)
                 else:

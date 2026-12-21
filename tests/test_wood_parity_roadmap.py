@@ -492,7 +492,8 @@ def test_select_scalar_positive_sp_rejected_and_vectors_match_mgcv():
     assert np.max(np.abs(m_s.predict(X[:, :1]) - np.asarray(r_s["fit"]))) < 1e-8
     assert np.isclose(m_s.edf_, r_s["edf"], atol=1e-6)
     assert np.isclose(m_s.scale_, r_s["scale"], rtol=1e-8)
-    assert len(m_s.statistics_["sp"]) == 2
+    assert m_s.statistics_["sp"] == []
+    assert len(m_s.statistics_["full_sp"]) == 2
 
     r_t = run_r(
         """
@@ -511,7 +512,8 @@ def test_select_scalar_positive_sp_rejected_and_vectors_match_mgcv():
     assert np.max(np.abs(m_t.predict(X) - np.asarray(r_t["fit"]))) < 1e-7
     assert np.isclose(m_t.edf_, r_t["edf"], atol=1e-5)
     assert np.isclose(m_t.scale_, r_t["scale"], rtol=1e-7)
-    assert len(m_t.statistics_["sp"]) == 3
+    assert m_t.statistics_["sp"] == []
+    assert len(m_t.statistics_["full_sp"]) == 3
 
 
 @pytest.mark.parametrize(
@@ -2711,3 +2713,141 @@ def test_small_p_tail_imhof_tight_r_fallback_and_extreme_stability():
     assert f_ps[0] > f_ps[-1]
     assert np.isfinite(_liu2(1e6, lam_gen, df_gen))
     assert _liu2(1e6, lam_gen, df_gen) == 0.0
+
+
+def test_item40_validation_api_cleanup_vs_mgcv():
+    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+
+    rng = np.random.default_rng(140)
+    n = 60
+    x = np.linspace(0.0, 1.0, n)
+    X2 = np.column_stack([x, rng.uniform(size=n)])
+    y = np.sin(2.0 * np.pi * x) + 0.2 * X2[:, 1] + rng.normal(0.0, 0.1, n)
+
+    # Mixed-type factor/random-effect columns raise a clear ValueError.
+    X_mix = np.array([[1], ["a"], [2], ["b"], [1], ["a"]], dtype=object)
+    y_mix = np.arange(6.0)
+    for fn in (
+        lambda: GAMCore("f(0,coding='dummy')").fit(X_mix, y_mix),
+        lambda: EilersCore("f(0)").fit(X_mix, y_mix),
+        lambda: GAMCore("s(0,bs='re')").fit(X_mix, y_mix),
+    ):
+        with pytest.raises(ValueError, match="mixed|uniformly typed|unorderable"):
+            fn()
+
+    # String booleans are rejected rather than silently truthy; 0/1 fit_intercept
+    # remains accepted for backwards compatibility.
+    for bad in ("False", "True", "0", 1):
+        with pytest.raises(ValueError, match="boolean"):
+            GAMCore("s(0)", select=bad)
+    for bad in ("False", "True", "0", 2, 0.5):
+        with pytest.raises(ValueError, match="boolean"):
+            GAMCore("s(0)", fit_intercept=bad)
+        with pytest.raises(ValueError, match="boolean"):
+            EilersCore("s(0)", fit_intercept=bad)
+    assert GAMCore("s(0)", fit_intercept=1).fit_intercept is True
+    assert EilersCore("s(0)", fit_intercept=0).fit_intercept is False
+    with pytest.raises(ValueError, match="fx must be a boolean"):
+        GAMCore("s(0,fx='False')")
+    from magli.wood._terms import _WoodSplineTerm
+
+    with pytest.raises(ValueError, match="boolean"):
+        _WoodSplineTerm(0, select="False")
+    with pytest.raises(ValueError, match="boolean"):
+        _WoodSplineTerm(0, absorb_cons="False")
+
+    # Out-of-range feature indices are validated at fit/gridsearch/predict.
+    for formula in (
+        "s(2,bs='cr',k=4)", "l(2)", "f(2,coding='dummy')",
+        "te(0,2,bs='cr',k=3)", "s(0,by=2,bs='cr',k=4)",
+    ):
+        with pytest.raises(ValueError, match="out of range"):
+            GAMCore(formula, method="REML").fit(X2, y)
+    for formula in ("s(2,n_splines=4)", "l(2)", "f(2,coding='dummy')", "te(0,2,n_splines=4)"):
+        with pytest.raises(ValueError, match="out of range"):
+            EilersCore(formula).fit(X2, y)
+    with pytest.raises(ValueError, match="out of range"):
+        GAMCore("s(2,bs='cr',k=4)").gridsearch(X2, y, n_splines=[4, 5])
+    with pytest.raises(ValueError, match="out of range"):
+        EilersCore("s(2,n_splines=4)").gridsearch(X2, y, n_splines=[4, 5])
+    m_use = GAMCore("s(0,bs='cr',k=5)", method="REML").fit(X2, y)
+    m_use1 = GAMCore("s(1,bs='cr',k=5)", method="REML").fit(X2, y)
+    with pytest.raises(ValueError, match="Expected at least 2 features"):
+        m_use1.predict(X2[:, 1:2])
+    # Unused training columns do not block prediction/partial dependence.
+    assert np.allclose(m_use.predict(X2[:, :1]), m_use.predict(X2), atol=1e-12)
+    assert np.allclose(
+        m_use.model_matrix(X2[:, :1]) @ m_use.coef_, m_use.predict(X2[:, :1]), atol=1e-12
+    )
+    assert np.allclose(
+        m_use.partial_dependence(0, x[:5]), m_use.partial_dependence(0, X2[:5]), atol=1e-12
+    )
+
+    # Single-level categorical bs='re' is degenerate (mgcv factor errors) and
+    # now raises a clear ValueError instead of fitting a collinear model.
+    for single in (np.zeros(n), np.array(["a"] * n)):
+        with pytest.raises(ValueError, match="at least 2 levels"):
+            GAMCore("s(0,bs='re')", method="REML").fit(single.reshape(-1, 1), y)
+        with pytest.raises(ValueError, match="at least 2 levels"):
+            LinGAM(bs="re", method="REML").fit(single, y)
+
+    # Fixed/free sp reporting: statistics_['sp'] matches mgcv m$sp (free only,
+    # numeric(0) when fixed), while full_sp keeps all penalty values.
+    y_mix = y + 1.5 * np.sin(2.0 * np.pi * X2[:, 1])
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z, y = payload$y, ym = payload$ym)
+        m_fix <- gam(y ~ s(x, bs = "cr", k = 6, sp = 0.5), data = d, method = "REML")
+        m_mix <- gam(ym ~ s(x, bs = "cr", k = 6, sp = 0.5) + s(z, bs = "cr", k = 6),
+                     data = d, method = "REML")
+        m_fx <- gam(y ~ s(x, bs = "cr", k = 6, fx = TRUE), data = d, method = "REML")
+        cat(toJSON(list(
+          fix_sp = as.numeric(m_fix$sp), fix_full = as.numeric(m_fix$full.sp),
+          mix_sp = as.numeric(m_mix$sp), mix_full = as.numeric(m_mix$full.sp),
+          fx_sp = as.numeric(m_fx$sp)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": X2[:, 1], "y": y, "ym": y_mix},
+    )
+    m_fix = GAMCore("s(0,bs='cr',k=6,sp=0.5)", method="REML").fit(X2[:, :1], y)
+    assert m_fix.statistics_["sp"] == []
+    assert np.allclose(m_fix.statistics_["full_sp"], r["fix_full"])
+    assert len(r["fix_sp"]) == 0
+    m_fx = GAMCore("s(0,bs='cr',k=6,fx=True)", method="REML").fit(X2[:, :1], y)
+    assert m_fx.statistics_["sp"] == []
+    assert len(r["fx_sp"]) == 0
+    m_mix = GAMCore("s(0,bs='cr',k=6,sp=0.5)+s(1,bs='cr',k=6)", method="REML").fit(X2, y_mix)
+    assert np.allclose(m_mix.statistics_["sp"], np.atleast_1d(r["mix_sp"]), rtol=1e-3)
+    assert np.allclose(m_mix.statistics_["full_sp"], np.atleast_1d(r["mix_full"]), rtol=1e-3)
+    lf = LinGAM(k=8, bs="cr", sp=0.5, method="REML").fit(x, y)
+    assert lf.statistics_["sp"] == [] and np.allclose(lf.statistics_["full_sp"], [0.5])
+
+    # LinGAM.lam: None before fit, estimated after fit, assignment resets fit.
+    lm = LinGAM(k=8, bs="cr", method="REML")
+    assert lm.lam is None
+    lm.fit(x, y)
+    assert np.isfinite(lm.lam)
+    assert np.isclose(lm.lam, lm.statistics_["sp"][0])
+    old_pred = lm.predict(x[:5])
+    lm.lam = 0.5
+    assert not lm.is_fitted and lm.lam == 0.5
+    lm.fit(x, y)
+    assert lm.lam == 0.5
+    assert lm.statistics_["sp"] == []
+    assert np.all(np.isfinite(lm.predict(x[:5])))
+    lm.lam = None
+    assert not lm.is_fitted and lm.lam is None
+    el = EilersLinGAM(n_splines=8, lam=1.0).fit(x, y)
+    el.lam = 2.0
+    assert not el.is_fitted and el.lam == 2.0
+
+    # partial_dependence returns raw contributions (not re-centered for
+    # unabsorbed by= terms), and LinGAM docs list bs='re'.
+    m_by = GAMCore("s(0,by=1,bs='cr',k=6)", method="REML").fit(X2, y)
+    pdep = m_by.partial_dependence(0, X2)
+    terms_pred = m_by.predict(X2, type="terms")
+    assert np.allclose(pdep, terms_pred[:, 0], atol=1e-12)
+    assert abs(float(np.mean(pdep))) > 1e-3
+    doc = GAMCore.partial_dependence.__doc__ or ""
+    assert "raw term contribution" in doc and "not re-centered" in doc
+    assert "'re'" in (LinGAM.__doc__ or "")

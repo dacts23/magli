@@ -417,7 +417,8 @@ def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
     X2 = np.column_stack([np.linspace(0.0, 1.0, 60), rng.uniform(0.0, 1.0, 60)])
     y2 = np.sin(2.0 * np.pi * X2[:, 0]) + 0.5 * X2[:, 1] ** 2 + rng.normal(0.0, 0.1, 60)
     m_te0 = GAMCore("te(0, 1, bs='cr', k=4, sp=(0.0, None))", method="REML").fit(X2, y2)
-    assert m_te0.statistics_["sp"][0] == 0.0
+    assert m_te0.statistics_["full_sp"][0] == 0.0
+    assert len(m_te0.statistics_["sp"]) == 1
     if RSCRIPT_PATH:
         fmt = lambda a: ",".join(f"{v:.15g}" for v in a)
         r = run_r_gam(
@@ -426,7 +427,7 @@ def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
             f'm <- gam(y ~ te(x0, x1, bs="cr", k=4, fx=c(TRUE, FALSE)), data=d, method="REML")\n'
             f"cat(toJSON(list(sp=as.numeric(m$sp), edf=sum(m$edf), score=as.numeric(m$gcv.ubre), fit=as.numeric(fitted(m))), digits=14, auto_unbox=TRUE))\n"
         )
-        assert np.isclose(m_te0.statistics_["sp"][1], r["sp"], rtol=1e-4)
+        assert np.isclose(m_te0.statistics_["sp"][0], r["sp"], rtol=1e-4)
         assert np.isclose(m_te0.edf_, r["edf"], atol=1e-5)
         assert np.isclose(m_te0.statistics_["score"], r["score"], atol=1e-6)
         assert np.max(np.abs(m_te0.predict(X2) - np.array(r["fit"]))) < 1e-6

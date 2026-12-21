@@ -773,8 +773,18 @@ def build_smooth_basis(
             raise ValueError("knots is not supported for bs='re'.")
         if m is not None:
             raise ValueError("m is not supported for bs='re'.")
-        xu, inv_idx = np.unique(x, return_inverse=True)
+        try:
+            xu, inv_idx = np.unique(x, return_inverse=True)
+        except TypeError as exc:
+            raise ValueError(
+                "Random effect basis bs='re' requires uniformly typed "
+                "categorical values; mixed or unorderable types found."
+            ) from exc
         K = len(xu)
+        if K < 2:
+            raise ValueError(
+                f"Random effect basis bs='re' requires at least 2 levels (got {K})."
+            )
         return (
             np.eye(K)[inv_idx],
             [np.eye(K)],

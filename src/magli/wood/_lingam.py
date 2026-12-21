@@ -31,9 +31,13 @@ class LinGAM(GAMCore):
     Parameters
     ----------
     n_splines : int, default=10
-        Maximum basis dimension :math:`k`. Must be >= 3.
+        Maximum basis dimension :math:`k`. Must be >= 3 for spline bases and
+        >= 1 for ``bs='re'``.
     lam : float, optional
-        Fixed smoothing parameter :math:`\lambda`. If None, estimated via REML or GCV.
+        Fixed smoothing parameter :math:`\lambda`. If None, estimated via REML
+        or GCV during :meth:`fit`; after fitting, the ``lam`` property returns
+        the fitted/estimated value. Assigning a new ``lam`` resets the fitted
+        state so the next :meth:`fit` uses the new value.
     spline_order : int, default=3
         Spline polynomial order (cubic splines = 3).
     constraint : {None, 'periodic'}, default=None
@@ -42,8 +46,8 @@ class LinGAM(GAMCore):
         Alias for `n_splines`.
     sp : float, optional
         Alias for `lam`.
-    bs : {'tp', 'ts', 'cr', 'cs', 'cc', 'ps', 'cp', 'bs'}, default='tp'
-        Spline basis constructor.
+    bs : {'tp', 'ts', 'cr', 'cs', 'cc', 'ps', 'cp', 'bs', 're'}, default='tp'
+        Spline basis constructor (``'re'`` treats values as categorical random-effect levels).
     method : {'REML', 'GCV'}, default='REML'
         Smoothing optimization criterion.
     gamma : float, default=1.0
@@ -128,6 +132,7 @@ class LinGAM(GAMCore):
 
     @property
     def lam(self) -> Optional[float]:
+        """Fixed smoothing parameter, or the fitted estimate after :meth:`fit`."""
         return self._term.sp[0] if self._term.sp else None
 
     @lam.setter
@@ -349,7 +354,9 @@ class LinGAM(GAMCore):
                 w_arr,
                 compute_inference=True,
                 clear_cache=True,
-                sp_opt=best_cand.statistics_["sp"],
+                sp_opt=best_cand.statistics_.get(
+                "full_sp", best_cand.statistics_["sp"]
+            ),
             )
             self.gamma = gamma
             self._adopt_fit(best_cand)

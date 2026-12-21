@@ -100,6 +100,16 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    ``concurvity()`` matches mgcv 1.9.4 (including its ``para`` column quirk);
    ``sp_vcov()`` matches mgcv 1.9.4's REML outer Hessian including the final
    log-scale block (and returns ``None`` for GCV/Eilers).
+   Validation and reporting notes: boolean parameters reject strings and other
+   silent coercions (``fit_intercept`` retains 0/1 compatibility); mixed-type
+   factor/``bs='re'`` columns, out-of-range feature indices, and single-level
+   ``bs='re'`` columns raise clear ``ValueError`` messages; predictions and
+   partial dependence use only the leading columns required by the formula so
+   unused training columns do not block them; Wood ``statistics_['sp']`` reports
+   free/estimated smoothing parameters like mgcv ``m$sp`` (empty when fixed),
+   while ``statistics_['full_sp']`` (alias ``free_sp`` for the free subset)
+   retains every penalty value; ``partial_dependence`` returns raw term
+   contributions without re-centering unabsorbed terms.
    ``predict(type='terms')`` orders columns like R ``mgcv`` (parametric terms
    first in formula order, then smooths in formula order) and carries ``names``,
    ``columns``, and ``constant`` metadata; ``coef_`` itself remains in

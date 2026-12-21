@@ -1148,6 +1148,8 @@ def fit_wood_engine(
     return {
         "coef": best_coef,
         "sp": best_sp_out,
+        "full_sp": list(best_sp_out),
+        "free_sp": [best_sp_out[idx] for idx in free_indices],
         "scale": scale_out,
         "Vp": Vp,
         "Ve": Ve,

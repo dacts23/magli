@@ -227,7 +227,14 @@ class _FactorTerm(_Term):
         self.n_coefs = 0
 
     def compile(self, x: np.ndarray) -> None:
-        self._levels = np.unique(np.asarray(x[:, self.feature]).ravel())
+        raw = np.asarray(x[:, self.feature]).ravel()
+        try:
+            self._levels = np.unique(raw)
+        except TypeError as exc:
+            raise ValueError(
+                f"Factor term feature {self.feature} contains mixed or "
+                "unorderable types; use a uniformly typed categorical column."
+            ) from exc
         self.n_coefs = (
             len(self._levels)
             if (self.coding == 'one-hot' or self.full_levels)

@@ -17,6 +17,7 @@ from .._base import (
     _fit_summary_stats,
     _iter_1d,
     _qr_compress,
+    _require_bool,
     _require_int,
     _require_nonneg_float,
     _validate_xyw,
@@ -63,7 +64,7 @@ class GAMCore(_GAMBase):
         self.spline_order = _require_int(spline_order, "spline_order")
         if self.spline_order < 1:
             raise ValueError("spline_order must be >= 1.")
-        self.fit_intercept = bool(fit_intercept)
+        self.fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
 
         configs = parse_formula(formula)
         self._terms: List[_Term] = instantiate_terms(configs, self.spline_order)
@@ -266,6 +267,7 @@ class GAMCore(_GAMBase):
             raise ValueError("gamma must be finite and positive.")
 
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
 
         return self._gridsearch(
             x_arr,

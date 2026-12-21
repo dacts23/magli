@@ -535,7 +535,7 @@ def test_audit6_fixed_cases_vs_r():
         assert np.max(np.abs(gm.predict(X_ab) - np.array(ro["fit"]))) < 1e-4
         assert np.isclose(st["edof"], ro["edf"], atol=1e-4)
         assert np.isclose(st["scale"], ro["sig2"], rtol=1e-4)
-        assert np.allclose(st["sp"][1:], np.atleast_1d(ro["sp"]), rtol=5e-2)
+        assert np.allclose(st["sp"], np.atleast_1d(ro["sp"]), rtol=5e-2)
         assert np.allclose(st["ref_df_per_term"], ro["refdf"], rtol=1e-3)
         assert np.allclose(st["f_stat_per_term"], ro["F"], rtol=1e-3)
         assert np.allclose(st["p_values_per_term"], ro["p"], atol=1e-6)
@@ -1860,7 +1860,7 @@ def test_audit13_fixes_vs_r():
     # Fix 2: sp1=1e-10 matches R mgcv directly; sp1=1e-16 matches R's sp1=1e-10 limit without chol failure
     m2_10 = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re', sp=1e-10) + s(2, bs='re')", method="REML").fit(X, yB)
     _assert_wood_parity(
-        m2_10, X, r["f2_10"], fit_tol=1e-4, stat_rtol=1e-4, sp_rtol=1e-3, aic_tol=1e-2, sp_idx=[0, 2]
+        m2_10, X, r["f2_10"], fit_tol=1e-4, stat_rtol=1e-4, sp_rtol=1e-3, aic_tol=1e-2
     )
     m2_16 = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re', sp=1e-16) + s(2, bs='re')", method="REML").fit(X, yB)
     r10 = r["f2_10"]
