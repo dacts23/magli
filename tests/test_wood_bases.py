@@ -214,9 +214,9 @@ def test_tensor_mismatched_sequence_lengths_raise():
         GAMCore("te(0, 1, 2, bs='ps', m=(2, 1))").fit(X, y)
 
 
-@pytest.mark.parametrize("basis", ["cc", "cp"])
+@pytest.mark.parametrize("basis", ["cc"])
 def test_cyclic_bases_reject_small_k(basis):
-    """Cyclic bases raise ValueError when k is too small instead of mutating k."""
+    """cc raises when k is too small; cp k=3 is valid in mgcv and covered separately."""
     x = np.linspace(0, 1, 30)
     y = np.sin(2 * np.pi * x)
     with pytest.raises(ValueError):

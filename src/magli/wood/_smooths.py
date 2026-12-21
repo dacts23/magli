@@ -383,11 +383,11 @@ def build_cp_basis(
     """Cyclic P-spline basis ('cp')."""
     x = np.asarray(x, dtype=float).ravel()
     m_basis, m_pen = m
-    min_k = max(m_basis + 1, 4)
+    if m_pen >= k:
+        raise ValueError(f"Penalty order m[1] ({m_pen}) must be less than k ({k}) for bs='cp'.")
+    min_k = max(m_basis + 1, m_pen + 1)
     if k < min_k:
         raise ValueError(f"k must be at least {min_k} for bs='cp', got {k}.")
-    if m_pen > k:
-        raise ValueError(f"Penalty order m[1] ({m_pen}) must be <= k ({k}) for bs='cp'.")
     nk = k + 1
 
     knots_arr = np.asarray(knots, dtype=float).ravel() if knots is not None else None

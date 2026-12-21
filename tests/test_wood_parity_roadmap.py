@@ -353,6 +353,35 @@ def test_by_negative_random_and_zero_extension():
     assert np.allclose(m0.predict(X0), np.mean(y), atol=1e-6)
 
 
+def test_cp_k3_and_penalty_validation_matches_mgcv():
+    rng = np.random.default_rng(99)
+    n = 80
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, bs = "cp", k = 3), data = d, method = "REML")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), edf = sum(m$edf), sp = as.numeric(m$sp)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y},
+    )
+    m = LinGAM(k=3, bs="cp", method="REML").fit(x, y)
+    assert np.max(np.abs(m.predict(x) - np.asarray(r["fit"]))) < 1e-6
+    assert np.isclose(m.edf_, r["edf"], atol=1e-6)
+    assert np.isclose(m.statistics_["sp"][0], r["sp"], rtol=1e-4)
+    with pytest.raises(ValueError, match="Penalty order|penalty order"):
+        GAMCore("s(0,bs='cp',k=4,m=(2,4))", method="REML").fit(x.reshape(-1, 1), y)
+    # m_pen=0 has full-rank identity penalty; keep mathematically correct metadata.
+    from magli.wood._smooths import build_smooth_basis
+
+    X, [S], meta = build_smooth_basis(x, bs="cp", k=8, m=(0, 0))
+    assert meta["rank"] == 8 and meta["null_space_dim"] == 0
+    assert np.allclose(S, np.eye(8))
+
+
 def test_select_scalar_positive_sp_rejected_and_vectors_match_mgcv():
     rng = np.random.default_rng(96)
     n = 80
