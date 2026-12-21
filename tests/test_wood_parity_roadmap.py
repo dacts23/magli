@@ -46,6 +46,66 @@ def test_edf2_mixed_fixed_free_sp_vs_mgcv():
     assert np.isclose(model.bic(), r["bic"], atol=1e-4)
 
 
+@pytest.mark.parametrize("gamma", [1.4, 2.0])
+def test_reml_gamma_free_sp_vs_mgcv(gamma):
+    rng = np.random.default_rng(11)
+    x = np.linspace(0.0, 1.0, 100)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, 100)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, k = 10), data = d, method = "REML",
+                 gamma = payload$gamma)
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)),
+          sp = as.numeric(m$sp),
+          edf = sum(m$edf),
+          edf2 = sum(m$edf2),
+          scale = m$sig2,
+          score = as.numeric(m$gcv.ubre),
+          aic = AIC(m)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y, "gamma": gamma},
+    )
+    model = GAMCore("s(0,k=10)", method="REML", gamma=gamma).fit(
+        x.reshape(-1, 1), y
+    )
+    assert np.max(np.abs(model.predict(x.reshape(-1, 1)) - np.asarray(r["fit"]))) < 1e-5
+    assert np.isclose(model.statistics_["sp"][0], r["sp"], rtol=1e-4)
+    assert np.isclose(model.edf_, r["edf"], atol=1e-4)
+    assert np.isclose(model.statistics_["edof_aic"], r["edf2"], atol=1e-4)
+    assert np.isclose(model.scale_, r["scale"], rtol=1e-5)
+    assert np.isclose(model.statistics_["score"], r["score"], atol=1e-4)
+    assert np.isclose(model.aic(), r["aic"], atol=1e-3)
+
+
+def test_reml_gamma_fixed_sp_score_vs_mgcv():
+    rng = np.random.default_rng(11)
+    x = np.linspace(0.0, 1.0, 100)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, 100)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, k = 10, sp = 2), data = d, method = "REML", gamma = 2)
+        cat(toJSON(list(
+          score = as.numeric(m$gcv.ubre),
+          edf = sum(m$edf),
+          edf2 = sum(m$edf2),
+          scale = m$sig2
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y},
+    )
+    model = GAMCore("s(0,k=10,sp=2)", method="REML", gamma=2).fit(
+        x.reshape(-1, 1), y
+    )
+    assert np.isclose(model.statistics_["score"], r["score"], atol=1e-7)
+    assert np.isclose(model.edf_, r["edf"], atol=1e-8)
+    assert np.isclose(model.statistics_["edof_aic"], r["edf2"], atol=1e-7)
+    assert np.isclose(model.scale_, r["scale"], rtol=1e-8)
+
+
 def test_reml_reported_scale_and_se_collinear_linear_smooth_vs_mgcv():
     rng = np.random.default_rng(16)
     n = 100

@@ -21,6 +21,7 @@ def _edf2_per_coef(
     df_reml: float,
     S_total: np.ndarray,
     hess_scale: Optional[float] = None,
+    gamma: float = 1.0,
 ) -> np.ndarray:
     """mgcv's edf2: Vc = Vp + J V_rho J' + vc_scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
     if hess_scale is None:
@@ -51,7 +52,7 @@ def _edf2_per_coef(
         u_k = S_scaled @ coef[s0:s1]
         u_vecs.append(u_k)
         J[:, k] = -H_inv[:, s0:s1] @ u_k
-        b[k] = -float(np.dot(coef[s0:s1], u_k)) / (2.0 * hess_scale)
+        b[k] = -float(np.dot(coef[s0:s1], u_k)) / (2.0 * hess_scale * gamma)
         B_mats.append(S_scaled @ H_inv[s0:s1, :])
 
     for j, idx_j in enumerate(free):
@@ -61,7 +62,7 @@ def _edf2_per_coef(
             idx_k = free[k]
             s0_k, s1_k = bounds[idx_k]
             B_k = B_mats[k]
-            d2_Dp = float(np.dot(u_j, J[s0_j:s1_j, k])) / hess_scale
+            d2_Dp = float(np.dot(u_j, J[s0_j:s1_j, k])) / (hess_scale * gamma)
             d2_logH = -0.5 * float(np.sum(B_j[:, s0_k:s1_k] * B_k[:, s0_j:s1_j].T))
             if j == k:
                 d2_Dp -= b[j]
@@ -509,6 +510,7 @@ def _reml_score_and_grad(
     H_inv: Optional[np.ndarray],
     pen: Dict[str, Any],
     compute_grad: bool,
+    gamma: float = 1.0,
 ) -> Tuple[float, float, Optional[np.ndarray]]:
     """Evaluate REML objective and optional gradient wrt log smoothing parameters."""
     n_pens = pen["n_pens"]
@@ -522,8 +524,10 @@ def _reml_score_and_grad(
     overlapping = pen["overlapping"]
     overlap_groups = pen["overlap_groups"]
 
-    df_reml = max(n_obs - pen["M_p"], 1)
-    scale_est = max(Dp / df_reml, np.finfo(float).tiny)
+    mp = pen["M_p"]
+    scale_df = max(n_obs - gamma * mp, 1.0)
+    df_reml = max(n_obs / gamma - mp, 1.0)
+    scale_est = max(Dp / scale_df, np.finfo(float).tiny)
     log_det_S = sum(
         rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
         for i in range(n_pens)
@@ -538,11 +542,12 @@ def _reml_score_and_grad(
         dlogS_overlap.update(dlogS_grp)
 
     score = (
-        Dp / (2.0 * scale_est)
+        Dp / (2.0 * gamma * scale_est)
         + 0.5 * df_reml * np.log(2.0 * np.pi * scale_est)
         + 0.5 * log_det_H
         - 0.5 * log_det_S
-        - 0.5 * log_w_sum
+        - 0.5 * log_w_sum / gamma
+        + 0.5 * mp * np.log(gamma)
     )
     grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
     if compute_grad and H_inv is not None and grad is not None:
@@ -558,7 +563,7 @@ def _reml_score_and_grad(
                 if overlapping[idx]
                 else float(rank_S_list[idx])
             )
-            grad[k_i] = 0.5 * (dDp / scale_est + dlogH - dlogS)
+            grad[k_i] = 0.5 * (dDp / (gamma * scale_est) + dlogH - dlogS)
     return score, scale_est, grad
 
 
@@ -683,7 +688,8 @@ def _eval_wood_criterion(
     edf = 0.0
     if method == "REML":
         score, scale_est, grad = _reml_score_and_grad(
-            Dp, log_det_H, n_obs, log_w_sum, current_sp, coef, H_inv, pen, compute_grad
+            Dp, log_det_H, n_obs, log_w_sum, current_sp, coef, H_inv, pen, compute_grad,
+            gamma=gamma,
         )
     else:
         score, scale_est, edf, H_inv, grad = _gcv_score_and_grad(
@@ -869,8 +875,8 @@ def fit_wood_engine(
         try:
             edf2_per_coef = _edf2_per_coef(
                 best_H_inv, best_coef, best_sp, pen, RtR, Vp,
-                scale_val, max(n_obs - M_p, 1), S_final,
-                hess_scale=best_scale,
+                scale_val, max(n_obs / gamma - M_p, 1.0), S_final,
+                hess_scale=best_scale, gamma=gamma,
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef

@@ -681,10 +681,12 @@ def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
     assert 0.0 <= pval_b <= 1.0 and rank_b >= 1.0
 
     # 3. gridsearch succeeds even when every candidate has GCV == inf, while invalid k still fails
+    # gamma=3 is needed now that REML honours gamma: with gamma=2 the fitted edf drops to 2
+    # and GCV becomes finite on this n=6 sample.
     xs = np.linspace(0.0, 1.0, 6)
     ys = np.sin(xs)
-    m_inf_g = GAMCore("s(0, bs='cr')").gridsearch(xs, ys, k=[5, 6], gamma=2.0)
-    m_inf_l = LinGAM(bs="cr").gridsearch(xs, ys, n_splines=[5, 6], gamma=2.0)
+    m_inf_g = GAMCore("s(0, bs='cr')").gridsearch(xs, ys, k=[5, 6], gamma=3.0)
+    m_inf_l = LinGAM(bs="cr").gridsearch(xs, ys, n_splines=[5, 6], gamma=3.0)
     assert m_inf_g.is_fitted and np.isinf(m_inf_g.statistics_["GCV"])
     assert m_inf_l.is_fitted and np.isinf(m_inf_l.statistics_["GCV"])
     with pytest.raises(ValueError, match="All gridsearch candidates failed"):
