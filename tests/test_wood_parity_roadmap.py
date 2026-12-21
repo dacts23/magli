@@ -1270,3 +1270,56 @@ def test_tp_large_n_deterministic_quantile_knots_contract_vs_mgcv():
     assert abs(mh.edf_ - rh["edf"]) < 0.05
     assert np.isclose(mh.statistics_["sp"][0], rh["sp"], rtol=0.06)
     assert np.isclose(mh.statistics_["score"], rh["score"], rtol=0.02, atol=1.0)
+
+@pytest.mark.parametrize("method,r_method", [("REML", "REML"), ("GCV", "GCV.Cp")])
+def test_no_intercept_smooths_constrained_like_mgcv(method, r_method):
+    rng = np.random.default_rng(122)
+    n = 80
+    x0 = rng.uniform(size=n)
+    x1 = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    y = 2.5 + np.sin(2.0 * np.pi * x0) + 0.5 * x1 + rng.normal(0.0, 0.15, n)
+    X = np.column_stack([x0, x1, z])
+    cases = [
+        ("s", "s(0,bs='cr',k=6)", 's(x0, bs="cr", k=6) - 1', True),
+        ("s_s", "s(0,bs='cr',k=6) + s(1,bs='cr',k=6)",
+         's(x0, bs="cr", k=6) + s(x1, bs="cr", k=6) - 1', True),
+        ("s_l", "s(0,bs='cr',k=6) + l(2)", 's(x0, bs="cr", k=6) + z - 1', False),
+        ("te", "te(0,1,bs='cr',k=4)", 'te(x0, x1, bs="cr", k=4) - 1', True),
+    ]
+    r = run_r(
+        f"""
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1,
+                        z = payload$z, y = payload$y)
+        out <- list()
+        forms <- list(
+          s = y ~ s(x0, bs = "cr", k = 6) - 1,
+          s_s = y ~ s(x0, bs = "cr", k = 6) + s(x1, bs = "cr", k = 6) - 1,
+          s_l = y ~ s(x0, bs = "cr", k = 6) + z - 1,
+          te = y ~ te(x0, x1, bs = "cr", k = 4) - 1
+        )
+        for (nm in names(forms)) {{
+          m <- gam(forms[[nm]], data = d, method = "{r_method}")
+          out[[nm]] <- list(fit = as.numeric(fitted(m)), edf = sum(m$edf),
+                            scale = m$sig2, score = as.numeric(m$gcv.ubre),
+                            ncoef = length(coef(m)))
+        }}
+        cat(toJSON(out, digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": x0, "x1": x1, "z": z, "y": y},
+    )
+    for name, pyf, _rformula, mean_zero in cases:
+        m = GAMCore(pyf, fit_intercept=False, method=method).fit(X, y)
+        rr = r[name]
+        assert m.intercept_ == 0.0
+        assert len(m.coef_) == rr["ncoef"]
+        for t in m._terms:
+            if hasattr(t, "absorb_cons"):
+                assert t.absorb_cons is True
+        pred = m.predict(X)
+        assert np.max(np.abs(pred - np.asarray(rr["fit"]))) < 1e-3
+        assert abs(m.edf_ - rr["edf"]) < 1e-3
+        assert np.isclose(m.scale_, rr["scale"], rtol=1e-3)
+        assert abs(m.statistics_["score"] - rr["score"]) < 1e-2
+        if mean_zero:
+            assert abs(np.mean(pred)) < 1e-6

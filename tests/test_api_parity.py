@@ -228,8 +228,15 @@ def test_audit_fixes_comprehensive():
     for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         m = GamCls("s(0, k=8)", fit_intercept=False).fit(x, y)
         assert m.is_fitted
-        assert m.deviance_explained() > 0.99
-        assert np.allclose(m.predict(x), y, atol=1e-2)
+        if backend == "wood":
+            # mgcv y ~ s(x) - 1 keeps the smooth sum-to-zero constrained; a
+            # smooth-only model cannot fit the mean and fits y - mean(y) here.
+            assert np.mean(m.predict(x)) == pytest.approx(0.0, abs=1e-8)
+            assert np.allclose(m.predict(x), y - np.mean(y), atol=1e-4)
+            assert m.deviance_explained() == pytest.approx(0.0, abs=1e-6)
+        else:
+            assert m.deviance_explained() > 0.99
+            assert np.allclose(m.predict(x), y, atol=1e-2)
 
     # 2. Documented constraint aliases 'monotonic_inc' and 'monotonic_dec'
     y_noisy = np.exp(x) + rng.normal(0, 0.05, len(x))
@@ -484,7 +491,8 @@ def test_wood_gridsearch_preserves_gamma_and_validates_nested_grids():
     m_noint = WoodGAMCore("s(0) + s(1)", fit_intercept=False).gridsearch(
         X, y, n_splines_grids=[[5, 6], [5, 6]]
     )
-    assert [t.absorb_cons for t in m_noint._terms] == [False, True]
+    # mgcv y ~ s(x0) + s(x1) - 1 constrains every smooth (no mean absorption).
+    assert [t.absorb_cons for t in m_noint._terms] == [True, True]
     dm_noint = m_noint._build_model_matrix(m_noint._reshape_x(X))
     assert np.linalg.matrix_rank(dm_noint) == dm_noint.shape[1]
 

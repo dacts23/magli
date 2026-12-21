@@ -526,32 +526,6 @@ def instantiate_wood_terms(
             "(or another one-hot factor); use coding='dummy', fit_intercept=False, or s(..., bs='re')."
         )
     terms: List[_WoodTerm] = []
-    has_re_const = False
-    for cfg in configs:
-        if cfg["kwargs"].get("by") is not None:
-            continue
-        kind_i = cfg["type"]
-        if (
-            kind_i == "s"
-            and cfg["kwargs"].get("constraint") != "periodic"
-            and str(cfg["kwargs"].get("bs", "tp")).lower() == "re"
-        ):
-            has_re_const = True
-            break
-        if kind_i in ("te", "ti"):
-            bs_raw = cfg["kwargs"].get("bs", "cr")
-            bs_list = (
-                [bs_raw]
-                if isinstance(bs_raw, str)
-                else (list(bs_raw) if isinstance(bs_raw, (list, tuple)) else [])
-            )
-            bs_low = [str(b).lower() for b in bs_list]
-            if (kind_i == "te" and "re" in bs_low) or (
-                kind_i == "ti" and bs_low and all(b == "re" for b in bs_low)
-            ):
-                has_re_const = True
-                break
-    has_dropped_cons = fit_intercept or (n_onehot > 0) or has_re_const
     spline_order = _require_int(spline_order, "spline_order")
     for cfg in configs:
         kind = cfg["type"]
@@ -569,9 +543,6 @@ def instantiate_wood_terms(
             fx_val = kw.pop("fx", False)
             by_val = kw.pop("by", None)
             absorb = True
-            if not has_dropped_cons and by_val is None and bs_val != "re":
-                absorb = False
-                has_dropped_cons = True
             m_val = kw.pop("m", None)
             if m_val is None and spline_order != 3:
                 m_val = _default_spline_m_1d(bs_val, spline_order)
@@ -598,9 +569,6 @@ def instantiate_wood_terms(
             fx_val = kw.pop("fx", False)
             by_val = kw.pop("by", None)
             absorb = True
-            if not has_dropped_cons and kind == "te" and by_val is None:
-                absorb = False
-                has_dropped_cons = True
             m_val = kw.pop("m", None)
             if m_val is None and spline_order != 3:
                 bs_per = [bs_val] * len(feats) if isinstance(bs_val, str) else list(bs_val)

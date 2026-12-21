@@ -38,7 +38,9 @@ class GAMCore(_GAMBase):
     gamma : float, default=1.0
         GCV penalty inflation multiplier.
     fit_intercept : bool, default=True
-        Whether to fit an unpenalized global intercept.
+        Whether to fit an unpenalized global intercept. With ``False``, every
+        smooth remains sum-to-zero constrained as in R mgcv's ``-1``/``0+``
+        formulas, so a smooth-only model cannot represent a nonzero mean.
     spline_order : int, default=3
         Default spline polynomial order.
     select : bool, default=False
