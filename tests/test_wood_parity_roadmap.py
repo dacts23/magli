@@ -46,6 +46,73 @@ def test_edf2_mixed_fixed_free_sp_vs_mgcv():
     assert np.isclose(model.bic(), r["bic"], atol=1e-4)
 
 
+@pytest.mark.parametrize("scale", [1e-2, 1e-4])
+def test_gcv_y_scale_invariance_vs_mgcv(scale):
+    rng = np.random.default_rng(0)
+    x = np.linspace(0.0, 1.0, 200)
+    y = 2.0 + 3.0 * x + rng.normal(0.0, 1e-3, 200)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y * payload$scale)
+        m <- gam(y ~ s(x, k = 10), data = d, method = "GCV.Cp")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)) / payload$scale,
+          sp = as.numeric(m$sp),
+          edf = sum(m$edf),
+          score = as.numeric(m$gcv.ubre) / payload$scale^2
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y, "scale": scale},
+    )
+    model = GAMCore("s(0,k=10)", method="GCV.Cp").fit(
+        x.reshape(-1, 1), y * scale
+    )
+    base = GAMCore("s(0,k=10)", method="GCV.Cp").fit(
+        x.reshape(-1, 1), y
+    )
+    pred = model.predict(x.reshape(-1, 1)) / scale
+    # GCV is invariant to y scaling; on this flat linear-limit surface the
+    # exact huge sp is not identifiable, so compare magli across scales and
+    # compare fit/edf/score against mgcv.
+    assert np.max(np.abs(pred - base.predict(x.reshape(-1, 1)))) < 1e-6
+    assert np.isclose(model.statistics_["sp"][0], base.statistics_["sp"][0], rtol=1e-5)
+    assert np.isclose(model.edf_, base.edf_, atol=1e-6)
+    assert np.max(np.abs(pred - np.asarray(r["fit"]))) < 1e-4
+    assert model.statistics_["sp"][0] > 1e4
+    assert np.isclose(model.edf_, r["edf"], atol=5e-3)
+    assert np.isclose(model.statistics_["GCV"] / scale**2, r["score"], rtol=5e-4)
+
+
+def test_gcv_extreme_weight_vs_mgcv():
+    rng = np.random.default_rng(1)
+    n = 60
+    x = rng.uniform(0.0, 1.0, n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, n)
+    w = np.ones(n)
+    w[0] = 1e8
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y, w = payload$w)
+        m <- gam(y ~ s(x, bs = "cr", k = 8), data = d,
+                 method = "GCV.Cp", weights = w)
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)),
+          sp = as.numeric(m$sp),
+          edf = sum(m$edf),
+          score = as.numeric(m$gcv.ubre)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y, "w": w},
+    )
+    model = GAMCore("s(0,bs='cr',k=8)", method="GCV.Cp").fit(
+        x.reshape(-1, 1), y, weights=w
+    )
+    assert np.max(np.abs(model.predict(x.reshape(-1, 1)) - np.asarray(r["fit"]))) < 1e-4
+    assert np.isclose(model.statistics_["sp"][0], r["sp"], rtol=1e-2)
+    assert np.isclose(model.edf_, r["edf"], atol=1e-3)
+    assert np.isclose(model.statistics_["GCV"], r["score"], rtol=1e-4)
+
+
 @pytest.mark.parametrize("gamma", [1.4, 2.0])
 def test_reml_gamma_free_sp_vs_mgcv(gamma):
     rng = np.random.default_rng(11)

@@ -802,8 +802,19 @@ def fit_wood_engine(
         ]
         lo = np.array([b[0] for b in rho_bounds])
         hi = np.array([b[1] for b in rho_bounds])
+        if method == "REML":
+            def _eval_opt(r: np.ndarray) -> Any:
+                return _eval(r, compute_grad=True)
+        else:
+            _, _, _, _, init_scale_est, _ = _eval(rho_init, compute_details=True)
+            opt_scale = max(float(init_scale_est), np.finfo(float).tiny)
+
+            def _eval_opt(r: np.ndarray) -> Any:
+                score, grad = _eval(r, compute_grad=True)
+                return score / opt_scale, grad / opt_scale
+
         opt = optimize.minimize(
-            lambda r: _eval(r, compute_grad=True),
+            _eval_opt,
             rho_init,
             jac=True,
             method="L-BFGS-B",
@@ -828,9 +839,9 @@ def fit_wood_engine(
             ]
             if np.any(hit_lo_descending):
                 candidates.append(np.clip(opt.x, lo, hi))
-            r_grid = min(candidates, key=lambda r: _eval(r)[0])
+            r_grid = min(candidates, key=lambda r: _eval_opt(r)[0])
             opt2 = optimize.minimize(
-                lambda r: _eval(r, compute_grad=True),
+                _eval_opt,
                 r_grid,
                 jac=True,
                 method="L-BFGS-B",
