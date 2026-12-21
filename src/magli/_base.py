@@ -425,6 +425,7 @@ class _GAMBase:
             "edge_knots_",
             "knots_",
             "_training_weights",
+            "_training_y",
         )
         present = [name for name in names if hasattr(self, name)]
         return {
@@ -443,6 +444,7 @@ class _GAMBase:
             "edge_knots_",
             "knots_",
             "_training_weights",
+            "_training_y",
         )
         present = set(state["_present"])
         for name in names:
@@ -986,7 +988,11 @@ class _GAMBase:
         for i, t in enumerate(self._terms):
             tname = type(t).__name__
             if "FactorTerm" in tname:
-                levels = t._levels[1:] if t.coding == "dummy" else t._levels
+                levels = (
+                    t._levels[1:]
+                    if t.coding == "dummy" and not getattr(t, "full_levels", False)
+                    else t._levels
+                )
                 for j, level in enumerate(levels):
                     k = self._coef_slices[i][0] + j
                     b, se_b = self.coef_[k], self.statistics_["se"][k]
@@ -1147,6 +1153,14 @@ class _GAMBase:
             weights=weights,
         )
 
-    def anova(self, *others: "_GAMBase") -> Union[str, Dict[str, Any]]:
-        """Compare nested Gaussian GAM fits via residual deviance and F-tests (or return summary() if no others)."""
-        return compare_anova(self, *others)
+    def anova(
+        self,
+        *others: "_GAMBase",
+        test: Optional[str] = None,
+        dispersion: Optional[float] = None,
+        freq: bool = False,
+    ) -> Dict[str, Any]:
+        """Compare nested Gaussian GAM fits (F or chi-square) or return structured single-model tables."""
+        return compare_anova(
+            self, *others, test=test, dispersion=dispersion, freq=freq
+        )

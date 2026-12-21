@@ -773,7 +773,9 @@ def test_check_and_anova_both_backends():
         assert "Basis dimension (k) checking results" in chk["summary"]
         plt.close("all")
 
-        assert m0.anova() == m0.summary()
+        single = m0.anova()
+        assert single["summary"] == m0.summary()
+        assert "p_table" in single and "pTerms_table" in single and "s_table" in single
         an = m0.anova(m1)
         assert len(an["res_df"]) == 2
         assert an["deviance"][1] > 0.0

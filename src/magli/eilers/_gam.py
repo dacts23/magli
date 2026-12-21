@@ -124,6 +124,7 @@ class GAMCore(_GAMBase):
         self._training_weights = (
             None if weights is None else np.asarray(weights, dtype=float).copy()
         )
+        self._training_y = np.asarray(y, dtype=float).copy()
         n = len(x)
         X = self._build_model_matrix(x)
         self._design_matrix_ = X if self._store_design_matrix else None

@@ -1967,3 +1967,112 @@ def test_deviance_explained_negative_and_zero_variance_nan_vs_mgcv():
     y_ok = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, n)
     m_ok = GAMCore("s(0,bs='cr',k=6)", method="REML").fit(X, y_ok)
     assert 0.0 <= m_ok.deviance_explained() <= 1.0
+
+def test_anova_response_identity_negative_f_and_options_vs_mgcv():
+    rng = np.random.default_rng(153)
+    n = 80
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    g = np.tile(["a", "b", "c"], 27)[:n]
+    y = np.sin(2.0 * np.pi * x) + 0.5 * z + np.array([0.0, 1.0, -1.0])[
+        np.unique(g, return_inverse=True)[1]
+    ] + rng.normal(0.0, 0.2, n)
+    X = np.column_stack([x, z, g])
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z,
+                        g = factor(payload$g), y = payload$y)
+        m0 <- gam(y ~ s(x, bs = "cr", k = 6), data = d, method = "REML")
+        m1 <- gam(y ~ s(x, bs = "cr", k = 6) + z, data = d, method = "REML")
+        m2 <- gam(y ~ s(x, bs = "cr", k = 6) + z + g, data = d, method = "REML")
+        a_f <- anova(m0, m1, m2, test = "F")
+        a_c <- anova(m0, m1, test = "Chisq")
+        a_l <- anova(m0, m1, test = "LRT")
+        a_df <- anova(m0, m1, dispersion = 2, test = "F")
+        a_dc <- anova(m0, m1, dispersion = 2)
+        a_fr <- anova(m0, m1, freq = TRUE)
+        st <- summary(m2)
+        cat(toJSON(list(
+          f_F = as.numeric(a_f$F), f_p = as.numeric(a_f$`Pr(>F)`),
+          c_p = as.numeric(a_c$`Pr(>Chi)`),
+          l_p = as.numeric(a_l$`Pr(>Chi)`),
+          df_F = as.numeric(a_df$F), df_p = as.numeric(a_df$`Pr(>F)`),
+          dc_p = as.numeric(a_dc$`Pr(>Chi)`),
+          fr_F = as.numeric(a_fr$F), fr_p = as.numeric(a_fr$`Pr(>F)`),
+          pterms_df = as.numeric(st$pTerms.table[, 1]),
+          pterms_F = as.numeric(st$pTerms.table[, 2]),
+          pterms_p = as.numeric(st$pTerms.table[, 3])
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": z, "g": g, "y": y},
+    )
+    import warnings as _warnings
+
+    def _num_vec(v):
+        vals = v if isinstance(v, list) else [v]
+        return np.array(
+            [np.nan if x in ("NA", None, "NaN") else float(x) for x in vals]
+        )
+
+    r_f_F = _num_vec(r["f_F"])
+    r_f_p = _num_vec(r["f_p"])
+    r_c_p = _num_vec(r["c_p"])
+    r_l_p = _num_vec(r["l_p"])
+    r_df_F = _num_vec(r["df_F"])
+    r_df_p = _num_vec(r["df_p"])
+    r_dc_p = _num_vec(r["dc_p"])
+    r_fr_F = _num_vec(r["fr_F"])
+    r_fr_p = _num_vec(r["fr_p"])
+    r_pterms_df = _num_vec(r["pterms_df"])
+    r_pterms_F = _num_vec(r["pterms_F"])
+    r_pterms_p = _num_vec(r["pterms_p"])
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m0 = GAMCore("s(0,bs='cr',k=6)", method="REML").fit(X, y)
+        m1 = GAMCore("s(0,bs='cr',k=6)+l(1)", method="REML").fit(X, y)
+        m2 = GAMCore("s(0,bs='cr',k=6)+l(1)+f(2,coding='dummy')", method="REML").fit(X, y)
+
+    a_f = m0.anova(m1, m2, test="F")
+    assert np.allclose(a_f["f_stat"][1:], r_f_F[1:], rtol=1e-3)
+    assert np.allclose(a_f["p_value"][1:], r_f_p[1:], atol=1e-5)
+    a_c = m0.anova(m1, test="Chisq")
+    assert np.isclose(a_c["p_value"][1], r_c_p[-1], atol=1e-6)
+    a_l = m0.anova(m1, test="LRT")
+    assert np.isclose(a_l["p_value"][1], r_l_p[-1], atol=1e-6)
+    a_df = m0.anova(m1, dispersion=2, test="F")
+    assert np.isclose(a_df["f_stat"][1], r_df_F[-1], rtol=1e-4)
+    assert np.isclose(a_df["p_value"][1], r_df_p[-1], atol=1e-5)
+    a_dc = m0.anova(m1, dispersion=2)
+    assert np.isclose(a_dc["p_value"][1], r_dc_p[-1], atol=1e-5)
+    assert "Pr(>Chi)" in a_dc["summary"]
+    a_fr = m0.anova(m1, freq=True)
+    assert np.isclose(a_fr["p_value"][1], r_fr_p[-1], atol=1e-5)
+    with pytest.raises(ValueError, match="test"):
+        m0.anova(m1, test="bogus")
+
+    # Different response values must be rejected explicitly.
+    y2 = y + 100.0
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m1_y2 = GAMCore("s(0,bs='cr',k=6)+l(1)", method="REML").fit(X, y2)
+    with pytest.raises(ValueError, match="same response"):
+        m0.anova(m1_y2)
+
+    # Negative deviance / reversed nesting returns NaN F and p, not negative F.
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        rev = m2.anova(m1)
+    assert np.isnan(rev["f_stat"][1]) and np.isnan(rev["p_value"][1])
+
+    # Single-model anova returns structured tables including pTerms table.
+    single = m2.anova()
+    assert "pTerms_table" in single and "p_table" in single and "s_table" in single
+    assert single["summary"] == m2.summary()
+    pt = single["p_terms_table"]
+    assert len(pt) == 2
+    assert np.allclose([row["df"] for row in pt], r_pterms_df, atol=1e-6)
+    assert np.allclose([row["f"] for row in pt], r_pterms_F, rtol=2e-3)
+    assert np.allclose([row["p_value"] for row in pt], r_pterms_p, atol=1e-4)
+    with pytest.warns(UserWarning, match="test argument ignored"):
+        m2.anova(test="F")

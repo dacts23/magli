@@ -98,6 +98,7 @@ class GAMCore(_GAMBase):
         self.statistics_: Optional[Dict[str, Any]] = None
         self._design_matrix_: Optional[np.ndarray] = None
         self._training_weights: Optional[np.ndarray] = None
+        self._training_y: Optional[np.ndarray] = None
 
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
@@ -238,6 +239,7 @@ class GAMCore(_GAMBase):
         self._training_weights = (
             None if w_arr is None else np.asarray(w_arr, dtype=float).copy()
         )
+        self._training_y = np.asarray(y_arr, dtype=float).copy()
         return self
 
     def gridsearch(
@@ -438,6 +440,7 @@ class GAMCore(_GAMBase):
         self.statistics_ = other.statistics_
         self._design_matrix_ = other._design_matrix_
         self._training_weights = other._training_weights
+        self._training_y = other._training_y
 
     def plot_decomposition(
         self,

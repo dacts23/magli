@@ -644,7 +644,9 @@ def test_check_and_anova_vs_r():
     assert "k-index" in c2["summary"]
 
     # 2. Multi-model anova() matches mgcv::anova.gam(..., test="F")
-    assert m0.anova() == m0.summary()
+    single = m0.anova()
+    assert single["summary"] == m0.summary()
+    assert "p_table" in single and "pTerms_table" in single and "s_table" in single
     an = m0.anova(m1, m2)
     assert np.allclose(an["res_df"], r["res_df"], atol=1e-3)
     assert np.allclose(an["res_dev"], r["res_dev"], atol=1e-4)

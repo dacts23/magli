@@ -198,16 +198,129 @@ def check_basis_dim(
     }
 
 
-def compare_anova(model: Any, *others: Any) -> Union[str, Dict[str, Any]]:
-    """Compare nested Gaussian GAM fits via residual deviance and F-tests."""
+def _single_model_anova_result(model: Any) -> Dict[str, Any]:
+    """Structured mgcv-like single-model anova/summary tables."""
+    model._check_fitted()
+    st = model.statistics_
+    n = int(st["n_samples"])
+    df_res = max(n - float(st["edof"]), 1.0)
+    tiny = np.finfo(float).tiny
+
+    p_rows: List[Dict[str, Any]] = []
+    p_terms_rows: List[Dict[str, Any]] = []
+    s_rows: List[Dict[str, Any]] = []
+
+    def _add_param(name: str, idx: int) -> None:
+        b = float(model.coef_[idx])
+        se_b = float(st["se"][idx])
+        if se_b > 0.0:
+            tb = b / se_b
+            pb = float(2.0 * stats.t.sf(abs(tb), df=df_res))
+        else:
+            tb, pb = 0.0, 1.0
+        p_rows.append(
+            {"name": name, "estimate": b, "se": se_b, "t": tb, "p_value": pb}
+        )
+
+    if getattr(model, "fit_intercept", False):
+        _add_param("(Intercept)", len(model.coef_) - 1)
+    for i, t in enumerate(model._terms):
+        tname = type(t).__name__
+        start = model._coef_slices[i][0]
+        if "FactorTerm" in tname:
+            levels = (
+                t._levels[1:]
+                if t.coding == "dummy" and not getattr(t, "full_levels", False)
+                else t._levels
+            )
+            for j, level in enumerate(levels):
+                lvl_str = (
+                    f"{level:g}"
+                    if isinstance(level, (int, float, np.number))
+                    else str(level)
+                )
+                _add_param(f"f({t.feature}){lvl_str}", start + j)
+            p_terms_rows.append(
+                {
+                    "name": f"f({t.feature})",
+                    "df": float(st["ref_df_per_term"][i]),
+                    "f": float(st["f_stat_per_term"][i]),
+                    "p_value": float(st["p_values_per_term"][i]),
+                }
+            )
+        elif "LinearTerm" in tname:
+            _add_param(f"l({t.feature})", start)
+            p_terms_rows.append(
+                {
+                    "name": f"l({t.feature})",
+                    "df": float(st["ref_df_per_term"][i]),
+                    "f": float(st["f_stat_per_term"][i]),
+                    "p_value": float(st["p_values_per_term"][i]),
+                }
+            )
+        elif "SplineTerm" in tname or "TensorTerm" in tname:
+            by_str = f",by={t.by}" if getattr(t, "by", None) is not None else ""
+            if "SplineTerm" in tname:
+                label = f"s({t.feature}{by_str})"
+            else:
+                feats = getattr(t, "features", [])
+                kind = getattr(t, "kind", "te")
+                label = f"{kind}({','.join(str(f) for f in feats)}{by_str})"
+            s_rows.append(
+                {
+                    "term": label,
+                    "edf": float(st["edf_per_term"][i]),
+                    "ref_df": float(st["ref_df_per_term"][i]),
+                    "f": float(st["f_stat_per_term"][i]),
+                    "p_value": float(st["p_values_per_term"][i]),
+                }
+            )
+
+    return {
+        "p_table": p_rows,
+        "p_terms_table": p_terms_rows,
+        "pTerms_table": p_terms_rows,
+        "s_table": s_rows,
+        "res_df": float(n - float(st["edof"])),
+        "n": n,
+        "summary": model.summary(),
+    }
+
+
+def compare_anova(
+    model: Any,
+    *others: Any,
+    test: Optional[str] = None,
+    dispersion: Optional[float] = None,
+    freq: bool = False,
+) -> Dict[str, Any]:
+    """Compare nested Gaussian GAM fits via residual deviance and F/chi-square tests."""
     model._check_fitted()
     if not others:
-        return model.summary()
+        if test is not None:
+            import warnings
+
+            warnings.warn("test argument ignored", UserWarning, stacklevel=2)
+        return _single_model_anova_result(model)
+
+    if test is not None and test not in ("F", "Chisq", "LRT"):
+        raise ValueError(
+            f"Un-supported test '{test}'. Choose 'F', 'Chisq', or 'LRT'."
+        )
+    if dispersion is not None:
+        if (
+            isinstance(dispersion, bool)
+            or not np.isfinite(float(dispersion))
+            or float(dispersion) <= 0.0
+        ):
+            raise ValueError("dispersion must be finite and positive.")
+        dispersion = float(dispersion)
 
     models: Tuple[Any, ...] = (model, *others)
     n_samples_set = set()
     res_dfs: List[float] = []
     res_devs: List[float] = []
+    responses = []
     for m in models:
         m._check_fitted()
         st = m.statistics_
@@ -217,44 +330,85 @@ def compare_anova(model: Any, *others: Any) -> Union[str, Dict[str, Any]]:
         dfc = float(st.get("edof_aic", st["edof"])) - float(st["edof"])
         res_dfs.append(float(n - edf1 - dfc))
         res_devs.append(float(st["rss"]))
+        responses.append(getattr(m, "_training_y", None))
     if len(n_samples_set) != 1:
         raise ValueError("All models passed to anova() must be fitted on the same number of observations.")
+    if all(y is not None for y in responses):
+        y0 = np.asarray(responses[0], dtype=float)
+        for y_other in responses[1:]:
+            y_o = np.asarray(y_other, dtype=float)
+            if y_o.shape != y0.shape or not np.array_equal(y0, y_o):
+                raise ValueError(
+                    "All models passed to anova() must be fitted to the same response."
+                )
 
     big_idx = int(np.argmin(res_dfs))
     big_m = models[big_idx]
     big_s = float(big_m.statistics_["scale"])
-    disp = big_s if big_m._scale_is_var else big_s**2
+    default_disp = big_s if big_m._scale_is_var else big_s**2
     disp_df = res_dfs[big_idx]
+    test_eff = (
+        "Chisq"
+        if (test in ("Chisq", "LRT") or (test is None and dispersion is not None))
+        else "F"
+    )
+    chi_scale = dispersion if dispersion is not None else default_disp
 
     dfs: List[Optional[float]] = [None]
     devs: List[Optional[float]] = [None]
     f_stats: List[Optional[float]] = [None]
+    chisqs: List[Optional[float]] = [None]
     p_values: List[Optional[float]] = [None]
     for i in range(1, len(models)):
         df_i = res_dfs[i - 1] - res_dfs[i]
         dev_i = res_devs[i - 1] - res_devs[i]
-        if df_i != 0.0 and disp > 0.0 and disp_df > 0.0:
-            f_i = float((dev_i / df_i) / disp)
-            p_i = float(stats.f.sf(f_i, abs(df_i), disp_df)) if f_i >= 0.0 else float("nan")
-        else:
-            f_i = p_i = float("nan")
+        f_i = float("nan")
+        chi_i = float("nan")
+        p_i = float("nan")
+        if dev_i >= 0.0 and df_i > 0.0:
+            if test_eff == "F":
+                disp_i = dispersion if dispersion is not None else default_disp
+                if disp_i > 0.0 and disp_df > 0.0:
+                    f_i = float((dev_i / df_i) / disp_i)
+                    if f_i >= 0.0:
+                        p_i = float(stats.f.sf(f_i, df_i, disp_df))
+                    else:
+                        f_i = float("nan")
+            else:
+                chi_i = float(dev_i / chi_scale)
+                p_i = float(stats.chi2.sf(chi_i, df_i))
         dfs.append(df_i)
         devs.append(dev_i)
         f_stats.append(f_i)
+        chisqs.append(chi_i)
         p_values.append(p_i)
 
     lines = [
         "Analysis of Deviance Table",
         "",
-        "Model  Resid. Df Resid. Dev      Df Deviance       F  Pr(>F)",
     ]
+    if test_eff == "F":
+        lines.append("Model  Resid. Df Resid. Dev      Df Deviance       F  Pr(>F)")
+    else:
+        lines.append("Model  Resid. Df Resid. Dev      Df Deviance Pr(>Chi)")
     for i, m in enumerate(models):
         df_s = f"{dfs[i]:7.3f}" if dfs[i] is not None else "       "
         dv_s = f"{devs[i]:8.4f}" if devs[i] is not None else "        "
-        f_s = f"{f_stats[i]:7.3f}" if f_stats[i] is not None and np.isfinite(f_stats[i]) else "       "
-        p_s = f"{p_values[i]:8.4g}" if p_values[i] is not None and np.isfinite(p_values[i]) else "        "
+        if test_eff == "F":
+            stat_s = (
+                f"{f_stats[i]:7.3f}"
+                if f_stats[i] is not None and np.isfinite(f_stats[i])
+                else "       "
+            )
+        else:
+            stat_s = ""
+        p_s = (
+            f"{p_values[i]:8.4g}"
+            if p_values[i] is not None and np.isfinite(p_values[i])
+            else "        "
+        )
         lines.append(
-            f"{i + 1:5d}  {res_dfs[i]:9.3f} {res_devs[i]:10.4f} {df_s} {dv_s} {f_s} {p_s}  # {m.formula}"
+            f"{i + 1:5d}  {res_dfs[i]:9.3f} {res_devs[i]:10.4f} {df_s} {dv_s} {stat_s} {p_s}  # {m.formula}"
         )
 
     return {
@@ -263,6 +417,8 @@ def compare_anova(model: Any, *others: Any) -> Union[str, Dict[str, Any]]:
         "df": dfs,
         "deviance": devs,
         "f_stat": f_stats,
+        "chisq": chisqs,
         "p_value": p_values,
+        "test": test_eff,
         "summary": "\n".join(lines),
     }
