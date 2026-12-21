@@ -273,7 +273,9 @@ def _fit_summary_stats(
 
     n_count = n_total if n_total is not None else n_obs
     dev_explained = (
-        float(max(0.0, 1.0 - rss / null_deviance)) if null_deviance > 0.0 else 0.0
+        float(1.0 - rss / null_deviance)
+        if null_deviance > 0.0
+        else float("nan")
     )
     var_y0 = float(np.var(y0_w))
     r_sq_adj = (
@@ -921,7 +923,9 @@ class _GAMBase:
         Returns
         -------
         r2 : float
-            Proportion of deviance explained in :math:`[0, 1]`.
+            Proportion of null deviance explained, ``1 - deviance / null_deviance``.
+            May be negative for poor or no-intercept fits and is ``NaN`` when the
+            active response has zero variance (constant response).
         """
         self._check_fitted()
         return float(self.statistics_["deviance_explained"])

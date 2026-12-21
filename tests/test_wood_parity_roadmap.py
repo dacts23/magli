@@ -1922,3 +1922,48 @@ def test_constant_response_exact_fit_and_saturated_regimes_vs_mgcv():
     assert np.isfinite(m_sat.loglikelihood())
     assert np.isfinite(m_sat.aic()) and np.isfinite(m_sat.bic())
     assert "saturated model" in m_sat.summary()
+
+def test_deviance_explained_negative_and_zero_variance_nan_vs_mgcv():
+    rng = np.random.default_rng(152)
+    n = 80
+    x = rng.uniform(size=n)
+    X = x.reshape(-1, 1)
+    y = 2.5 + np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, n)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m_r <- gam(y ~ s(x, bs = "cr", k = 6) - 1, data = d, method = "REML")
+        m_g <- gam(y ~ s(x, bs = "cr", k = 6) - 1, data = d, method = "GCV.Cp")
+        cat(toJSON(list(
+          reml = summary(m_r)$dev.expl,
+          gcv = summary(m_g)$dev.expl
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y},
+    )
+    m_r = GAMCore("s(0,bs='cr',k=6)", fit_intercept=False, method="REML").fit(X, y)
+    m_g = GAMCore("s(0,bs='cr',k=6)", fit_intercept=False, method="GCV").fit(X, y)
+    assert m_r.deviance_explained() < 0.0
+    assert np.isclose(m_r.deviance_explained(), r["reml"], atol=1e-4)
+    # Null deviance stays centered for both methods (statistically standard and
+    # matching mgcv REML); mgcv's GCV path uses an uncentered null deviance for
+    # no-intercept models, which we intentionally do not reproduce.
+    assert m_g.deviance_explained() < 0.0
+    assert np.isclose(
+        m_g.deviance_explained(),
+        1.0 - m_g.statistics_["rss"] / m_g.statistics_["null_deviance"],
+        rtol=1e-10,
+    )
+    assert not np.isclose(m_g.deviance_explained(), r["gcv"], atol=1e-2)
+
+    # Constant response has zero null deviance -> NaN, not a clamped 0.
+    for method in ("REML", "GCV"):
+        mc = GAMCore("s(0,bs='cr',k=6)", method=method).fit(X, np.full(n, 5.0))
+        assert np.isnan(mc.deviance_explained())
+        assert np.isnan(mc.statistics_["deviance_explained"])
+        assert "Deviance explained = nan%" in mc.summary()
+
+    # Normal fit remains in [0, 1].
+    y_ok = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, n)
+    m_ok = GAMCore("s(0,bs='cr',k=6)", method="REML").fit(X, y_ok)
+    assert 0.0 <= m_ok.deviance_explained() <= 1.0

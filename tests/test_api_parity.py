@@ -233,7 +233,14 @@ def test_audit_fixes_comprehensive():
             # smooth-only model cannot fit the mean and fits y - mean(y) here.
             assert np.mean(m.predict(x)) == pytest.approx(0.0, abs=1e-8)
             assert np.allclose(m.predict(x), y - np.mean(y), atol=1e-4)
-            assert m.deviance_explained() == pytest.approx(0.0, abs=1e-6)
+            # Null deviance is centered, so the no-intercept mean error yields
+            # negative deviance explained (mgcv REML gives the same).
+            assert m.deviance_explained() < 0.0
+            assert np.isclose(
+                m.deviance_explained(),
+                1.0 - m.statistics_["rss"] / m.statistics_["null_deviance"],
+                rtol=1e-10,
+            )
         else:
             assert m.deviance_explained() > 0.99
             assert np.allclose(m.predict(x), y, atol=1e-2)
