@@ -17,12 +17,15 @@ def _edf2_per_coef(
     pen: Dict[str, Any],
     RtR: np.ndarray,
     Vp: np.ndarray,
-    scale: float,
+    vc_scale: float,
     df_reml: float,
     S_total: np.ndarray,
+    hess_scale: Optional[float] = None,
 ) -> np.ndarray:
-    """mgcv's edf2: Vc = Vp + J V_rho J' + scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
-    if scale <= 0.0:
+    """mgcv's edf2: Vc = Vp + J V_rho J' + vc_scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
+    if hess_scale is None:
+        hess_scale = vc_scale
+    if vc_scale <= 0.0 or hess_scale <= 0.0:
         raise ValueError("Non-positive scale.")
     p = len(coef)
     free = pen["free_indices"]
@@ -48,7 +51,7 @@ def _edf2_per_coef(
         u_k = S_scaled @ coef[s0:s1]
         u_vecs.append(u_k)
         J[:, k] = -H_inv[:, s0:s1] @ u_k
-        b[k] = -float(np.dot(coef[s0:s1], u_k)) / (2.0 * scale)
+        b[k] = -float(np.dot(coef[s0:s1], u_k)) / (2.0 * hess_scale)
         B_mats.append(S_scaled @ H_inv[s0:s1, :])
 
     for j, idx_j in enumerate(free):
@@ -58,7 +61,7 @@ def _edf2_per_coef(
             idx_k = free[k]
             s0_k, s1_k = bounds[idx_k]
             B_k = B_mats[k]
-            d2_Dp = float(np.dot(u_j, J[s0_j:s1_j, k])) / scale
+            d2_Dp = float(np.dot(u_j, J[s0_j:s1_j, k])) / hess_scale
             d2_logH = -0.5 * float(np.sum(B_j[:, s0_k:s1_k] * B_k[:, s0_j:s1_j].T))
             if j == k:
                 d2_Dp -= b[j]
@@ -106,8 +109,8 @@ def _edf2_per_coef(
             a += w * d_mat
         Vb_corr += a @ a.T
     Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
-    Vc = Vp + J @ V_rho @ J.T + scale * Vb_corr
-    return np.einsum("ij,ji->i", Vc, RtR) / scale
+    Vc = Vp + J @ V_rho @ J.T + vc_scale * Vb_corr
+    return np.einsum("ij,ji->i", Vc, RtR) / vc_scale
 
 
 def _setup_penalties(
@@ -867,6 +870,7 @@ def fit_wood_engine(
             edf2_per_coef = _edf2_per_coef(
                 best_H_inv, best_coef, best_sp, pen, RtR, Vp,
                 scale_val, max(n_obs - M_p, 1), S_final,
+                hess_scale=best_scale,
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef

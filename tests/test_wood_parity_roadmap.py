@@ -12,6 +12,40 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def test_edf2_mixed_fixed_free_sp_vs_mgcv():
+    rng = np.random.default_rng(123)
+    n = 120
+    x = rng.uniform(0.0, 1.0, n)
+    _ = rng.normal(0.0, 0.25, n)
+    _ = rng.uniform(0.4, 2.0, n)
+    x2 = rng.uniform(0.0, 1.0, n)
+    _ = rng.normal(0.0, 0.25, n)
+    _ = rng.normal(0.0, 0.25, n)
+    y = (
+        np.sin(2.0 * np.pi * x)
+        + 1.5 * np.sin(2.0 * np.pi * x2)
+        + 0.5 * x * x2
+        + rng.normal(0.0, 0.25, n)
+    )
+    r = run_r(
+        """
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1, y = payload$y)
+        m <- gam(y ~ s(x0, k = 6, sp = 0.5) + s(x1, k = 6),
+                 data = d, method = "REML")
+        cat(toJSON(list(
+          edf2 = sum(m$edf2), aic = AIC(m), bic = BIC(m), sig2 = m$sig2
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": x, "x1": x2, "y": y},
+    )
+    model = GAMCore("s(0,k=6,sp=0.5)+s(1,k=6)", method="REML").fit(
+        np.column_stack([x, x2]), y
+    )
+    assert np.isclose(model.statistics_["edof_aic"], r["edf2"], atol=1e-6)
+    assert np.isclose(model.aic(), r["aic"], atol=1e-4)
+    assert np.isclose(model.bic(), r["bic"], atol=1e-4)
+
+
 def test_reml_reported_scale_and_se_collinear_linear_smooth_vs_mgcv():
     rng = np.random.default_rng(16)
     n = 100
