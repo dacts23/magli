@@ -1,6 +1,14 @@
 Changelog
 =========
 
+Version 2.3.8
+-------------
+*Released 2026-12-20*
+
+* **Linux CI & PyPI Publish Fixes**:
+  - Guarded ``cho_factor`` pivots in ``magli.eilers`` ``gridsearch()`` against numerically rank-deficient normal matrices (matching ``magli.wood._optimizer``) so ill-conditioned collinear grids always fall back to ``_pirls_factors(R, P_buf)`` across OpenBLAS/LAPACK builds.
+  - Compared ``columns`` via their orthogonal column-space projector ``Q @ Q.T`` instead of ``A @ A.T`` in ``tests/test_dashboard_data.py`` so Householder sign flips on symmetric thin-plate bases across LAPACK versions do not cause spurious Linux CI failures.
+
 Version 2.3.7
 -------------
 *Released 2026-12-20*

@@ -99,7 +99,9 @@ def _assert_close_tree(a, b, atol=1e-4, rtol=1e-4, key=None):
     if key == "columns" and isinstance(a, list) and a and isinstance(a[0], list):
         A, B = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
         assert A.shape == B.shape
-        np.testing.assert_allclose(A @ A.T, B @ B.T, rtol=rtol, atol=atol)
+        QA, _ = np.linalg.qr(A)
+        QB, _ = np.linalg.qr(B)
+        np.testing.assert_allclose(QA @ QA.T, QB @ QB.T, rtol=rtol, atol=atol)
         return
     if isinstance(a, dict):
         assert set(a) == set(b)

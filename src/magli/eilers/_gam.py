@@ -622,10 +622,18 @@ class GAMCore(_GAMBase):
                     np.add(RtR, P_buf, out=B_buf)
                     # shortcut: fixed 1e-8 jitter matches _pirls_factors/pygam on standard scales; scale with diag(RtR) if dropping strict pygam parity.
                     B_buf.flat[:: m + 1] += 1e-8
+                    diag_B = np.diag(B_buf).copy()
                     try:
                         c_chol, lower = cho_factor(
                             B_buf, overwrite_a=True, check_finite=False
                         )
+                        if np.any(
+                            np.diag(c_chol) ** 2
+                            <= 1e-12 * np.maximum(diag_B, np.finfo(float).tiny)
+                        ):
+                            raise np.linalg.LinAlgError(
+                                "Numerically rank-deficient normal matrix."
+                            )
                         coef = cho_solve(
                             (c_chol, lower), Rt_qty, check_finite=False
                         )
