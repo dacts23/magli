@@ -275,6 +275,84 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+@pytest.mark.parametrize("by_value", [1.0, 2.0])
+def test_constant_positive_by_constraint_matches_mgcv(by_value):
+    rng = np.random.default_rng(97)
+    n = 80
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    by = np.full(n, by_value)
+    y = np.sin(2.0 * np.pi * x) + 0.3 * z + rng.normal(0.0, 0.15, n)
+    r_s = run_r(
+        """
+        d <- data.frame(x = payload$x, by = payload$by, y = payload$y)
+        m <- gam(y ~ s(x, by = by, bs = "cr", k = 6), data = d, method = "REML")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), ncoef = length(coef(m)),
+          sp = as.numeric(m$sp), edf = sum(m$edf),
+          score = as.numeric(m$gcv.ubre)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "by": by, "y": y},
+    )
+    m_s = GAMCore("s(0,by=1,bs='cr',k=6)", method="REML").fit(
+        np.column_stack([x, by]), y
+    )
+    assert len(m_s.coef_) == r_s["ncoef"]
+    assert np.max(np.abs(m_s.predict(np.column_stack([x, by])) - np.asarray(r_s["fit"]))) < 1e-6
+    assert np.isclose(m_s.statistics_["sp"][0], r_s["sp"], rtol=1e-3)
+    assert np.isclose(m_s.edf_, r_s["edf"], atol=1e-4)
+    assert np.isclose(m_s.statistics_["score"], r_s["score"], atol=1e-3)
+
+    X = np.column_stack([x, z, by])
+    r_t = run_r(
+        """
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1, by = payload$by, y = payload$y)
+        m <- gam(y ~ te(x0, x1, by = by, bs = "cr", k = 4), data = d, method = "REML")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), ncoef = length(coef(m)),
+          edf = sum(m$edf), score = as.numeric(m$gcv.ubre)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": x, "x1": z, "by": by, "y": y},
+    )
+    m_t = GAMCore("te(0,1,by=2,bs='cr',k=4)", method="REML").fit(X, y)
+    assert len(m_t.coef_) == r_t["ncoef"]
+    assert np.max(np.abs(m_t.predict(X) - np.asarray(r_t["fit"]))) < 1e-5
+    assert np.isclose(m_t.edf_, r_t["edf"], atol=1e-4)
+    assert np.isclose(m_t.statistics_["score"], r_t["score"], atol=1e-3)
+
+
+def test_by_negative_random_and_zero_extension():
+    rng = np.random.default_rng(98)
+    n = 70
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+    for by in (np.full(n, -1.0), rng.uniform(0.5, 2.0, n)):
+        X = np.column_stack([x, by])
+        r = run_r(
+            """
+            d <- data.frame(x = payload$x, by = payload$by, y = payload$y)
+            m <- gam(y ~ s(x, by = by, bs = "cr", k = 6), data = d, method = "REML")
+            cat(toJSON(list(
+              fit = as.numeric(fitted(m)), ncoef = length(coef(m)),
+              edf = sum(m$edf)
+            ), digits = 15, auto_unbox = TRUE))
+            """,
+            payload={"x": x, "by": by, "y": y},
+        )
+        m = GAMCore("s(0,by=1,bs='cr',k=6)", method="REML").fit(X, y)
+        assert len(m.coef_) == r["ncoef"]
+        assert np.max(np.abs(m.predict(X) - np.asarray(r["fit"]))) < 1e-5
+        assert np.isclose(m.edf_, r["edf"], atol=1e-4)
+    # Zero by is a documented magli extension (mgcv gam errors); it contributes zero.
+    X0 = np.column_stack([x, np.zeros(n)])
+    m0 = GAMCore("s(0,by=1,bs='cr',k=6)", method="REML").fit(X0, y)
+    assert m0.is_fitted
+    assert np.isclose(m0.edf_, 1.0, atol=1e-6)
+    assert np.allclose(m0.predict(X0), np.mean(y), atol=1e-6)
+
+
 def test_select_scalar_positive_sp_rejected_and_vectors_match_mgcv():
     rng = np.random.default_rng(96)
     n = 80

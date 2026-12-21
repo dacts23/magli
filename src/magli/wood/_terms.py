@@ -44,6 +44,15 @@ def _cached_columns(term: Any, curr_cols: np.ndarray) -> Optional[np.ndarray]:
     return None
 
 
+def _by_allows_constraint(by_col: np.ndarray) -> bool:
+    """mgcv keeps the smooth constraint for constant nonnegative numeric by."""
+    if np.all(by_col == 0.0):
+        return False  # documented magli extension; mgcv gam errors on zero by
+    by_sd = float(np.std(by_col, ddof=1)) if by_col.size > 1 else 0.0
+    by_mean = float(np.mean(by_col))
+    return by_sd <= by_mean * np.finfo(float).eps * 1000.0
+
+
 def _append_select_null_penalty(penalties: List[np.ndarray]) -> None:
     """Append R mgcv's null-space penalty H = U_0 U_0^T for select=True."""
     if not penalties:
@@ -152,11 +161,17 @@ class _WoodSplineTerm(_WoodTerm):
             col, bs=self.bs, k=self.k, knots=self.knots, m=self.m
         )
         S_scaled, _ = rescale_penalty(X_raw, S_list)
+        by_absorbs = False
         if self.by is not None:
             by_col = np.asarray(x[:, self.by], dtype=float).ravel()
             X_raw = X_raw * by_col[:, None]
+            by_absorbs = _by_allows_constraint(by_col)
 
-        if self.by is not None or self.bs == "re" or not self.absorb_cons:
+        if (
+            self.bs == "re"
+            or not self.absorb_cons
+            or (self.by is not None and not by_absorbs)
+        ):
             X_abs = X_raw
             self._penalties = S_scaled
             self._Z = np.eye(X_raw.shape[1])
@@ -370,11 +385,18 @@ class _WoodTensorTerm(_WoodTerm):
         TS_list = [0.5 * (P_i + P_i.T) for P_i in _kron_blocks(marg_S)]
 
         S_scaled, _ = rescale_penalty(X_te, TS_list)
+        by_absorbs = False
         if self.by is not None:
             by_col = np.asarray(x[:, self.by], dtype=float).ravel()
             X_te = X_te * by_col[:, None]
+            by_absorbs = _by_allows_constraint(by_col)
 
-        if self.interaction or self.by is not None or not self.absorb_cons or "re" in self.bs_per:
+        if (
+            self.interaction
+            or not self.absorb_cons
+            or "re" in self.bs_per
+            or (self.by is not None and not by_absorbs)
+        ):
             X_abs, self._penalties = X_te, S_scaled
             self._Z = np.eye(X_te.shape[1])
         else:
