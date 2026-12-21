@@ -275,6 +275,55 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+def test_select_scalar_positive_sp_rejected_and_vectors_match_mgcv():
+    rng = np.random.default_rng(96)
+    n = 80
+    X = rng.uniform(size=(n, 2))
+    y = np.sin(2.0 * np.pi * X[:, 0]) + 0.5 * X[:, 1] + rng.normal(0.0, 0.1, n)
+    with pytest.raises(ValueError, match="select=True"):
+        GAMCore("s(0,bs='cr',k=6,sp=0.5)", select=True, method="REML")
+    with pytest.raises(ValueError, match="select=True"):
+        GAMCore("te(0,1,bs='cr',k=4,sp=0.5)", select=True, method="REML")
+
+    r_s = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, bs = "cr", k = 6, sp = c(0.5, 0.5)),
+                 data = d, method = "REML", select = TRUE)
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), edf = sum(m$edf), scale = m$sig2
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": X[:, 0], "y": y},
+    )
+    m_s = GAMCore("s(0,bs='cr',k=6,sp=(0.5,0.5))", select=True, method="REML").fit(
+        X[:, :1], y
+    )
+    assert np.max(np.abs(m_s.predict(X[:, :1]) - np.asarray(r_s["fit"]))) < 1e-8
+    assert np.isclose(m_s.edf_, r_s["edf"], atol=1e-6)
+    assert np.isclose(m_s.scale_, r_s["scale"], rtol=1e-8)
+    assert len(m_s.statistics_["sp"]) == 2
+
+    r_t = run_r(
+        """
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1, y = payload$y)
+        m <- gam(y ~ te(x0, x1, bs = "cr", k = 4, sp = c(0.5, 0.5, 0.5)),
+                 data = d, method = "REML", select = TRUE)
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), edf = sum(m$edf), scale = m$sig2
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": X[:, 0], "x1": X[:, 1], "y": y},
+    )
+    m_t = GAMCore(
+        "te(0,1,bs='cr',k=4,sp=(0.5,0.5,0.5))", select=True, method="REML"
+    ).fit(X, y)
+    assert np.max(np.abs(m_t.predict(X) - np.asarray(r_t["fit"]))) < 1e-7
+    assert np.isclose(m_t.edf_, r_t["edf"], atol=1e-5)
+    assert np.isclose(m_t.scale_, r_t["scale"], rtol=1e-7)
+    assert len(m_t.statistics_["sp"]) == 3
+
+
 @pytest.mark.parametrize(
     "kind,formula,rformula",
     [

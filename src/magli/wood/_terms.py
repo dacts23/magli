@@ -89,7 +89,37 @@ class _WoodSplineTerm(_WoodTerm):
         min_k = 1 if self.bs == "re" else 3
         if self.k < min_k:
             raise ValueError(f"n_splines (k) must be at least {min_k}.")
-        self.sp = [_require_nonneg_float(sp, "lam' / 'sp")] if sp is not None else None
+        is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
+            isinstance(sp, np.ndarray) and sp.ndim == 0
+        )
+        if sp is None:
+            self.sp = None
+        elif is_seq:
+            vals = [
+                None if v is None else _require_nonneg_float(v, "lam' / 'sp")
+                for v in sp
+            ]
+            if select:
+                if len(vals) == 1 and vals[0] not in (0.0, None):
+                    raise ValueError(
+                        "select=True adds a null-space penalty; specify sp as "
+                        "(main, null_space) or use sp=0 for fx=TRUE."
+                    )
+                if len(vals) not in (1, 2):
+                    raise ValueError(
+                        "select=True requires sp of length 2 (main, null_space)."
+                    )
+            elif len(vals) != 1:
+                raise ValueError("sp sequence must have length 1 for this smooth.")
+            self.sp = vals
+        else:
+            val = _require_nonneg_float(sp, "lam' / 'sp")
+            if select and val != 0.0:
+                raise ValueError(
+                    "select=True adds a null-space penalty; specify sp as "
+                    "(main, null_space) or use sp=0 for fx=TRUE."
+                )
+            self.sp = [val]
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
@@ -137,14 +167,19 @@ class _WoodSplineTerm(_WoodTerm):
         if self.select and not (
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):
+            if self._user_sp is not None and len(self._user_sp) == 2:
+                self._penalty_user_sp = list(self._user_sp)
+            elif self._user_sp is not None:
+                self._penalty_user_sp = list(self._user_sp) + [None]
+            else:
+                self._penalty_user_sp = None
+            _append_select_null_penalty(self._penalties)
+        else:
             self._penalty_user_sp = (
-                list(self._user_sp) + [None]
+                list(self._user_sp[: len(self._penalties)])
                 if self._user_sp is not None
                 else None
             )
-            _append_select_null_penalty(self._penalties)
-        else:
-            self._penalty_user_sp = self._user_sp
         self.n_coefs = X_abs.shape[1]
         self._cached_cols = self._extract_cols(x)
         self._cached_X = X_abs
@@ -209,16 +244,41 @@ class _WoodTensorTerm(_WoodTerm):
             if kv < min_k:
                 raise ValueError(f"n_splines (k) must be at least {min_k}.")
 
-        self.sp = (
-            None
-            if sp is None
-            else _expand_per_axis(
-                sp,
-                self.d,
-                "sp",
-                lambda v: _require_nonneg_float(v, "lam' / 'sp") if v is not None else None,
-            )
+        is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
+            isinstance(sp, np.ndarray) and sp.ndim == 0
         )
+        if sp is None:
+            self.sp = None
+        elif is_seq:
+            vals = [
+                None if v is None else _require_nonneg_float(v, "lam' / 'sp")
+                for v in sp
+            ]
+            if select:
+                if len(vals) == self.d and any(
+                    v is not None and v != 0.0 for v in vals
+                ):
+                    raise ValueError(
+                        "select=True adds a null-space penalty; specify sp of "
+                        "length d+1 or use sp=0 for fx=TRUE."
+                    )
+                if len(vals) not in (self.d, self.d + 1):
+                    raise ValueError(
+                        f"sp length ({len(vals)}) must be {self.d} or {self.d + 1}."
+                    )
+            elif len(vals) != self.d:
+                raise ValueError(
+                    f"sp length ({len(vals)}) must match number of features ({self.d})."
+                )
+            self.sp = vals
+        else:
+            val = _require_nonneg_float(sp, "lam' / 'sp")
+            if select and val != 0.0:
+                raise ValueError(
+                    "select=True adds a null-space penalty; specify sp of "
+                    "length d+1 or use sp=0 for fx=TRUE."
+                )
+            self.sp = [val] * self.d
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
@@ -325,18 +385,37 @@ class _WoodTensorTerm(_WoodTerm):
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):
             if self._user_sp is not None:
-                zeros = [i for i, v in enumerate(self._user_sp) if v == 0.0]
-                if 0 < len(zeros) < len(self._user_sp):
-                    keep = [i for i in range(len(self._user_sp)) if i not in zeros]
-                    self._penalties = [self._penalties[i] for i in keep]
-                    self._penalty_user_sp = [self._user_sp[i] for i in keep] + [None]
+                if len(self._user_sp) == self.d + 1:
+                    zeros = [
+                        i for i, v in enumerate(self._user_sp[: self.d]) if v == 0.0
+                    ]
+                    if 0 < len(zeros) < self.d:
+                        keep = [i for i in range(self.d) if i not in zeros]
+                        self._penalties = [self._penalties[i] for i in keep]
+                        self._penalty_user_sp = [
+                            self._user_sp[i] for i in keep
+                        ] + [self._user_sp[-1]]
+                    else:
+                        self._penalty_user_sp = list(self._user_sp)
                 else:
-                    self._penalty_user_sp = list(self._user_sp) + [None]
+                    zeros = [i for i, v in enumerate(self._user_sp) if v == 0.0]
+                    if 0 < len(zeros) < len(self._user_sp):
+                        keep = [i for i in range(len(self._user_sp)) if i not in zeros]
+                        self._penalties = [self._penalties[i] for i in keep]
+                        self._penalty_user_sp = [
+                            self._user_sp[i] for i in keep
+                        ] + [None]
+                    else:
+                        self._penalty_user_sp = list(self._user_sp) + [None]
             else:
                 self._penalty_user_sp = None
             _append_select_null_penalty(self._penalties)
         else:
-            self._penalty_user_sp = self._user_sp
+            self._penalty_user_sp = (
+                list(self._user_sp[: len(self._penalties)])
+                if self._user_sp is not None
+                else None
+            )
         self.n_coefs = X_abs.shape[1]
         self._cached_cols = self._extract_cols(x)
         self._cached_X = X_abs
