@@ -22,6 +22,8 @@ def _edf2_per_coef(
     S_total: np.ndarray,
 ) -> np.ndarray:
     """mgcv's edf2: Vc = Vp + J V_rho J' + scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
+    if scale <= 0.0:
+        raise ValueError("Non-positive scale.")
     p = len(coef)
     free = pen["free_indices"]
     bounds = pen["pen_bounds"]
@@ -97,8 +99,13 @@ def _edf2_per_coef(
         A = Ri_sub.T @ (sp[idx] * subs[idx]) @ Ri_sub
         dRc = (np.triu(A) - 0.5 * np.diag(np.diag(A))) @ Rc
         dRi.append(-Ri @ dRc @ Ri)
-    A = np.tensordot(W.T, np.asarray(dRi), axes=1)
-    Vb_corr = sum(a @ a.T for a in A)[np.ix_(inv_perm, inv_perm)]
+    Vb_corr = np.zeros((p, p), dtype=float)
+    for col in range(W.shape[1]):
+        a = W[0, col] * dRi[0]
+        for w, d_mat in zip(W[1:, col], dRi[1:]):
+            a += w * d_mat
+        Vb_corr += a @ a.T
+    Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
     Vc = Vp + J @ V_rho @ J.T + scale * Vb_corr
     return np.einsum("ij,ji->i", Vc, RtR) / scale
 
@@ -372,6 +379,8 @@ def _solve_penalized_system(
     need_inv: bool,
 ) -> Tuple[np.ndarray, float, Optional[np.ndarray], bool, Optional[np.ndarray]]:
     """Solve H coef = Xty and compute log|H| (plus H^{-1} when needed)."""
+    if not np.all(np.isfinite(H)):
+        raise linalg.LinAlgError("Non-finite normal matrix.")
     try:
         c, lower = linalg.cho_factor(H, check_finite=False)
         if np.any(np.diag(c) ** 2 <= 1e-12 * np.maximum(np.diag(H), np.finfo(float).tiny)):
@@ -830,7 +839,7 @@ def fit_wood_engine(
                     S_unit[s0:s1, s0:s1] += sub / s_norm
 
     edf2_per_coef = None
-    if compute_inference and method == "REML" and free_indices:
+    if compute_inference and method == "REML" and free_indices and scale_val > 0.0:
         # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
         try:
             edf2_per_coef = _edf2_per_coef(

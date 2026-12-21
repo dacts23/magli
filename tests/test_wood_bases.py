@@ -793,6 +793,62 @@ def test_audit7_pair_m_and_re_min_k():
     assert m.n_splines == 2
 
 
+def test_audit_cc_boundary_knots_and_nan_solver():
+    """Verify 2-element cc knots stay on [a, b] and _solve_penalized_system rejects NaN."""
+    from scipy import linalg
+    from magli.wood._optimizer import _solve_penalized_system
+    from magli.wood._smooths import build_cc_basis
+
+    _, _, meta_cc = build_cc_basis(
+        np.array([-5.0, 0.0, 1.0, 2.0, 10.0]), k=5, knots=np.array([0.0, 1.0])
+    )
+    assert np.allclose(meta_cc["xp"], np.linspace(0.0, 1.0, 5), atol=1e-12)
+
+    H_nan = np.array([[np.nan, 0.0], [0.0, 1.0]])
+    with pytest.raises(linalg.LinAlgError, match="Non-finite"):
+        _solve_penalized_system(H_nan, np.array([1.0, 2.0]), np.eye(2), need_inv=True)
+
+
+def test_audit12_wood_fixes():
+    """Verify Findings 1, 3, and 4: zero-scale mixed sp, select+sp=0, and LinGAM gridsearch(lam=...)."""
+    from magli.wood._optimizer import _edf2_per_coef
+
+    rng = np.random.default_rng(123)
+    n = 80
+    X2 = rng.uniform(0.0, 1.0, (n, 2))
+
+    # Finding 1: exact constant responses with mixed fixed + free sp must not raise ZeroDivisionError
+    for c_val in (0.0, 5.0):
+        yc = np.full(n, c_val)
+        m = GAMCore("s(0, k=6, bs='cr', sp=0) + s(1, k=6, bs='cr')", method="REML").fit(X2, yc)
+        assert np.allclose(m.predict(X2), c_val, atol=1e-10)
+        assert np.isfinite(m.aic())
+        assert "Formula:" in m.summary()
+    with pytest.raises(ValueError, match="Non-positive scale"):
+        _edf2_per_coef(np.eye(1), np.zeros(1), [1.0], {}, np.eye(1), np.zeros((1, 1)), 0.0, 1.0, np.zeros((1, 1)))
+
+    # Finding 3: select=True skips null-space penalty on unpenalized (sp=0) terms
+    y_cos = np.cos(2.0 * np.pi * X2[:, 0]) + rng.normal(0.0, 0.2, n)
+    m_sel_s = GAMCore("s(0, k=8, bs='cr', sp=0) + s(1, k=8, bs='cr')", select=True, method="REML").fit(X2, y_cos)
+    assert len(m_sel_s._terms[0].sp) == 1
+    assert np.isclose(m_sel_s.statistics_["edf_per_term"][0], 7.0, atol=1e-6)
+    m_sel_te = GAMCore("te(0, 1, k=4, bs='cr', sp=0)", select=True, method="REML").fit(X2, y_cos)
+    assert len(m_sel_te._terms[0].sp) == 2
+    assert np.isclose(m_sel_te.statistics_["edf_per_term"][0], 15.0, atol=1e-6)
+
+    # Finding 4: LinGAM.gridsearch(lam=...) preserves self.n_splines and keeps REML criterion
+    x1 = np.linspace(0.0, 1.0, 50)
+    y1 = np.sin(2.0 * np.pi * x1) + rng.normal(0.0, 0.1, 50)
+    m_gs = LinGAM(k=6, bs="cr", method="REML").gridsearch(x1, y1, lam=[0.1, 1.0, 10.0])
+    assert m_gs.k == 6
+    scores = [
+        LinGAM(k=6, bs="cr", sp=s, method="REML").fit(x1, y1).statistics_["score"]
+        for s in (0.1, 1.0, 10.0)
+    ]
+    assert m_gs.lam == [0.1, 1.0, 10.0][int(np.argmin(scores))]
+
+
+
 
 
 

@@ -14,6 +14,7 @@ from .._base import (
     _iter_1d,
     _require_int,
     _require_nonneg_float,
+    _resolve_lingam_params,
     _validate_xyw,
 )
 from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
@@ -64,16 +65,9 @@ class LinGAM(GAMCore):
         method: str = "REML",
         gamma: float = 1.0,
     ) -> None:
-        if n_splines is not None and k is not None:
-            raise ValueError("Specify only one of 'n_splines' or 'k', not both.")
-        if lam is not None and sp is not None:
-            raise ValueError("Specify only one of 'lam' or 'sp', not both.")
-        n_splines_val = _require_int(
-            k if k is not None else (10 if n_splines is None else n_splines),
-            "n_splines",
+        n_splines_val, lam_val, spline_order_val = _resolve_lingam_params(
+            n_splines, k, lam, sp, spline_order, default_lam=None
         )
-        lam_arg = sp if sp is not None else lam
-        spline_order_val = _require_int(spline_order, "spline_order")
 
         if constraint == "periodic" and bs.lower() not in ("cc", "cp"):
             bs = "cc"
@@ -88,7 +82,6 @@ class LinGAM(GAMCore):
         min_k = 1 if bs_lower == "re" else 3
         if n_splines_val < min_k:
             raise ValueError(f"n_splines (k) must be at least {min_k}.")
-        lam_val = _require_nonneg_float(lam_arg, "lam' / 'sp") if lam_arg is not None else None
 
         self.constraint = constraint
         self.edge_knots_: Optional[np.ndarray] = None
@@ -233,6 +226,15 @@ class LinGAM(GAMCore):
         self._set_knots_attrs(x_act)
         return self
 
+    def predict(
+        self,
+        x: ArrayLike,
+        type: str = "response",
+        se_fit: bool = False,
+    ):
+        _check_univariate_x(x)
+        return super().predict(x, type=type, se_fit=se_fit)
+
     def gridsearch(
         self,
         x: ArrayLike,
@@ -276,11 +278,10 @@ class LinGAM(GAMCore):
                 return self.fit(x_arr, y_arr, weights=w_arr)
             k_list = [self.n_splines]
         else:
+            default_k = [self.n_splines] if lam is not None else np.arange(5, 25, 2)
             k_list = [
                 _require_int(v, "n_splines")
-                for v in _iter_1d(
-                    np.arange(5, 25, 2) if n_splines is None else n_splines
-                )
+                for v in _iter_1d(default_k if n_splines is None else n_splines)
             ]
         lam_list = (
             (list(self._term._user_sp[:1]) if self._term._user_sp is not None else [None])

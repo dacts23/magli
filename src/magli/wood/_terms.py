@@ -132,7 +132,9 @@ class _WoodSplineTerm(_WoodTerm):
             X_abs, self._penalties, self._Z = absorb_sum_to_zero_constraint(
                 X_raw, S_scaled
             )
-        if self.select:
+        if self.select and not (
+            self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
+        ):
             _append_select_null_penalty(self._penalties)
         self.n_coefs = X_abs.shape[1]
         self._cached_cols = self._extract_cols(x)
@@ -213,7 +215,14 @@ class _WoodTensorTerm(_WoodTerm):
         )
         self.by = _validate_by(by)
         self.m_per = _expand_per_axis(m, self.d, "m", seq_types=(list, tuple))
-        self.knots_per = _expand_per_axis(knots, self.d, "knots", seq_types=(list, tuple))
+        if (
+            isinstance(knots, (list, tuple))
+            and knots
+            and not any(isinstance(v, (list, tuple, np.ndarray)) or v is None for v in knots)
+        ):
+            self.knots_per = [knots] * self.d
+        else:
+            self.knots_per = _expand_per_axis(knots, self.d, "knots", seq_types=(list, tuple))
 
         self._Z: Optional[np.ndarray] = None
         self._penalties: List[np.ndarray] = []
@@ -292,7 +301,9 @@ class _WoodTensorTerm(_WoodTerm):
             X_abs, self._penalties, self._Z = absorb_sum_to_zero_constraint(
                 X_te, S_scaled
             )
-        if self.select:
+        if self.select and not (
+            self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
+        ):
             _append_select_null_penalty(self._penalties)
         self.n_coefs = X_abs.shape[1]
         self._cached_cols = self._extract_cols(x)

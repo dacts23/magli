@@ -46,17 +46,18 @@ def b_spline_basis(
 
     offset = edge_knots[0]
     scale = edge_knots[1] - edge_knots[0]
-    if scale == 0.0:
-        scale = 1.0
 
     boundary_knots = np.linspace(0.0, 1.0, 1 + K - k)
     diff = boundary_knots[1] - boundary_knots[0]
 
-    x = (np.asarray(x_in, dtype=float).ravel() - offset) / scale
+    x_raw = np.asarray(x_in, dtype=float).ravel()
+    # Constant training domain carries no slope information; pin finite inputs to 0.0 for a flat fit.
+    x = np.where(np.isfinite(x_raw), 0.0, np.nan) if scale == 0.0 else (x_raw - offset) / scale
     x = np.r_[x, 0.0, 1.0]
 
     if periodic:
-        x = x % 1.0
+        with np.errstate(invalid="ignore"):
+            x = x % 1.0
         x[-2] = 0.0
         x[-1] = 1.0
 

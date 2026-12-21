@@ -21,20 +21,28 @@ def _import_pyplot() -> Any:
 
 
 def _profile_predictors(
-    x_arr: np.ndarray, n_grid: int, extrap_frac: float
+    x_arr: np.ndarray,
+    n_grid: int,
+    extrap_frac: float,
+    cat_cols: set[int] | tuple[int, ...] = (),
 ) -> Tuple[np.ndarray, List[float], List[float], List[np.ndarray], List[bool]]:
     """Compute medians, bounds, grids, and numeric flags for each predictor column."""
     medians_list, feat_mins, feat_maxs, feat_grids, is_numeric = [], [], [], [], []
+    cat_set = set(cat_cols)
     for j in range(x_arr.shape[1]):
         col = x_arr[:, j]
         try:
             col_f = np.asarray(col, dtype=float)
+        except (ValueError, TypeError):
+            col_f = None
+        if col_f is not None and j not in cat_set:
             c_min, c_max, c_med = float(np.min(col_f)), float(np.max(col_f)), float(np.median(col_f))
             c_rng = (c_max - c_min) or 1.0
             grid = np.linspace(c_min - extrap_frac * c_rng, c_max + extrap_frac * c_rng, n_grid)
             is_numeric.append(True)
-        except (ValueError, TypeError):
-            c_min, c_max, c_med = 0.0, 1.0, col[0]
+        else:
+            c_med = col[int(np.argmin(np.abs(col_f - float(np.median(col_f)))))] if col_f is not None else col[0]
+            c_min, c_max = 0.0, 1.0
             grid = np.linspace(0.0, 1.0, n_grid)
             is_numeric.append(False)
         feat_mins.append(c_min)
@@ -42,6 +50,157 @@ def _profile_predictors(
         medians_list.append(c_med)
         feat_grids.append(grid)
     return np.array(medians_list, dtype=object), feat_mins, feat_maxs, feat_grids, is_numeric
+
+
+def _categorical_only_cols(terms: List[Any]) -> set[int]:
+    """Return feature indices used exclusively by FactorTerm or bs='re' terms."""
+    cat_raw: set[int] = set()
+    cont_raw: set[int] = set()
+    for term in terms:
+        tname = type(term).__name__
+        if "FactorTerm" in tname or getattr(term, "bs", None) == "re":
+            cat_raw.add(term.feature)
+        elif "TensorTerm" in tname:
+            bs_per = getattr(term, "bs_per", None)
+            for k, f in enumerate(term.features):
+                if bs_per and bs_per[k] == "re":
+                    cat_raw.add(f)
+                else:
+                    cont_raw.add(f)
+        elif "SplineTerm" in tname or "LinearTerm" in tname:
+            cont_raw.add(term.feature)
+        if getattr(term, "by", None) is not None:
+            cont_raw.add(term.by)
+    return cat_raw - cont_raw
+
+
+def _plot_category_bars(
+    ax: Any,
+    model: Any,
+    term_idx: int,
+    x_arr: np.ndarray,
+    medians: np.ndarray,
+    feat_idx: int,
+    by_idx: Optional[int],
+) -> None:
+    """Plot bar chart of partial dependence contributions across discrete levels."""
+    unique_lvls = np.unique(np.asarray(x_arr[:, feat_idx]).ravel())
+    contribs = []
+    for lvl in unique_lvls:
+        x_lvl = medians.copy().reshape(1, -1)
+        x_lvl[0, feat_idx] = lvl
+        if by_idx is not None:
+            x_lvl[0, by_idx] = 1.0
+        contribs.append(model.partial_dependence(term_idx, x_lvl)[0])
+    ax.bar(
+        range(len(contribs)),
+        contribs,
+        color=["C2" if v >= 0 else "C3" for v in contribs],
+        edgecolor="k",
+        lw=0.5,
+    )
+    ax.axhline(0, color="gray", ls="-", lw=0.5)
+    ax.set_xticks(range(len(contribs)))
+    ax.set_xticklabels(unique_lvls, fontsize=8)
+
+
+def _plot_tensor_panel(
+    ax: Any,
+    plt: Any,
+    model: Any,
+    term_idx: int,
+    term: Any,
+    x_arr: np.ndarray,
+    medians: np.ndarray,
+    feat_grids: List[np.ndarray],
+    is_numeric: List[bool],
+    n_grid: int,
+    fname_fn: Any,
+) -> None:
+    """Plot 2D surface, mixed curves, categorical heatmap, or 3D+ projection for a tensor term."""
+    by_idx = getattr(term, "by", None)
+    bs_per = getattr(term, "bs_per", None)
+    if term.d == 2:
+        f0_idx, f1_idx = term.features[0], term.features[1]
+        num0 = is_numeric[f0_idx] and not (bs_per and bs_per[0] == "re")
+        num1 = is_numeric[f1_idx] and not (bs_per and bs_per[1] == "re")
+        if num0 and num1:
+            ng2d = min(n_grid, 60 if model._scale_is_var else 75)
+            g0 = np.linspace(feat_grids[f0_idx][0], feat_grids[f0_idx][-1], ng2d)
+            g1 = np.linspace(feat_grids[f1_idx][0], feat_grids[f1_idx][-1], ng2d)
+            f0, f1 = np.meshgrid(g0, g1, indexing="ij")
+            x_2d = np.tile(medians, (ng2d * ng2d, 1))
+            x_2d[:, f0_idx], x_2d[:, f1_idx] = f0.ravel(), f1.ravel()
+            if by_idx is not None:
+                x_2d[:, by_idx] = 1.0
+            im = ax.pcolormesh(
+                f0, f1, model.partial_dependence(term_idx, x_2d).reshape(ng2d, ng2d),
+                shading="auto", cmap="RdBu_r",
+            )
+            plt.colorbar(im, ax=ax, label="Contribution")
+            ax.set(xlabel=fname_fn(f0_idx), ylabel=fname_fn(f1_idx))
+        elif num0 != num1:
+            num_idx, cat_idx = (f0_idx, f1_idx) if num0 else (f1_idx, f0_idx)
+            fv = feat_grids[num_idx]
+            unique_lvls = np.unique(np.asarray(x_arr[:, cat_idx]).ravel())
+            for lvl in unique_lvls:
+                x_sweep = np.tile(medians, (n_grid, 1))
+                x_sweep[:, num_idx] = fv
+                x_sweep[:, cat_idx] = lvl
+                if by_idx is not None:
+                    x_sweep[:, by_idx] = 1.0
+                ax.plot(fv, model.partial_dependence(term_idx, x_sweep), lw=1.5, label=str(lvl))
+            ax.axhline(0, color="gray", ls="--", lw=0.5)
+            ax.set(xlabel=fname_fn(num_idx), ylabel="Contribution")
+            if len(unique_lvls) <= 10:
+                ax.legend(fontsize=7)
+        else:
+            u0 = np.unique(np.asarray(x_arr[:, f0_idx]).ravel())
+            u1 = np.unique(np.asarray(x_arr[:, f1_idx]).ravel())
+            g0_idx, g1_idx = np.meshgrid(np.arange(len(u0)), np.arange(len(u1)), indexing="ij")
+            x_2d = np.tile(medians, (len(u0) * len(u1), 1))
+            x_2d[:, f0_idx], x_2d[:, f1_idx] = u0[g0_idx.ravel()], u1[g1_idx.ravel()]
+            if by_idx is not None:
+                x_2d[:, by_idx] = 1.0
+            im = ax.imshow(
+                model.partial_dependence(term_idx, x_2d).reshape(len(u0), len(u1)).T,
+                origin="lower", aspect="auto", cmap="RdBu_r",
+            )
+            plt.colorbar(im, ax=ax, label="Contribution")
+            ax.set_xticks(range(len(u0)))
+            ax.set_xticklabels(u0, fontsize=8)
+            ax.set_yticks(range(len(u1)))
+            ax.set_yticklabels(u1, fontsize=8)
+            ax.set(xlabel=fname_fn(f0_idx), ylabel=fname_fn(f1_idx))
+    else:
+        proj_feat = next(
+            (
+                f for k, f in enumerate(term.features)
+                if is_numeric[f] and not (bs_per and bs_per[k] == "re")
+            ),
+            None,
+        )
+        if proj_feat is not None:
+            fv = feat_grids[proj_feat]
+            x_sweep = np.tile(medians, (n_grid, 1))
+            x_sweep[:, proj_feat] = fv
+            if by_idx is not None:
+                x_sweep[:, by_idx] = 1.0
+            ax.plot(fv, model.partial_dependence(term_idx, x_sweep), "C2-", lw=1.5)
+            ax.set_xlabel(f"{fname_fn(proj_feat)} (projection)")
+        else:
+            f0_idx = term.features[0]
+            _plot_category_bars(ax, model, term_idx, x_arr, medians, f0_idx, by_idx)
+            ax.set_xlabel(f"{fname_fn(f0_idx)} (projection)")
+    feats_str = ",".join(str(f) for f in term.features)
+    by_str = f", by={by_idx}" if by_idx is not None else ""
+    kind = getattr(term, "kind", "te")
+    title = (
+        f"{kind}({feats_str}{by_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
+        if hasattr(term, "n_splines_per")
+        else f"{kind}({feats_str}{by_str})"
+    )
+    ax.set_title(title)
 
 
 def _shade_extrap(
@@ -61,12 +220,11 @@ def plot_gamcore_decomposition(
     feature_names: Optional[List[str]] = None,
 ) -> Tuple[Any, np.ndarray]:
     """Plot overall fit and per-term partial dependence panels for a fitted GAM."""
+    from ._base import _validate_xyw
+
     plt = _import_pyplot()
     model._check_fitted()
-    x_arr = np.asarray(x)
-    y_arr = np.asarray(y, dtype=float).ravel()
-    if x_arr.ndim == 1:
-        x_arr = x_arr.reshape(-1, 1)
+    x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
 
     def _fname(idx: int) -> str:
         return feature_names[idx] if feature_names is not None and idx < len(feature_names) else f"x[{idx}]"
@@ -80,7 +238,7 @@ def plot_gamcore_decomposition(
     fig = plt.figure(figsize=figsize or (n_cols * 5, n_rows * 4))
     gs = fig.add_gridspec(n_rows, n_cols, hspace=0.4, wspace=0.35)
     medians, feat_mins, feat_maxs, feat_grids, is_numeric = _profile_predictors(
-        x_arr, n_grid, extrap_frac
+        x_arr, n_grid, extrap_frac, cat_cols=_categorical_only_cols(model._terms)
     )
 
     ax_overall = fig.add_subplot(gs[0, :])
@@ -138,112 +296,12 @@ def plot_gamcore_decomposition(
             ax.set(xlabel=_fname(term.feature), ylabel="Contribution", title=title)
             ax.legend(fontsize=7)
         elif "TensorTerm" in tname:
-            by_idx = getattr(term, "by", None)
-            if term.d == 2:
-                f0_idx, f1_idx = term.features[0], term.features[1]
-                bs_per = getattr(term, "bs_per", None)
-                num0 = is_numeric[f0_idx] and not (bs_per and bs_per[0] == "re")
-                num1 = is_numeric[f1_idx] and not (bs_per and bs_per[1] == "re")
-                if num0 and num1:
-                    ng2d = min(n_grid, 60 if model._scale_is_var else 75)
-                    g0 = np.linspace(feat_grids[f0_idx][0], feat_grids[f0_idx][-1], ng2d)
-                    g1 = np.linspace(feat_grids[f1_idx][0], feat_grids[f1_idx][-1], ng2d)
-                    f0, f1 = np.meshgrid(g0, g1, indexing="ij")
-                    x_2d = np.tile(medians, (ng2d * ng2d, 1))
-                    x_2d[:, f0_idx], x_2d[:, f1_idx] = f0.ravel(), f1.ravel()
-                    if by_idx is not None:
-                        x_2d[:, by_idx] = 1.0
-                    im = ax.pcolormesh(f0, f1, model.partial_dependence(i, x_2d).reshape(ng2d, ng2d), shading="auto", cmap="RdBu_r")
-                    plt.colorbar(im, ax=ax, label="Contribution")
-                    ax.set(xlabel=_fname(f0_idx), ylabel=_fname(f1_idx))
-                elif num0 != num1:
-                    num_idx, cat_idx = (f0_idx, f1_idx) if num0 else (f1_idx, f0_idx)
-                    fv = feat_grids[num_idx]
-                    unique_lvls = np.unique(np.asarray(x_arr[:, cat_idx]).ravel())
-                    for lvl in unique_lvls:
-                        x_sweep = np.tile(medians, (n_grid, 1))
-                        x_sweep[:, num_idx] = fv
-                        x_sweep[:, cat_idx] = lvl
-                        if by_idx is not None:
-                            x_sweep[:, by_idx] = 1.0
-                        ax.plot(fv, model.partial_dependence(i, x_sweep), lw=1.5, label=str(lvl))
-                    ax.axhline(0, color="gray", ls="--", lw=0.5)
-                    ax.set(xlabel=_fname(num_idx), ylabel="Contribution")
-                    if len(unique_lvls) <= 10:
-                        ax.legend(fontsize=7)
-                else:
-                    u0 = np.unique(np.asarray(x_arr[:, f0_idx]).ravel())
-                    u1 = np.unique(np.asarray(x_arr[:, f1_idx]).ravel())
-                    g0_idx, g1_idx = np.meshgrid(np.arange(len(u0)), np.arange(len(u1)), indexing="ij")
-                    x_2d = np.tile(medians, (len(u0) * len(u1), 1))
-                    x_2d[:, f0_idx], x_2d[:, f1_idx] = u0[g0_idx.ravel()], u1[g1_idx.ravel()]
-                    if by_idx is not None:
-                        x_2d[:, by_idx] = 1.0
-                    im = ax.imshow(
-                        model.partial_dependence(i, x_2d).reshape(len(u0), len(u1)).T,
-                        origin="lower", aspect="auto", cmap="RdBu_r",
-                    )
-                    plt.colorbar(im, ax=ax, label="Contribution")
-                    ax.set_xticks(range(len(u0)))
-                    ax.set_xticklabels(u0, fontsize=8)
-                    ax.set_yticks(range(len(u1)))
-                    ax.set_yticklabels(u1, fontsize=8)
-                    ax.set(xlabel=_fname(f0_idx), ylabel=_fname(f1_idx))
-            else:
-                bs_per = getattr(term, "bs_per", None)
-                proj_feat = next(
-                    (
-                        f for k, f in enumerate(term.features)
-                        if is_numeric[f] and not (bs_per and bs_per[k] == "re")
-                    ),
-                    None,
-                )
-                if proj_feat is not None:
-                    fv = feat_grids[proj_feat]
-                    x_sweep = np.tile(medians, (n_grid, 1))
-                    x_sweep[:, proj_feat] = fv
-                    if by_idx is not None:
-                        x_sweep[:, by_idx] = 1.0
-                    ax.plot(fv, model.partial_dependence(i, x_sweep), "C2-", lw=1.5)
-                    ax.set_xlabel(f"{_fname(proj_feat)} (projection)")
-                else:
-                    f0_idx = term.features[0]
-                    unique_lvls = np.unique(np.asarray(x_arr[:, f0_idx]).ravel())
-                    contribs = []
-                    for lvl in unique_lvls:
-                        x_lvl = medians.copy().reshape(1, -1)
-                        x_lvl[0, f0_idx] = lvl
-                        if by_idx is not None:
-                            x_lvl[0, by_idx] = 1.0
-                        contribs.append(model.partial_dependence(i, x_lvl)[0])
-                    ax.bar(range(len(contribs)), contribs, color=["C2" if v >= 0 else "C3" for v in contribs], edgecolor="k", lw=0.5)
-                    ax.axhline(0, color="gray", ls="-", lw=0.5)
-                    ax.set_xticks(range(len(contribs)))
-                    ax.set_xticklabels(unique_lvls, fontsize=8)
-                    ax.set_xlabel(f"{_fname(f0_idx)} (projection)")
-            feats_str = ",".join(str(f) for f in term.features)
-            by_str = f", by={by_idx}" if by_idx is not None else ""
-            kind = getattr(term, "kind", "te")
-            title = (
-                f"{kind}({feats_str}{by_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
-                if hasattr(term, "n_splines_per")
-                else f"{kind}({feats_str}{by_str})"
+            _plot_tensor_panel(
+                ax, plt, model, i, term, x_arr, medians, feat_grids, is_numeric, n_grid, _fname
             )
-            ax.set_title(title)
         elif "FactorTerm" in tname or getattr(term, "bs", None) == "re":
-            unique_lvls = np.unique(np.asarray(x_arr[:, term.feature]).ravel())
             by_idx = getattr(term, "by", None)
-            contribs = []
-            for lvl in unique_lvls:
-                x_lvl = medians.copy().reshape(1, -1)
-                x_lvl[0, term.feature] = lvl
-                if by_idx is not None:
-                    x_lvl[0, by_idx] = 1.0
-                contribs.append(model.partial_dependence(i, x_lvl)[0])
-            ax.bar(range(len(contribs)), contribs, color=["C2" if v >= 0 else "C3" for v in contribs], edgecolor="k", lw=0.5)
-            ax.axhline(0, color="gray", ls="-", lw=0.5)
-            ax.set_xticks(range(len(contribs)))
-            ax.set_xticklabels(unique_lvls, fontsize=8)
+            _plot_category_bars(ax, model, i, x_arr, medians, term.feature, by_idx)
             if getattr(term, "bs", None) == "re":
                 by_str = f", by={by_idx}" if by_idx is not None else ""
                 title = f"s({term.feature}{by_str}, bs='re')"
@@ -282,10 +340,13 @@ def plot_lingam_decomposition(
     figsize: Tuple[int, int] = (16, 5),
 ) -> Tuple[Any, np.ndarray]:
     """Plot basis functions, coefficient bar chart, and overall fit for a single-term GAM."""
+    from ._base import _check_univariate_x, _validate_xyw
+
     plt = _import_pyplot()
     model._check_fitted()
-    x_arr = np.asarray(x, dtype=float).ravel()
-    y_arr = np.asarray(y, dtype=float).ravel()
+    _check_univariate_x(x)
+    x_arr, y_arr, _ = _validate_xyw(x, y)
+    x_arr = np.asarray(x_arr, dtype=float).ravel()
 
     x_grid = np.linspace(np.min(x_arr), np.max(x_arr), n_grid)
     X_grid = model._build_model_matrix(x_grid.reshape(-1, 1))
@@ -368,14 +429,16 @@ def plot_diagnostics(
     figsize: Optional[Tuple[int, int]] = None,
 ) -> Tuple[Any, np.ndarray]:
     """Generate a four-panel residual diagnostic plot for a fitted GAM."""
+    from ._base import _validate_xyw
+
     plt = _import_pyplot()
     model._check_fitted()
-    x_arr = model._reshape_x(x)
-    y_arr = np.asarray(y, dtype=float).ravel()
+    x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
 
     y_fit = model.predict(x_arr)
     residuals = y_arr - y_fit
-    r2 = model.deviance_explained()
+    ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
+    r2 = 1.0 - float(np.sum(residuals**2)) / ss_tot if ss_tot > 0.0 else 0.0
 
     fig, axes = plt.subplots(2, 2, figsize=figsize or (10, 9))
     axes = axes.ravel()

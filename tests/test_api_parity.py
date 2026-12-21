@@ -16,7 +16,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.3.6"
+    assert magli.__version__ == "2.3.7"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -818,7 +818,171 @@ def test_audit7_validation_check_and_plots():
     plt.close(fig_tb)
 
 
+def test_audit11_edge_case_validation():
+    """Verify audit-11 input-validation, constant-x, NaN, and formatting fixes without R."""
+    from magli._base import _require_nonneg_float, _validate_weights, _validate_y
+
+    rng = np.random.default_rng(11)
+    n = 60
+    x0, x1 = rng.uniform(0.0, 1.0, n), rng.uniform(0.0, 1.0, n)
+    X2 = np.column_stack([x0, x1])
+    y2 = np.sin(2.0 * np.pi * x0) + 0.5 * x1 + rng.normal(0.0, 0.1, n)
+    xc = np.full(n, 3.0)
+    yc = np.linspace(0.0, 1.0, n)
+
+    for bad_sp in (1 + 5j, np.complex128(1 + 5j), np.complex128(1 + 0j)):
+        with pytest.raises(ValueError, match="non-negative"):
+            _require_nonneg_float(bad_sp, "sp")
+        with pytest.raises(ValueError):
+            WoodLinGAM(sp=bad_sp)
+        with pytest.raises(ValueError):
+            EilersLinGAM(lam=bad_sp)
+
+    # Constant x in Eilers gives flat mean for finite inputs and propagates NaN.
+    me_const = EilersLinGAM(n_splines=6, lam=1.0).fit(xc, yc)
+    pred_const = me_const.predict(np.array([2.0, np.nan, 4.0]))
+    assert np.allclose(pred_const[[0, 2]], np.mean(yc), atol=1e-10)
+    assert np.isnan(pred_const[1])
+
+    for bs in ("ps", "cp", "bs", "cr", "tp", "cc"):
+        with pytest.raises(ValueError):
+            WoodLinGAM(k=6, bs=bs).fit(xc, yc)
+
+    for bs in ("ps", "bs"):
+        m_list = WoodGAMCore(f"te(0, 1, bs='{bs}', k=5, knots=[0.0, 1.0])", method="REML").fit(X2, y2)
+        m_arr = WoodGAMCore(f"te(0, 1, bs='{bs}', k=5, knots=([0.0, 1.0], [0.0, 1.0]))", method="REML").fit(X2, y2)
+        assert np.allclose(m_list.predict(X2), m_arr.predict(X2), atol=1e-12)
+
+    m_by = WoodGAMCore("s(0, by=1, bs='tp', k=8) + ti(0, 1, bs='cr', k=4)", method="REML").fit(X2, y2)
+    with pytest.raises(ValueError, match="requires column"):
+        m_by.partial_dependence(0, X2[:, :1])
+    with pytest.raises(ValueError, match="requires column"):
+        m_by.partial_dependence(1, X2[:, :1])
+
+    y_obj_c = np.array([1 + 0j, *y2[1:]], dtype=object)
+    with pytest.raises(ValueError, match="real-valued"):
+        _validate_y(y_obj_c)
+    with pytest.raises(ValueError, match="real-valued"):
+        _validate_weights(np.array([1 + 0j, *np.ones(n - 1)], dtype=object), n)
+    with pytest.raises(ValueError, match="real-valued"):
+        m_by.check(X2, y_obj_c, n_rep=10, seed=0)
+
+    _, lam_combos = EilersGAMCore("s(0) + s(1)")._build_combos(np.array([[0.1, 1.0], [0.1, 1.0]]), None)
+    assert lam_combos == [(0.1, 1.0)]
+
+    summary_lines = m_by.summary().splitlines()
+    hdr_idx = summary_lines.index("Approximate significance of smooth terms:") + 1
+    assert summary_lines[hdr_idx].startswith("          edf")
+    assert "s(0,by=1)" in summary_lines[hdr_idx + 1]
+    assert m_by.check(X2, y2, n_rep=20, seed=0)["terms"][0]["term"] == "s(0,by=1)"
+
+    assert EilersGAMCore("s(0)", fit_intercept=1).fit_intercept is True
+    assert EilersGAMCore("s(0)", fit_intercept=0).fit_intercept is False
 
 
+def test_audit_object_complex_diag_r2_and_lingam_predict():
+    """Verify object-array complex rejection, plot_diagnostics R2, and LinGAM.predict guard."""
+    import matplotlib
 
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from magli._base import _validate_xyw
+
+    x = np.linspace(0.0, 1.0, 30)
+    y = 2.0 * x + 1.0
+
+    # Complex values inside object array raise ValueError
+    X_obj_c = np.array([[1 + 2j]] * 5, dtype=object)
+    with pytest.raises(ValueError, match="real-valued"):
+        _validate_xyw(X_obj_c, np.arange(5, dtype=float))
+
+    # plot_diagnostics title shows R2 computed on passed data, not training R2
+    for LinCls in (WoodLinGAM, EilersLinGAM):
+        m = LinCls(k=6).fit(x, y)
+        y_bad = -y
+        y_fit = m.predict(x)
+        expected_r2 = 1.0 - float(np.sum((y_bad - y_fit) ** 2)) / float(np.sum((y_bad - y_bad.mean()) ** 2))
+        fig, axes = m.plot_diagnostics(x, y_bad)
+        title = axes[0].get_title()
+        plt.close(fig)
+        assert f"$R^2$={expected_r2:.3f}" in title
+
+        # LinGAM.predict rejects multi-column 2D arrays just like fit()
+        with pytest.raises(ValueError, match="1D or single-column"):
+            m.predict(np.column_stack([x, x]))
+
+
+def test_audit12_plotting_categories_and_validation():
+    """Verify Findings 5, 6, and 7: integer category profiling and plotting input validation."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rng = np.random.default_rng(7)
+    n = 60
+    grp = rng.integers(0, 4, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    X = np.column_stack([grp, x1])
+    y = grp * 0.5 + np.sin(2.0 * np.pi * x1) + rng.normal(0.0, 0.1, n)
+
+    # Finding 5: integer f() / bs='re' columns are held at an observed level; continuous column is swept
+    for formula, GamCls in (
+        ("s(0, bs='re') + s(1, k=6)", WoodGAMCore),
+        ("f(0, coding='dummy') + s(1, k=6)", WoodGAMCore),
+        ("f(0, coding='dummy') + s(1, n_splines=6)", EilersGAMCore),
+    ):
+        m = GamCls(formula).fit(X, y)
+        fig, axes = m.plot_decomposition(X, y, n_grid=50)
+        assert axes[0].get_xlabel() == "x[1]"
+        xdata = axes[0].lines[0].get_xdata()
+        ydata = axes[0].lines[0].get_ydata()
+        held = int(grp[int(np.argmin(np.abs(grp - float(np.median(grp)))))])
+        assert held in np.unique(grp)
+        expected = m.predict(np.column_stack([np.full(len(xdata), held), xdata]))
+        assert np.allclose(ydata, expected, atol=1e-12)
+        plt.close(fig)
+
+    # All-categorical integer model plots discrete levels cleanly
+    g2 = np.column_stack([rng.integers(0, 3, n), rng.integers(0, 3, n), rng.integers(0, 2, n)])
+    y_g = g2[:, 0] * 0.4 + g2[:, 1] * 0.2 + rng.normal(0.0, 0.1, n)
+    m_all_cat = WoodGAMCore("te(0, 1, 2, bs=['re', 're', 're'], k=[3, 3, 2])").fit(g2, y_g)
+    fig_cat, axes_cat = m_all_cat.plot_decomposition(g2, y_g)
+    assert len(axes_cat[0].lines) == 1
+    assert len(axes_cat[0].lines[0].get_ydata()) == 3
+    plt.close(fig_cat)
+
+    # Finding 6: clear ValueError on bad shapes across all three plot functions
+    m_w_l = WoodLinGAM(k=6).fit(x1, y)
+    m_e_l = EilersLinGAM(n_splines=6).fit(x1, y)
+    m_w_g = WoodGAMCore("s(0, k=4) + l(1)").fit(X, y)
+    for m_l in (m_w_l, m_e_l):
+        with pytest.raises(ValueError, match="1D or single-column"):
+            m_l.plot_decomposition(X, y)
+        with pytest.raises(ValueError, match="x length"):
+            m_l.plot_decomposition(x1, y[:10])
+        with pytest.raises(ValueError, match="1D or 2D"):
+            m_l.plot_decomposition(x1.reshape(-1, 1, 1), y)
+        with pytest.raises(ValueError, match="NaN or infinity"):
+            m_l.plot_decomposition(np.r_[np.nan, x1[1:]], y)
+        with pytest.raises(ValueError, match="real-valued"):
+            m_l.plot_decomposition(x1 + 1j, y)
+    X_nan = X.copy()
+    X_nan[0, 0] = np.nan
+    with pytest.raises(ValueError, match="1D or 2D"):
+        m_w_g.plot_decomposition(np.zeros((5, 2, 2)), y[:5])
+    with pytest.raises(ValueError, match="x length"):
+        m_w_g.plot_decomposition(X, y[:10])
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        m_w_g.plot_decomposition(X_nan, y)
+    with pytest.raises(ValueError, match="real-valued"):
+        m_w_g.plot_decomposition(X + 1j, y)
+    with pytest.raises(ValueError, match="x length"):
+        m_w_g.plot_diagnostics(X, y[:10])
+    with pytest.raises(ValueError, match="non-empty"):
+        m_w_g.plot_diagnostics(np.empty((0, 2)), np.empty(0))
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        m_w_g.plot_diagnostics(X_nan, y)
+    with pytest.raises(ValueError, match="real-valued"):
+        m_w_g.plot_diagnostics(X + 1j, y)
 

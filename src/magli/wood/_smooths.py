@@ -183,7 +183,7 @@ def build_cc_basis(
         knots_arr = np.asarray(knots, dtype=float).ravel()
         _validate_strictly_increasing(knots_arr)
         if len(knots_arr) == 2:
-            xk = _place_knots(np.concatenate([knots_arr, x]), k)
+            xk = np.linspace(float(knots_arr[0]), float(knots_arr[1]), k)
         else:
             if len(knots_arr) != k:
                 raise ValueError(
@@ -290,6 +290,28 @@ def _c_spline_des(x: np.ndarray, knots: np.ndarray, ord: int = 4) -> np.ndarray:
     return X
 
 
+def _uniform_knots_from_bounds(
+    x: np.ndarray,
+    knots_arr: Optional[np.ndarray],
+    n_span: int,
+    n_pad: int,
+    bs_name: str,
+) -> np.ndarray:
+    """Build padded uniform knot sequence from data range or 2-element boundary knots."""
+    xl, xu = (
+        (float(knots_arr[0]), float(knots_arr[1]))
+        if knots_arr is not None
+        else (float(np.min(x)), float(np.max(x)))
+    )
+    if xu <= xl:
+        raise ValueError(f"Covariate must have at least 2 unique values for bs='{bs_name}'.")
+    xr = xu - xl
+    xl -= xr * 0.001
+    xu += xr * 0.001
+    dx = (xu - xl) / n_span
+    return np.linspace(xl - dx * n_pad, xu + dx * n_pad, n_span + 1 + 2 * n_pad)
+
+
 def build_ps_basis(
     x: np.ndarray,
     k: int = 10,
@@ -310,20 +332,7 @@ def build_ps_basis(
     if knots_arr is not None:
         _validate_strictly_increasing(knots_arr)
     if knots_arr is None or len(knots_arr) == 2:
-        xl, xu = (
-            (float(knots_arr[0]), float(knots_arr[1]))
-            if knots_arr is not None
-            else (float(np.min(x)), float(np.max(x)))
-        )
-        xr = xu - xl
-        xl -= xr * 0.001
-        xu += xr * 0.001
-        dx = (xu - xl) / (nk_interior - 1)
-        knots_full = np.linspace(
-            xl - dx * (m_basis + 1),
-            xu + dx * (m_basis + 1),
-            nk_interior + 2 * m_basis + 2,
-        )
+        knots_full = _uniform_knots_from_bounds(x, knots_arr, nk_interior - 1, m_basis + 1, "ps")
     else:
         expected_knots = k + m_basis + 2
         if len(knots_arr) != expected_knots:
@@ -377,6 +386,8 @@ def build_cp_basis(
             if knots_arr is not None
             else (float(np.min(x)), float(np.max(x)))
         )
+        if x1 <= x0:
+            raise ValueError("Covariate must have at least 2 unique values for bs='cp'.")
         knots_seq = np.linspace(x0, x1, nk)
     else:
         if len(knots_arr) != nk:
@@ -428,16 +439,7 @@ def build_bs_basis(
     if knots_arr is not None:
         _validate_strictly_increasing(knots_arr)
     if knots_arr is None or len(knots_arr) == 2:
-        xl, xu = (
-            (float(knots_arr[0]), float(knots_arr[1]))
-            if knots_arr is not None
-            else (float(np.min(x)), float(np.max(x)))
-        )
-        xr = xu - xl
-        xl -= xr * 0.001
-        xu += xr * 0.001
-        dx = (xu - xl) / (nk - 1)
-        knots_full = np.linspace(xl - dx * m1, xu + dx * m1, nk + 2 * m1)
+        knots_full = _uniform_knots_from_bounds(x, knots_arr, nk - 1, m1, "bs")
     else:
         expected_knots = k + m1 + 1
         if len(knots_arr) != expected_knots:

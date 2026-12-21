@@ -7,8 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import linalg, stats
-from scipy.spatial import cKDTree
-
+from ._diagnostics import check_basis_dim, compare_anova
 from ._plotting import plot_diagnostics as _plot_diagnostics_fn
 
 
@@ -17,6 +16,29 @@ def _pop_alias(kw: Dict[str, Any], primary: str, alias: str, default: Any = None
     if primary in kw and alias in kw:
         raise ValueError(f"Specify only one of '{primary}' or '{alias}', not both.")
     return kw.pop(primary) if primary in kw else kw.pop(alias, default)
+
+
+def _resolve_lingam_params(
+    n_splines: Optional[int],
+    k: Optional[int],
+    lam: Optional[float],
+    sp: Optional[float],
+    spline_order: int,
+    *,
+    default_lam: Optional[float],
+) -> Tuple[int, Optional[float], int]:
+    """Validate alias pairs (n_splines/k, lam/sp) and spline_order for LinGAM."""
+    if n_splines is not None and k is not None:
+        raise ValueError("Specify only one of 'n_splines' or 'k', not both.")
+    if lam is not None and sp is not None:
+        raise ValueError("Specify only one of 'lam' or 'sp', not both.")
+    n_splines_val = _require_int(
+        k if k is not None else (10 if n_splines is None else n_splines),
+        "n_splines",
+    )
+    lam_arg = sp if sp is not None else (default_lam if lam is None else lam)
+    lam_val = _require_nonneg_float(lam_arg, "lam' / 'sp") if lam_arg is not None else None
+    return n_splines_val, lam_val, _require_int(spline_order, "spline_order")
 
 
 def _active_x(x: np.ndarray, weights: Optional[np.ndarray]) -> np.ndarray:
@@ -33,7 +55,7 @@ def _require_int(val: Any, name: str) -> int:
 
 def _require_nonneg_float(val: Any, name: str = "lam") -> float:
     """Validate and coerce a finite non-negative float parameter, rejecting bools."""
-    if isinstance(val, bool) or not isinstance(val, (int, float, np.number)):
+    if isinstance(val, (bool, complex, np.complexfloating)) or not isinstance(val, (int, float, np.number)):
         raise ValueError(f"Smoothing parameter '{name}' must be finite and non-negative.")
     f = float(val)
     if not np.isfinite(f) or f < 0.0:
@@ -83,7 +105,10 @@ def _validate_weights(
         return None
     if np.iscomplexobj(weights):
         raise ValueError("weights must be real-valued, not complex.")
-    w_raw = np.asarray(weights, dtype=float)
+    try:
+        w_raw = np.asarray(weights, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("weights must be real-valued numeric data.") from exc
     if w_raw.ndim > 2 or (w_raw.ndim == 2 and w_raw.shape[1] != 1):
         raise ValueError(
             f"weights must be 1D (or column vector of shape (n, 1)), got shape {w_raw.shape}."
@@ -104,7 +129,10 @@ def _validate_y(y: ArrayLike) -> np.ndarray:
     """Validate and return 1D finite real response array."""
     if np.iscomplexobj(y):
         raise ValueError("Input data must be real-valued, not complex.")
-    y_raw = np.asarray(y, dtype=float)
+    try:
+        y_raw = np.asarray(y, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Input data must be real-valued numeric data.") from exc
     if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
         raise ValueError(
             f"y must be 1D (or column vector of shape (n, 1)), got shape {y_raw.shape}."
@@ -139,6 +167,8 @@ def _validate_xyw(
             try:
                 col_float = np.asarray(col, dtype=float)
             except (ValueError, TypeError):
+                if any(isinstance(v, (complex, np.complexfloating)) for v in col):
+                    raise ValueError("Input data must be real-valued, not complex.")
                 if any(
                     v is None or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
                     for v in col
@@ -554,13 +584,13 @@ class _GAMBase:
             raise ValueError(f"Expected 1D or 2D array, got {x_arr.ndim}D.")
         if x_arr.ndim == 0:
             x_arr = x_arr.reshape(1)
+        term = self._terms[term_idx]
+        req_cols = list(
+            getattr(term, "features", [getattr(term, "feature", 0)])
+        )
+        if getattr(term, "by", None) is not None:
+            req_cols.append(term.by)
         if x_arr.ndim == 1:
-            term = self._terms[term_idx]
-            req_cols = list(
-                getattr(term, "features", [getattr(term, "feature", 0)])
-            )
-            if getattr(term, "by", None) is not None:
-                req_cols.append(term.by)
             if len(req_cols) > 1:
                 n_feat = getattr(self, "n_features_in_", max(req_cols) + 1)
                 if len(x_arr) == n_feat:
@@ -577,6 +607,10 @@ class _GAMBase:
                     x_arr = mat
                 else:
                     x_arr = x_arr.reshape(-1, 1)
+        elif x_arr.shape[1] <= max(req_cols):
+            raise ValueError(
+                f"Term {term_idx} requires column(s) {req_cols}, got shape {x_arr.shape}."
+            )
         B_term = self._terms[term_idx].build_columns(x_arr)
         start, end = self._coef_slices[term_idx]
         contrib = B_term @ self.coef_[start:end]
@@ -920,10 +954,10 @@ class _GAMBase:
 
         if smooth_rows:
             lines.append("Approximate significance of smooth terms:")
-            lines.append("        edf Ref.df      F p-value")
+            lines.append("          edf Ref.df      F p-value")
             for label, edf, ref_df, f_stat, pval in smooth_rows:
                 lines.append(
-                    f"{label:7s} {edf:6.2f} {ref_df:6.3f} {f_stat:6.3f} {pval:8.4g}"
+                    f"{label:9s} {edf:6.2f} {ref_df:6.3f} {f_stat:6.3f} {pval:8.4g}"
                 )
             lines.append("")
 
@@ -998,207 +1032,10 @@ class _GAMBase:
         plot: bool = False,
     ) -> Dict[str, Any]:
         """Run mgcv-style basis dimension adequacy checks (k-index and permutation p-values)."""
-        self._check_fitted()
-        subsample = _require_int(subsample, "subsample")
-        n_rep = _require_int(n_rep, "n_rep")
-        if subsample < 1 or n_rep < 1:
-            raise ValueError("subsample and n_rep must be >= 1.")
-        x_arr = self._reshape_x(x)
-        if np.iscomplexobj(y):
-            raise ValueError("Input data must be real-valued, not complex.")
-        y_raw = np.asarray(y, dtype=float)
-        if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
-            raise ValueError(
-                f"y must be 1D (or column vector of shape (n, 1)), got shape {y_raw.shape}."
-            )
-        y_arr = y_raw.ravel()
-        if not np.all(np.isfinite(y_arr)):
-            raise ValueError("Input data contains NaN or infinity.")
-        if len(x_arr) != len(y_arr):
-            raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
-
-        rsd = y_arr - self.predict(x_arr)
-        if not np.all(np.isfinite(rsd)):
-            raise ValueError("Input data contains NaN or infinity.")
-        rng = np.random.default_rng(seed)
-        if len(rsd) > subsample:
-            idx = rng.choice(len(rsd), size=subsample, replace=False)
-            x_sub, y_sub, rsd_sub = x_arr[idx], y_arr[idx], rsd[idx]
-        else:
-            x_sub, y_sub, rsd_sub = x_arr, y_arr, rsd
-        nr = len(rsd_sub)
-        ms_rsd = float(np.mean(rsd_sub**2)) if nr > 0 else 0.0
-        zero_rsd = ms_rsd <= np.finfo(float).eps * (float(np.mean(y_sub**2)) if nr > 0 else 0.0)
-
-        rows: List[Dict[str, Any]] = []
-        for i, t in enumerate(self._terms):
-            tname = type(t).__name__
-            if "SplineTerm" not in tname and "TensorTerm" not in tname:
-                continue
-            feats = list(getattr(t, "features", None) or [t.feature])
-            label = (
-                f"s({t.feature})"
-                if "SplineTerm" in tname
-                else f"{getattr(t, 'kind', 'te')}({','.join(str(f) for f in feats)})"
-            )
-            k_prime = int(t.n_coefs)
-            edf = float(self.statistics_["edf_per_term"][i])
-            k_index = float("nan")
-            p_val = float("nan")
-
-            if (
-                getattr(t, "bs", None) != "re"
-                and "re" not in (getattr(t, "bs_per", None) or ())
-                and nr >= 4
-                and not zero_rsd
-            ):
-                try:
-                    cols = np.column_stack(
-                        [np.asarray(x_sub[:, f], dtype=float) for f in feats]
-                    )
-                    if len(feats) == 1:
-                        rsd_ord = rsd_sub[np.argsort(cols[:, 0], kind="mergesort")]
-                        v_obs = float(np.mean(np.diff(rsd_ord) ** 2) / 2.0)
-                        ve = np.empty(n_rep, dtype=float)
-                        for r_i in range(n_rep):
-                            ve[r_i] = np.mean(np.diff(rng.permutation(rsd_sub)) ** 2) / 2.0
-                    else:
-                        x_base = x_sub.astype(
-                            object if x_sub.dtype.kind not in ("i", "u", "f") else float,
-                            copy=True,
-                        )
-                        if getattr(t, "by", None) is not None:
-                            x_base[:, t.by] = 1.0
-                        f0 = self.partial_dependence(i, x_base)
-                        coords = np.empty_like(cols, dtype=float)
-                        norm_cols = np.empty_like(cols, dtype=float)
-                        for c_j, f_idx in enumerate(feats):
-                            col_j = cols[:, c_j]
-                            c_min, c_max = float(np.min(col_j)), float(np.max(col_j))
-                            shifted = col_j - c_min
-                            span = float(np.max(shifted))
-                            norm_cols[:, c_j] = shifted / span if span > 0.0 else 0.0
-                            dx = (c_max - c_min) / 1000.0
-                            if dx > 0.0:
-                                x_p = x_base.copy()
-                                x_p[:, f_idx] = col_j + dx
-                                gr = float(np.mean(np.abs(self.partial_dependence(i, x_p) - f0))) / dx
-                                coords[:, c_j] = gr * norm_cols[:, c_j]
-                            else:
-                                coords[:, c_j] = 0.0
-                        if np.all(coords == 0.0):
-                            coords = norm_cols
-                        nn = min(3, nr - 1)
-                        ni = cKDTree(coords).query(coords, k=nn + 1)[1][:, 1:]
-                        v_obs = float(np.mean((rsd_sub[:, None] - rsd_sub[ni]) ** 2) / 2.0)
-                        ve = np.empty(n_rep, dtype=float)
-                        for r_i in range(n_rep):
-                            rsdr = rng.permutation(rsd_sub)
-                            ve[r_i] = np.mean((rsdr[:, None] - rsdr[ni]) ** 2) / 2.0
-                    if np.isfinite(v_obs) and np.isfinite(ms_rsd) and ms_rsd > 0.0:
-                        p_val = float(np.mean(ve < v_obs))
-                        k_index = v_obs / ms_rsd
-                except (ValueError, TypeError):
-                    pass
-
-            rows.append(
-                {
-                    "term": label,
-                    "k_prime": k_prime,
-                    "edf": edf,
-                    "k_index": k_index,
-                    "p_value": p_val,
-                }
-            )
-
-        lines = [
-            "Basis dimension (k) checking results. Low p-value (k-index < 1) may",
-            "indicate that k is too low, especially if edf is close to k'.",
-            "",
-            "          k'   edf k-index p-value",
-        ]
-        for row in rows:
-            ki = f"{row['k_index']:7.3f}" if np.isfinite(row["k_index"]) else "     NA"
-            pv = f"{row['p_value']:7.4g}" if np.isfinite(row["p_value"]) else "     NA"
-            lines.append(f"{row['term']:9s} {row['k_prime']:3d} {row['edf']:5.2f} {ki} {pv}")
-
-        if plot:
-            self.plot_diagnostics(x_arr, y_arr)
-
-        return {
-            "terms": rows,
-            "k_prime": [r["k_prime"] for r in rows],
-            "edf": [r["edf"] for r in rows],
-            "k_index": [r["k_index"] for r in rows],
-            "p_value": [r["p_value"] for r in rows],
-            "summary": "\n".join(lines),
-        }
+        return check_basis_dim(
+            self, x, y, subsample=subsample, n_rep=n_rep, seed=seed, plot=plot
+        )
 
     def anova(self, *others: "_GAMBase") -> Union[str, Dict[str, Any]]:
         """Compare nested Gaussian GAM fits via residual deviance and F-tests (or return summary() if no others)."""
-        self._check_fitted()
-        if not others:
-            return self.summary()
-
-        models: Tuple[_GAMBase, ...] = (self, *others)
-        n_samples_set = set()
-        res_dfs: List[float] = []
-        res_devs: List[float] = []
-        for m in models:
-            m._check_fitted()
-            st = m.statistics_
-            n = int(st["n_samples"])
-            n_samples_set.add(n)
-            edf1 = float(st.get("edof1", st["edof"]))
-            dfc = float(st.get("edof_aic", st["edof"])) - float(st["edof"])
-            res_dfs.append(float(n - edf1 - dfc))
-            res_devs.append(float(st["rss"]))
-        if len(n_samples_set) != 1:
-            raise ValueError("All models passed to anova() must be fitted on the same number of observations.")
-
-        big_idx = int(np.argmin(res_dfs))
-        big_m = models[big_idx]
-        big_s = float(big_m.statistics_["scale"])
-        disp = big_s if big_m._scale_is_var else big_s**2
-        disp_df = res_dfs[big_idx]
-
-        dfs: List[Optional[float]] = [None]
-        devs: List[Optional[float]] = [None]
-        f_stats: List[Optional[float]] = [None]
-        p_values: List[Optional[float]] = [None]
-        for i in range(1, len(models)):
-            df_i = res_dfs[i - 1] - res_dfs[i]
-            dev_i = res_devs[i - 1] - res_devs[i]
-            if df_i != 0.0 and disp > 0.0 and disp_df > 0.0:
-                f_i = float((dev_i / df_i) / disp)
-                p_i = float(stats.f.sf(f_i, abs(df_i), disp_df)) if f_i >= 0.0 else float("nan")
-            else:
-                f_i = p_i = float("nan")
-            dfs.append(df_i)
-            devs.append(dev_i)
-            f_stats.append(f_i)
-            p_values.append(p_i)
-
-        lines = [
-            "Analysis of Deviance Table",
-            "",
-            "Model  Resid. Df Resid. Dev      Df Deviance       F  Pr(>F)",
-        ]
-        for i, m in enumerate(models):
-            df_s = f"{dfs[i]:7.3f}" if dfs[i] is not None else "       "
-            dv_s = f"{devs[i]:8.4f}" if devs[i] is not None else "        "
-            f_s = f"{f_stats[i]:7.3f}" if f_stats[i] is not None and np.isfinite(f_stats[i]) else "       "
-            p_s = f"{p_values[i]:8.4g}" if p_values[i] is not None and np.isfinite(p_values[i]) else "        "
-            lines.append(
-                f"{i + 1:5d}  {res_dfs[i]:9.3f} {res_devs[i]:10.4f} {df_s} {dv_s} {f_s} {p_s}  # {m.formula}"
-            )
-
-        return {
-            "res_df": res_dfs,
-            "res_dev": res_devs,
-            "df": dfs,
-            "deviance": devs,
-            "f_stat": f_stats,
-            "p_value": p_values,
-            "summary": "\n".join(lines),
-        }
+        return compare_anova(self, *others)

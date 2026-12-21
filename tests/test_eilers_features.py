@@ -542,6 +542,82 @@ def test_audit8_constrained_gridsearch_and_tiny_scale():
     assert np.isclose(edf_fb, float(np.sum(U1_s**2)), atol=1e-12)
 
 
+def test_audit_fixes_edf_aliases_njobs_and_periodic_inf():
+    """Verify lam=0 no-intercept EDF, alias conflict errors, n_jobs checks, and periodic inf."""
+    import warnings
+    from magli.eilers._bspline import b_spline_basis
+
+    x = np.linspace(0.0, 1.0, 40)
+    y = np.sin(2.0 * np.pi * x)
+
+    # Constrained lam=0 with fit_intercept=False uses real EDF instead of raw q
+    m_c = GAMCore("s(0, n_splines=10, lam=0.0, constraint='mono_inc')", fit_intercept=False).fit(x, -x)
+    assert np.isclose(m_c.statistics_["edf_per_term"][0], m_c.statistics_["edof"], atol=1e-6)
+    assert m_c.statistics_["edf_per_term"][0] < 2.0
+
+    # Rank-deficient tensor lam=0 with fit_intercept=False uses real EDF
+    X_col = np.column_stack([x, 1.0 - x])
+    m_te = GAMCore("te(0, 1, n_splines=5, lam=0.0)", fit_intercept=False).fit(X_col, y)
+    assert np.isclose(m_te.statistics_["edf_per_term"][0], m_te.statistics_["edof"], atol=1e-6)
+    assert m_te.statistics_["edf_per_term"][0] < 15.0
+
+    # Conflicting alias kwargs give clear error; explicit None alias is ignored
+    with pytest.raises(ValueError, match="Specify only one"):
+        GAMCore("s(0)").gridsearch(x, y, lam=[0.1], lam_grids=[1.0])
+    with pytest.raises(ValueError, match="Specify only one"):
+        GAMCore("s(0)").gridsearch(x, y, n_splines=[6], n_splines_grids=[8])
+    GAMCore("s(0)").gridsearch(x, y, lam=[0.1], lam_grids=None, n_splines=[6], n_splines_grids=None)
+
+    # Constant domain propagates both nan and inf as non-finite
+    const_out = b_spline_basis(np.array([5.0, np.nan, np.inf, -np.inf]), 6, 3, np.array([5.0, 5.0]))
+    assert np.all(np.isfinite(const_out[0]))
+    assert np.all(np.isnan(const_out[1:]))
+
+    # Invalid n_jobs raises instead of silently clamping
+    for bad_nj in (0, -2, 1.5):
+        with pytest.raises(ValueError):
+            GAMCore("s(0)").gridsearch(x, y, lam=[0.1, 1.0], n_jobs=bad_nj)
+
+    # Periodic B-spline on inf returns NaN with no RuntimeWarning
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        out = b_spline_basis(np.array([np.inf]), 8, 3, np.array([0.0, 1.0]), periodic=True)
+    assert np.all(np.isnan(out))
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+
+def test_audit12_eilers_gridsearch_fallback_and_dedup():
+    """Verify Findings 2 and 8: SVD fallback on ill-conditioned grids and 1D lam deduplication."""
+    rng = np.random.default_rng(0)
+    x = np.linspace(0.0, 1.0, 80)
+    y = 2.0 * x + 1.0 + rng.normal(0.0, 0.2, 80)
+
+    # Finding 2: huge lam triggers Cholesky fallback; SVD fallback picks lam=1e20 matching fit()
+    m_small = LinGAM(n_splines=10, lam=0.01).fit(x, y)
+    m_huge = LinGAM(n_splines=10, lam=1e20).fit(x, y)
+    m_gs = LinGAM(n_splines=10).gridsearch(x, y, lam=[0.01, 1e20])
+    assert m_huge.statistics_["GCV"] < m_small.statistics_["GCV"]
+    assert m_gs.lam == 1e20
+    assert np.isclose(m_gs.edf_, m_huge.edf_, atol=1e-6)
+    assert np.allclose(m_gs.predict(x), m_huge.predict(x), atol=1e-6)
+
+    # Finding 2: 1e12-scale collinear linear columns match direct fit()
+    rng2 = np.random.default_rng(7)
+    X_col = np.column_stack([rng2.uniform(0.0, 1.0, 80), rng2.uniform(1.0, 2.0, 80) * 1e12, np.zeros(80)])
+    X_col[:, 2] = X_col[:, 1]
+    y_col = np.sin(2.0 * np.pi * X_col[:, 0]) + 1e-12 * X_col[:, 1] + rng2.normal(0.0, 0.05, 80)
+    m_col_fit = GAMCore("s(0, n_splines=10, lam=0.1) + l(1) + l(2)").fit(X_col, y_col)
+    m_col_gs = GAMCore("s(0, n_splines=10) + l(1) + l(2)").gridsearch(X_col, y_col, lam=[1e-3, 0.1, 100.0])
+    assert np.isclose(m_col_gs.statistics_["GCV"], m_col_fit.statistics_["GCV"], rtol=1e-3) or m_col_gs.statistics_["GCV"] < m_col_fit.statistics_["GCV"]
+
+    # Finding 8: 1D lam_combos are deduplicated (duplicates and empty search_terms)
+    _, combos_dup = GAMCore("s(0) + s(1)")._build_combos([0.1, 0.1, 1.0, 0.1], None)
+    assert combos_dup == [(0.1, 0.1), (1.0, 1.0)]
+    _, combos_empty = GAMCore("s(0) + l(1)")._build_combos(None, None, search_terms=[])
+    assert len(combos_empty) == 1
+
+
+
 
 
 

@@ -5,7 +5,13 @@ from typing import Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _check_univariate_x, _iter_1d, _require_int, _require_nonneg_float
+from .._base import (
+    _check_univariate_x,
+    _iter_1d,
+    _require_int,
+    _require_nonneg_float,
+    _resolve_lingam_params,
+)
 from .._plotting import plot_lingam_decomposition
 from ._gam import GAMCore
 from ._terms import _SplineTerm
@@ -41,19 +47,9 @@ class LinGAM(GAMCore):
         k: Optional[int] = None,
         sp: Optional[float] = None,
     ) -> None:
-        if n_splines is not None and k is not None:
-            raise ValueError("Specify only one of 'n_splines' or 'k', not both.")
-        if lam is not None and sp is not None:
-            raise ValueError("Specify only one of 'lam' or 'sp', not both.")
-        n_splines_val = _require_int(
-            k if k is not None else (10 if n_splines is None else n_splines),
-            "n_splines",
+        n_splines_val, lam_f, spline_order_val = _resolve_lingam_params(
+            n_splines, k, lam, sp, spline_order, default_lam=1.0
         )
-        lam_f = _require_nonneg_float(
-            sp if sp is not None else (1.0 if lam is None else lam),
-            "lam",
-        )
-        spline_order_val = _require_int(spline_order, "spline_order")
         super().__init__(
             f"s(0, n_splines={n_splines_val}, lam={lam_f!r}, constraint={constraint!r})",
             spline_order=spline_order_val,
@@ -168,6 +164,15 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         super().fit(x, y, weights=weights)
         return self
+
+    def predict(
+        self,
+        x: ArrayLike,
+        type: str = "response",
+        se_fit: bool = False,
+    ):
+        _check_univariate_x(x)
+        return super().predict(x, type=type, se_fit=se_fit)
 
     def gridsearch(
         self,

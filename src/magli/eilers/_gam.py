@@ -63,7 +63,7 @@ class GAMCore(_GAMBase):
         self.spline_order = _require_int(spline_order, "spline_order")
         if self.spline_order < 1:
             raise ValueError("spline_order must be >= 1.")
-        self.fit_intercept = fit_intercept
+        self.fit_intercept = bool(fit_intercept)
 
         configs = parse_formula(formula)
         self._terms: List[_Term] = instantiate_terms(configs, self.spline_order)
@@ -180,17 +180,8 @@ class GAMCore(_GAMBase):
                 )
             else:
                 Rc = R[:, s0:s1]
-                is_unpen = (
-                    all(v == 0.0 for v in t.lam_per)
-                    if isinstance(t, _TensorTerm)
-                    else getattr(t, "lam", 0.0) == 0.0
-                )
-                term_edf = float(q) if is_unpen else float(np.sum(edof_per_coef[s0:s1]))
-                rank = (
-                    float(q)
-                    if is_unpen
-                    else min(float(q), float(np.sum(edf1_per_coef[s0:s1])))
-                )
+                term_edf = float(np.sum(edof_per_coef[s0:s1]))
+                rank = min(float(q), float(np.sum(edf1_per_coef[s0:s1])))
             edf_per_term.append(term_edf)
             try:
                 if rank <= 0.0:
@@ -242,10 +233,16 @@ class GAMCore(_GAMBase):
         **kwargs,
     ) -> "GAMCore":
         """Select optimal hyper-parameters via GCV grid search."""
-        if lam is None and "lam_grids" in kwargs:
-            lam = kwargs.pop("lam_grids")
-        if n_splines is None and "n_splines_grids" in kwargs:
-            n_splines = kwargs.pop("n_splines_grids")
+        lam_alt = kwargs.pop("lam_grids", None)
+        nsp_alt = kwargs.pop("n_splines_grids", None)
+        if lam is not None and lam_alt is not None:
+            raise ValueError("Specify only one of 'lam' or 'lam_grids', not both.")
+        if n_splines is not None and nsp_alt is not None:
+            raise ValueError("Specify only one of 'n_splines' or 'n_splines_grids', not both.")
+        if lam is None:
+            lam = lam_alt
+        if n_splines is None:
+            n_splines = nsp_alt
         if kwargs:
             raise ValueError(
                 f"Unrecognised kwargs for gridsearch(): {list(kwargs.keys())}"
@@ -479,12 +476,13 @@ class GAMCore(_GAMBase):
         if isinstance(lam_grids, np.ndarray) and lam_grids.ndim == 2:
             n_cols = lam_grids.shape[1]
             if n_cols == len(searched_slot_indices):
-                lam_combos = []
+                raw_combos = []
                 for row in lam_grids:
                     combo = list(default_fixed)
                     for si, val in zip(searched_slot_indices, row):
                         combo[si] = _require_nonneg_float(val, "lam")
-                    lam_combos.append(tuple(combo))
+                    raw_combos.append(tuple(combo))
+                lam_combos = list(dict.fromkeys(raw_combos))
             elif n_cols == total_slots:
                 lam_combos = list(dict.fromkeys(
                     tuple(
@@ -521,6 +519,7 @@ class GAMCore(_GAMBase):
                 for si in searched_slot_indices:
                     combo[si] = val_f
                 lam_combos.append(tuple(combo))
+            lam_combos = list(dict.fromkeys(lam_combos))
 
         if not lam_combos:
             raise ValueError("lam_grids must not be empty.")
@@ -586,8 +585,11 @@ class GAMCore(_GAMBase):
             )
             return R, RtR, Rt_qty, qty, ss_orth, bases_list, m, terms_copy
 
+        n_jobs = _require_int(n_jobs, "n_jobs")
+        if n_jobs == 0 or n_jobs < -1:
+            raise ValueError("n_jobs must be -1 or a positive integer.")
         n_k = len(all_k_combos)
-        workers = os.cpu_count() or 4 if n_jobs == -1 else max(1, int(n_jobs))
+        workers = (os.cpu_count() or 4) if n_jobs == -1 else n_jobs
         if n_jobs != 1 and n_k > 1:
             with ThreadPoolExecutor(max_workers=min(workers, n_k)) as ex:
                 precomputed = list(ex.map(_precompute_k, all_k_combos))
@@ -636,16 +638,9 @@ class GAMCore(_GAMBase):
                         )
                         edf = float(np.sum(Z_Rt**2))
                     except np.linalg.LinAlgError:
-                        B_fallback = RtR + P_buf
-                        B_fallback.flat[:: m + 1] += 1e-8
-                        coef, _, _, _ = np.linalg.lstsq(
-                            B_fallback, Rt_qty, rcond=1e-10
-                        )
-                        edf = float(
-                            np.trace(
-                                np.linalg.pinv(B_fallback, rcond=1e-10) @ RtR
-                            )
-                        )
+                        U1_fb, B_q_fb, _ = _pirls_factors(R, P_buf)
+                        coef = B_q_fb @ qty
+                        edf = float(np.sum(U1_fb**2))
                 r_diff = qty - R @ coef
                 rss = max(0.0, ss_orth + float(np.dot(r_diff, r_diff)))
 
@@ -713,6 +708,19 @@ class GAMCore(_GAMBase):
         )
 
 
+def _constrained_converged(
+    coef: np.ndarray, coef_new: np.ndarray, tol: float
+) -> bool:
+    return bool(
+        np.linalg.norm(coef - coef_new)
+        < tol * min(1.0, max(float(np.linalg.norm(coef_new)), 1e-12))
+    )
+
+
+def _init_constrained_coef(m: int) -> np.ndarray:
+    return np.ones(m) * np.sqrt(np.finfo(float).eps)
+
+
 def _solve_constrained(
     R: np.ndarray,
     qty: np.ndarray,
@@ -725,7 +733,7 @@ def _solve_constrained(
     weight_scale: float = 1.0,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     m = R.shape[1]
-    coef = np.ones(m) * np.sqrt(np.finfo(float).eps)
+    coef = _init_constrained_coef(m)
     for _ in range(max_iter):
         blocks = [
             t.build_constraint_penalty(coef[s:e], weight_scale=weight_scale)
@@ -739,9 +747,7 @@ def _solve_constrained(
         P_eff = P + C
         U1, B_q, V_inv = _pirls_factors(R, P_eff)
         coef_new = B_q @ qty
-        if np.linalg.norm(coef - coef_new) < tol * min(
-            1.0, max(float(np.linalg.norm(coef_new)), 1e-12)
-        ):
+        if _constrained_converged(coef, coef_new, tol):
             return coef_new, U1, B_q, V_inv
         coef = coef_new
     return coef, U1, B_q, V_inv
@@ -763,7 +769,7 @@ def _solve_constrained_grid(
 ) -> Tuple[np.ndarray, float]:
     """Cholesky fast path for shape-constrained gridsearch with SVD fallback."""
     m = R.shape[1]
-    coef = np.ones(m) * np.sqrt(np.finfo(float).eps)
+    coef = _init_constrained_coef(m)
     c_chol = None
     lower = False
     try:
@@ -778,9 +784,7 @@ def _solve_constrained_grid(
             coef_new = cho_solve((c_chol, lower), Rt_qty, check_finite=False)
             if not np.all(np.isfinite(coef_new)):
                 raise np.linalg.LinAlgError("Non-finite constrained solution.")
-            if np.linalg.norm(coef - coef_new) < tol * min(
-                1.0, max(float(np.linalg.norm(coef_new)), 1e-12)
-            ):
+            if _constrained_converged(coef, coef_new, tol):
                 coef = coef_new
                 break
             coef = coef_new

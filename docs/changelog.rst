@@ -1,6 +1,18 @@
 Changelog
 =========
 
+Version 2.3.7
+-------------
+*Released 2026-12-20*
+
+* **Audit Fixes, Diagnostics Extraction & R ``mgcv`` Parity**:
+  - Extracted ``check()`` and ``anova()`` into ``magli._diagnostics`` and shared ``_resolve_lingam_params()`` and ``_uniform_knots_from_bounds()`` helpers across backends.
+  - Guarded ``_edf2_per_coef()`` against ``scale_val <= 0.0`` (preventing ``ZeroDivisionError`` on constant/exact fits with mixed fixed and free ``sp``), and added a non-finite normal-matrix guard in ``_solve_penalized_system()``.
+  - Replaced the squared-normal-equation ``lstsq``/``pinv`` Cholesky fallback in ``magli.eilers`` ``gridsearch()`` with ``_pirls_factors(R, P_buf)``, deduplicated 1D ``lam`` grids, and enforced strict ``n_jobs``, alias conflict, complex-input, and constant-domain validation.
+  - Skipped ``select=True`` null-space penalties on unpenalized (``sp=0``) Wood terms, preserved ``self.n_splines`` and the REML criterion in ``magli.wood.LinGAM.gridsearch(lam=...)``, kept 2-element ``bs='cc'`` knots on ``[a, b]``, and supported shared 1D ``knots`` lists in ``te()``/``ti()``.
+  - Fixed ``plot_gamcore_decomposition()`` for integer-coded ``f()`` and ``bs='re'`` columns (snapping held levels to the nearest observed value to the median), extracted ``_plot_category_bars()`` and ``_plot_tensor_panel()``, validated ``(x, y)`` via ``_validate_xyw()`` across all plotting functions, and added ``.superpowers/`` to ``.gitignore``.
+  - Added ``test_audit11_fixes_vs_r``, ``test_audit12_fixes_vs_r``, and unit regression tests covering all edge cases against R ``mgcv``.
+
 Version 2.3.6
 -------------
 *Released 2026-12-18*
