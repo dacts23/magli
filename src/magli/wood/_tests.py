@@ -31,7 +31,13 @@ def _liu2(x: float, lam: np.ndarray, df: np.ndarray) -> float:
 
 
 def _psum_chisq(x: float, lam: np.ndarray, df: np.ndarray) -> float:
-    """P(sum_j lam_j * chisq_{df_j} > x) via Imhof's inversion (mgcv uses Davies, same quantity)."""
+    """P(sum_j lam_j * chisq_{df_j} > x) via Imhof inversion (mgcv uses Davies, same quantity).
+
+    The characteristic-function integral is evaluated with oscillatory
+    quadrature (weighted sin/cos tail) for stability in small tails; if
+    quadrature fails or cancellation dominates, falls back to the Liu et al.
+    ``_liu2`` approximation (as mgcv does on Davies failure).
+    """
     lam, df = np.asarray(lam, float), np.asarray(df, float)
     if not np.isfinite(x) or not np.all(np.isfinite(lam)):
         return 0.0 if (np.isposinf(x) or np.any(np.isneginf(lam))) else 1.0
@@ -43,27 +49,85 @@ def _psum_chisq(x: float, lam: np.ndarray, df: np.ndarray) -> float:
     lam, x = lam / scale, x / scale
     u_lam, inv = np.unique(lam, return_inverse=True)
     u_df = np.bincount(inv, weights=df)
-    pairs = list(zip(u_lam.tolist(), u_df.tolist()))
-    atan, log1p, sin, exp = math.atan, math.log1p, math.sin, math.exp
+    pairs = [(float(l), float(d)) for l, d in zip(u_lam, u_df) if d != 0.0]
+    if not pairs:
+        return 1.0 if x < 0.0 else 0.0
+    if x <= 0.0 and all(l >= 0.0 for l, _ in pairs):
+        return 1.0
+    if x > 0.0 and all(l <= 0.0 for l, _ in pairs):
+        return 0.0
+    atan, log1p, sin, cos, exp = math.atan, math.log1p, math.sin, math.cos, math.exp
 
     def integrand(u: float) -> float:
         if u == 0.0:
-            return 0.5 * (sum(d_j * l_j for l_j, d_j in pairs) - x)
+            return 0.5 * (sum(d * l for l, d in pairs) - x)
         theta = -0.5 * x * u
         log_rho = 0.0
-        for l_j, d_j in pairs:
-            lu = l_j * u
-            theta += 0.5 * d_j * atan(lu)
-            log_rho += d_j * log1p(lu * lu)
+        for l, d in pairs:
+            lu = l * u
+            theta += 0.5 * d * atan(lu)
+            log_rho += d * log1p(lu * lu)
         return sin(theta) * exp(-0.25 * log_rho) / u
 
+    a = 0.5 * x
+    use_weighted = x > 0.0 and abs(a) > 1e-6
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        val, err = integrate.quad(integrand, 0.0, np.inf, limit=1000, epsabs=1e-12, epsrel=1e-10)
-    if not np.isfinite(val) or not np.isfinite(err) or err > 1e-4:
-        return _liu2(x, lam, df)
-    return float(np.clip(0.5 + val / math.pi, 0.0, 1.0))
+        if use_weighted:
+            const = 0.25 * math.pi * sum(
+                d * (1.0 if l > 0.0 else (-1.0 if l < 0.0 else 0.0))
+                for l, d in pairs
+            )
 
+            def parts(u: float) -> Tuple[float, float]:
+                phi = const
+                log_rho = 0.0
+                for l, d in pairs:
+                    lu = l * u
+                    phi += 0.5 * d * (
+                        atan(lu)
+                        - (
+                            0.5 * math.pi
+                            if l > 0.0
+                            else (-0.5 * math.pi if l < 0.0 else 0.0)
+                        )
+                    )
+                    log_rho += d * log1p(lu * lu)
+                return phi, log_rho
+
+            def amp_sin(u: float) -> float:
+                phi, log_rho = parts(u)
+                return exp(-0.25 * log_rho) / u * sin(phi)
+
+            def amp_cos(u: float) -> float:
+                phi, log_rho = parts(u)
+                return exp(-0.25 * log_rho) / u * cos(phi)
+
+            v0, e0 = integrate.quad(
+                integrand, 0.0, 1.0, limit=200, epsabs=1e-14, epsrel=1e-12
+            )
+            v1, e1 = integrate.quad(
+                amp_sin, 1.0, np.inf, weight="cos", wvar=a,
+                limit=300, epsabs=1e-14, epsrel=1e-12,
+            )
+            v2, e2 = integrate.quad(
+                amp_cos, 1.0, np.inf, weight="sin", wvar=a,
+                limit=300, epsabs=1e-14, epsrel=1e-12,
+            )
+            val = v0 + v1 - v2
+            err_p = (e0 + e1 + e2) / math.pi
+        else:
+            val, err = integrate.quad(
+                integrand, 0.0, np.inf, limit=2000,
+                epsabs=1e-14, epsrel=1e-12,
+            )
+            err_p = err / math.pi
+    if not (np.isfinite(val) and np.isfinite(err_p)) or err_p > 1e-6:
+        return float(np.clip(_liu2(x, lam, df), 0.0, 1.0))
+    p = 0.5 + val / math.pi
+    if p <= max(3.0 * err_p, 0.0) and p < 1e-8:
+        return float(np.clip(_liu2(x, lam, df), 0.0, 1.0))
+    return float(np.clip(p, 0.0, 1.0))
 
 def _mroot_t(A: np.ndarray) -> np.ndarray:
     ev, U = np.linalg.eigh(0.5 * (A + A.T))

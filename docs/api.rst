@@ -104,6 +104,12 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    first in formula order, then smooths in formula order) and carries ``names``,
    ``columns``, and ``constant`` metadata; ``coef_`` itself remains in
    formula-term order with the intercept last.
+   Smooth-term p-values use Imhof inversion with oscillatory quadrature and the
+   Liu-Tang-Zhang fallback when quadrature is unreliable or cancellation
+   dominates. This is more accurate than R ``mgcv``'s Davies default tolerance
+   (``tol=2e-5``), which can truncate or lose precision in small tails; magli
+   matches tight-tolerance Davies (e.g. ``tol=1e-12`` where Davies is stable)
+   and exact chi-square tails for equal-eigenvalue terms.
    Constant responses report zero scale/score, ``F=0``, ``p=1``, ``Ref.df=0``,
    finite information criteria via a deterministic zero-scale likelihood floor,
    and a summary note; exact non-constant fits report zero scale while keeping

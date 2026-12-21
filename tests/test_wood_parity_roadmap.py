@@ -2643,3 +2643,71 @@ def test_accessors_zero_weights_and_eilers_vs_mgcv():
     assert me.vcov().shape == (len(me.coef_), len(me.coef_))
     assert me.sp_vcov() is None
     assert me.concurvity().shape[0] == 3
+
+
+def test_small_p_tail_imhof_tight_r_fallback_and_extreme_stability():
+    """Item 39/DG10: accurate Imhof small tails vs tight-tolerance mgcv Davies."""
+    from scipy import stats as scipy_stats
+    from magli.wood._tests import _liu2, _psum_chisq
+
+    r = run_r(
+        """
+        suppressWarnings({
+          out <- list(
+            eq30_def = psum.chisq(30, rep(1, 5)),
+            eq30_tight = psum.chisq(30, rep(1, 5), tol = 1e-12),
+            eq50_def = psum.chisq(50, rep(1, 5)),
+            eq50_tight = psum.chisq(50, rep(1, 5), tol = 1e-12),
+            gen25_def = psum.chisq(25, c(1, 0.8, 0.5)),
+            gen25_tight = psum.chisq(25, c(1, 0.8, 0.5), tol = 1e-10),
+            liu_pos = mgcv:::liu2(2.0, c(1.0, 0.8, 0.5), c(1, 1, 1))
+          )
+        })
+        cat(toJSON(out, digits = 15, auto_unbox = TRUE))
+        """
+    )
+
+    # Equal-lambda sums reduce to exact chi-square distributions.
+    lam_eq = np.ones(5)
+    df_eq = np.ones(5)
+    for x in (10.0, 20.0, 30.0, 50.0, 100.0, 200.0):
+        p = _psum_chisq(x, lam_eq, df_eq)
+        exact = float(scipy_stats.chi2.sf(x, 5))
+        assert np.isclose(p, exact, rtol=1e-8, atol=1e-14)
+
+    # mgcv's default Davies tolerance (2e-5) truncates/loses accuracy in the
+    # tail, whereas tight-tolerance Davies matches the accurate Imhof value.
+    assert r["eq50_def"] == 0.0 and r["eq50_tight"] > 0.0
+    assert abs(r["eq30_def"] - r["eq30_tight"]) / r["eq30_tight"] > 1e-2
+    assert np.isclose(_psum_chisq(30.0, lam_eq, df_eq), r["eq30_tight"], rtol=1e-7)
+    assert np.isclose(_psum_chisq(50.0, lam_eq, df_eq), r["eq50_tight"], rtol=1e-6)
+    lam_gen = np.array([1.0, 0.8, 0.5])
+    df_gen = np.ones(3)
+    p_gen = _psum_chisq(25.0, lam_gen, df_gen)
+    assert np.isclose(p_gen, r["gen25_tight"], rtol=1e-6)
+    assert abs(r["gen25_def"] - r["gen25_tight"]) / r["gen25_tight"] > 1e-2
+
+    # Liu fallback matches mgcv for positive lambdas and stays finite in the
+    # extreme tail; Imhof p-values are finite, bounded, and monotone.
+    assert np.isclose(_liu2(2.0, lam_gen, df_gen), r["liu_pos"], atol=1e-12)
+    xs = np.concatenate([np.linspace(0.0, 60.0, 121), [80.0, 100.0, 200.0, 500.0, 1000.0]])
+    ps = np.array([_psum_chisq(float(x), lam_gen, df_gen) for x in xs])
+    assert np.all(np.isfinite(ps))
+    assert np.all((ps >= 0.0) & (ps <= 1.0))
+    assert np.all(np.diff(ps) <= 1e-15)
+    assert ps[0] == 1.0 and ps[-1] < 1e-100
+    assert np.isclose(_psum_chisq(100.0, lam_gen, df_gen), _liu2(100.0, lam_gen, df_gen), rtol=1e-10)
+
+    # Mixed negative-lambda F-approximation calls (x=0) stay stable and
+    # decrease with the statistic.
+    f_ps = []
+    for stat in (1.0, 5.0, 20.0, 50.0, 100.0):
+        lam_f = np.append(np.array([0.5, 0.3, 0.1]), -stat / 20.0)
+        df_f = np.append(np.ones(3), 20.0)
+        p_f = _psum_chisq(0.0, lam_f, df_f)
+        assert np.isfinite(p_f) and 0.0 <= p_f <= 1.0
+        f_ps.append(p_f)
+    assert all(f_ps[i] >= f_ps[i + 1] - 1e-15 for i in range(len(f_ps) - 1))
+    assert f_ps[0] > f_ps[-1]
+    assert np.isfinite(_liu2(1e6, lam_gen, df_gen))
+    assert _liu2(1e6, lam_gen, df_gen) == 0.0
