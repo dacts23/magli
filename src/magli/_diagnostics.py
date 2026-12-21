@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import copy
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
 from scipy.spatial import cKDTree
+
+
+def _term_contribution_without_by(
+    model: Any, term_idx: int, x: np.ndarray
+) -> np.ndarray:
+    """Evaluate term contribution with its by-variable factor bypassed."""
+    term = model._terms[term_idx]
+    if getattr(term, "by", None) is None:
+        return model.partial_dependence(term_idx, x)
+    term_no_by = copy.copy(term)
+    term_no_by.by = None
+    start, end = model._coef_slices[term_idx]
+    return term_no_by.build_columns(x) @ model.coef_[start:end]
 
 
 def check_basis_dim(
@@ -95,9 +109,7 @@ def check_basis_dim(
                         object if x_sub.dtype.kind not in ("i", "u", "f") else float,
                         copy=True,
                     )
-                    if getattr(t, "by", None) is not None:
-                        x_base[:, t.by] = 1.0
-                    f0 = model.partial_dependence(i, x_base)
+                    f0 = _term_contribution_without_by(model, i, x_base)
                     coords = np.empty_like(cols, dtype=float)
                     norm_cols = np.empty_like(cols, dtype=float)
                     for c_j, f_idx in enumerate(feats):
@@ -110,7 +122,13 @@ def check_basis_dim(
                         if dx > 0.0:
                             x_p = x_base.copy()
                             x_p[:, f_idx] = col_j + dx
-                            gr = float(np.mean(np.abs(model.partial_dependence(i, x_p) - f0))) / dx
+                            gr = float(
+                                np.mean(
+                                    np.abs(
+                                        _term_contribution_without_by(model, i, x_p) - f0
+                                    )
+                                )
+                            ) / dx
                             coords[:, c_j] = gr * norm_cols[:, c_j]
                         else:
                             coords[:, c_j] = 0.0

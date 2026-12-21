@@ -1739,3 +1739,47 @@ def test_weighted_check_residuals_and_zero_weights_vs_mgcv():
                        LinGAM(k=6, bs="cr", method="REML").fit(x, y, w).check(
                            X1, y, n_rep=20, seed=0
                        )["k_index"])
+
+def test_check_multidim_by_gradient_overlap_vs_mgcv():
+    rng = np.random.default_rng(142)
+    n = 120
+    x0 = rng.uniform(size=n)
+    x1 = rng.uniform(size=n)
+    y = np.sin(4.0 * np.pi * x0) * x1 + 0.3 * x1 + rng.normal(0.0, 0.2, n)
+    X = np.column_stack([x0, x1])
+    cases = [
+        ("te_by0", "te(0,1,bs='cr',k=4,by=0)",
+         'te(x0, x1, bs="cr", k=4, by=x0)'),
+        ("te_by1", "te(0,1,bs='cr',k=4,by=1)",
+         'te(x0, x1, bs="cr", k=4, by=x1)'),
+        ("ti_by1", "ti(0,1,bs='cr',k=4,by=1)",
+         'ti(x0, x1, bs="cr", k=4, by=x1)'),
+    ]
+    r = run_r(
+        """
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1, y = payload$y)
+        forms <- list(
+          te_by0 = y ~ te(x0, x1, bs = "cr", k = 4, by = x0),
+          te_by1 = y ~ te(x0, x1, bs = "cr", k = 4, by = x1),
+          ti_by1 = y ~ ti(x0, x1, bs = "cr", k = 4, by = x1)
+        )
+        out <- list()
+        for (nm in names(forms)) {
+          m <- gam(forms[[nm]], data = d, method = "REML")
+          set.seed(1)
+          out[[nm]] <- unname(as.matrix(k.check(m, n.rep = 200)))
+        }
+        cat(toJSON(out, digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": x0, "x1": x1, "y": y},
+    )
+    import warnings as _warnings
+
+    for name, pyf, _rformula in cases:
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore")
+            m = GAMCore(pyf, method="REML").fit(X, y)
+        c = m.check(X, y, n_rep=200, seed=0)
+        assert np.isclose(c["k_index"][0], r[name][0][2], rtol=1e-4)
+        assert np.isclose(c["edf"][0], r[name][0][1], atol=1e-4)
+        assert c["p_value"][0] == r[name][0][3] == 0.0
