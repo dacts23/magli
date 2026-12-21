@@ -275,6 +275,55 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+def test_cc_two_boundary_knots_match_mgcv():
+    from magli.wood._smooths import build_smooth_basis
+
+    rng = np.random.default_rng(92)
+    n = 80
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+    knots = [-0.1, 1.1]
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        sm <- smoothCon(s(x, bs = "cc", k = 7), data = d,
+                        knots = list(x = payload$knots),
+                        absorb.cons = FALSE, scale.penalty = FALSE)[[1]]
+        m <- gam(y ~ s(x, bs = "cc", k = 7), data = d, method = "REML",
+                 knots = list(x = payload$knots))
+        cat(toJSON(list(
+          xp = as.numeric(sm$xp), X = as.matrix(sm$X), S = as.matrix(sm$S[[1]]),
+          fit = as.numeric(fitted(m)), edf = sum(m$edf), sp = as.numeric(m$sp)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y, "knots": knots},
+    )
+    X_py, [S_py], meta = build_smooth_basis(x, bs="cc", k=7, knots=knots)
+    assert np.allclose(meta["xp"], r["xp"], atol=1e-10)
+    assert np.allclose(X_py, np.asarray(r["X"]), atol=1e-10)
+    assert np.allclose(S_py, np.asarray(r["S"]), atol=1e-8)
+    model = GAMCore(
+        f"s(0,bs='cc',k=7,knots={knots!r})", method="REML"
+    ).fit(x.reshape(-1, 1), y)
+    assert np.max(np.abs(model.predict(x.reshape(-1, 1)) - np.asarray(r["fit"]))) < 1e-6
+    assert np.isclose(model.edf_, r["edf"], atol=1e-4)
+    assert np.isclose(model.statistics_["sp"][0], r["sp"], rtol=1e-3)
+
+    # Data outside the supplied boundary range must also be included in knot placement.
+    x2 = np.array([-5.0, 0.0, 1.0, 2.0, 10.0])
+    r2 = run_r(
+        """
+        sm <- smoothCon(s(x, bs = "cc", k = 5), data = data.frame(x = payload$x),
+                        knots = list(x = c(0, 1)),
+                        absorb.cons = FALSE, scale.penalty = FALSE)[[1]]
+        cat(toJSON(list(xp = as.numeric(sm$xp)), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x2},
+    )
+    _, _, meta2 = build_smooth_basis(x2, bs="cc", k=5, knots=[0.0, 1.0])
+    assert np.allclose(meta2["xp"], r2["xp"], atol=1e-12)
+
+
 @pytest.mark.parametrize(
     "eps,expected_warning",
     [(1e-4, "Near-collinear"), (1e-10, "Rank-deficient")],

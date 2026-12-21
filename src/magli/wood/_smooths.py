@@ -187,7 +187,7 @@ def build_cc_basis(
         knots_arr = np.asarray(knots, dtype=float).ravel()
         _validate_strictly_increasing(knots_arr)
         if len(knots_arr) == 2:
-            xk = np.linspace(float(knots_arr[0]), float(knots_arr[1]), k)
+            xk = _place_knots(np.concatenate([knots_arr, x]), k)
         else:
             if len(knots_arr) != k:
                 raise ValueError(

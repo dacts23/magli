@@ -804,7 +804,8 @@ def test_audit_cc_boundary_knots_and_nan_solver():
     _, _, meta_cc = build_cc_basis(
         np.array([-5.0, 0.0, 1.0, 2.0, 10.0]), k=5, knots=np.array([0.0, 1.0])
     )
-    assert np.allclose(meta_cc["xp"], np.linspace(0.0, 1.0, 5), atol=1e-12)
+    # mgcv place.knots(c(knots, x), k): data outside boundary range participates.
+    assert np.allclose(meta_cc["xp"], np.array([-5.0, 0.0, 1.0, 2.0, 10.0]), atol=1e-12)
 
     H_nan = np.array([[np.nan, 0.0], [0.0, 1.0]])
     with pytest.raises(linalg.LinAlgError, match="Non-finite"):
