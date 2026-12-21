@@ -64,6 +64,9 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    canonical (constant, centered-linear) basis. R ``mgcv`` uses the LAPACK
    eigenvector basis, whose null-space orientation is arbitrary, so single and
    tensor ``cs`` fits can differ by that rotation while penalty eigenvalues match.
+   For ``bs='tp'`` with more than 2000 unique covariate values, magli places 2000
+   deterministic quantile knots, whereas R ``mgcv`` draws a seeded random
+   2000-subset of unique values.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 

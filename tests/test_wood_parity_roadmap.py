@@ -1198,3 +1198,75 @@ def test_cs_single_and_tensor_fit_tolerance_vs_mgcv():
                 assert spec_diff < 1e-10
             else:
                 assert spec_diff < 0.01
+
+def test_tp_large_n_deterministic_quantile_knots_contract_vs_mgcv():
+    from magli.wood._smooths import build_tp_basis, predict_smooth_basis
+
+    rng = np.random.default_rng(120)
+    n = 2500
+    x = np.concatenate([rng.uniform(0.0, 0.2, 1500), rng.uniform(0.2, 1.0, 1000)])
+    y = np.sin(8.0 * np.pi * x) + rng.normal(0.0, 0.2, n)
+
+    X, [S], meta = build_tp_basis(x, k=10)
+    assert X.shape == (n, 10)
+    assert len(meta["Xu"]) == 2000
+    xc = x - np.mean(x)
+    expected = np.quantile(np.sort(np.unique(xc)), np.linspace(0.0, 1.0, 2000))
+    assert np.allclose(meta["Xu"], expected, rtol=0.0, atol=1e-14)
+
+    # Deterministic and permutation-invariant knot placement and basis.
+    perm = rng.permutation(n)
+    Xp, [Sp], metap = build_tp_basis(x[perm], k=10)
+    assert np.allclose(metap["Xu"], meta["Xu"], rtol=0.0, atol=1e-12)
+    assert np.allclose(predict_smooth_basis(x, meta), predict_smooth_basis(x, metap), atol=1e-10)
+    assert np.allclose(Xp, X[perm], atol=1e-8)
+
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        sm1 <- smoothCon(s(x, bs = "tp", k = 10), data = d,
+                         absorb.cons = FALSE, scale.penalty = FALSE)[[1]]
+        sm2 <- smoothCon(s(x, bs = "tp", k = 10, xt = list(seed = 2)), data = d,
+                         absorb.cons = FALSE, scale.penalty = FALSE)[[1]]
+        m <- gam(y ~ s(x, bs = "tp", k = 10), data = d, method = "REML")
+        cat(toJSON(list(
+          nXu = length(sm1$Xu), Xu = as.numeric(sm1$Xu),
+          seed_diff = max(abs(sort(as.numeric(sm1$Xu)) - sort(as.numeric(sm2$Xu)))),
+          fit = as.numeric(fitted(m)), edf = sum(m$edf),
+          score = as.numeric(m$gcv.ubre), sp = as.numeric(m$sp)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y},
+    )
+    assert r["nXu"] == 2000
+    assert r["seed_diff"] > 1e-6  # mgcv knot subset depends on xt$seed
+    assert not np.allclose(meta["Xu"], r["Xu"], atol=1e-8)
+
+    m = GAMCore("s(0,bs='tp',k=10)", method="REML").fit(x.reshape(-1, 1), y)
+    pred = m.predict(x.reshape(-1, 1))
+    # Deterministic quantile knots vs mgcv seeded random subset: documented band.
+    assert np.max(np.abs(pred - np.asarray(r["fit"]))) < 0.02
+    assert abs(m.edf_ - r["edf"]) < 0.05
+    assert np.isclose(m.statistics_["sp"][0], r["sp"], rtol=0.06)
+    assert np.isclose(m.statistics_["score"], r["score"], rtol=0.02, atol=1.0)
+    m_repeat = GAMCore("s(0,bs='tp',k=10)", method="REML").fit(x.reshape(-1, 1), y)
+    assert np.array_equal(m_repeat.predict(x.reshape(-1, 1)), pred)
+
+    # High-frequency clustered-range data also stays within the documented band.
+    xh = rng.uniform(size=n)
+    yh = np.sin(40.0 * np.pi * xh) + rng.normal(0.0, 0.2, n)
+    rh = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, bs = "tp", k = 10), data = d, method = "REML")
+        cat(toJSON(list(fit = as.numeric(fitted(m)), edf = sum(m$edf),
+                        score = as.numeric(m$gcv.ubre), sp = as.numeric(m$sp)),
+                   digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": xh, "y": yh},
+    )
+    mh = GAMCore("s(0,bs='tp',k=10)", method="REML").fit(xh.reshape(-1, 1), yh)
+    assert np.max(np.abs(mh.predict(xh.reshape(-1, 1)) - np.asarray(rh["fit"]))) < 0.02
+    assert abs(mh.edf_ - rh["edf"]) < 0.05
+    assert np.isclose(mh.statistics_["sp"][0], rh["sp"], rtol=0.06)
+    assert np.isclose(mh.statistics_["score"], rh["score"], rtol=0.02, atol=1.0)

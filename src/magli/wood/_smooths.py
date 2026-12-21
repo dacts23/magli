@@ -597,7 +597,12 @@ def build_tp_basis(
     k: int = 10,
     shrink: bool = False,
 ) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
-    """Thin plate regression spline basis ('tp' / 'ts') following Wood (2003)."""
+    """Thin plate regression spline basis ('tp' / 'ts') following Wood (2003).
+
+    With more than 2000 unique x values, magli places 2000 deterministic
+    evenly spaced quantile knots; R mgcv draws a seeded random 2000-subset.
+    Fits differ only by that knot selection and remain close in practice.
+    """
     x = np.asarray(x, dtype=float).ravel()
     M = 2
     if k < M + 1:
