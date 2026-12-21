@@ -73,6 +73,10 @@ class GAMCore(_GAMBase):
         self.coef_: Optional[np.ndarray] = None
         self.statistics_: Optional[Dict[str, Any]] = None
         self._design_matrix_: Optional[np.ndarray] = None
+        self._training_x: Optional[np.ndarray] = None
+        self._training_y: Optional[np.ndarray] = None
+        self._training_weights: Optional[np.ndarray] = None
+        self._training_fitted: Optional[np.ndarray] = None
 
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
@@ -125,6 +129,7 @@ class GAMCore(_GAMBase):
             None if weights is None else np.asarray(weights, dtype=float).copy()
         )
         self._training_y = np.asarray(y, dtype=float).copy()
+        self._training_x = np.array(x, copy=True)
         n = len(x)
         X = self._build_model_matrix(x)
         self._design_matrix_ = X if self._store_design_matrix else None
@@ -153,6 +158,7 @@ class GAMCore(_GAMBase):
 
         rss = float(np.sum((y_w - X_w @ coef) ** 2))
         self.coef_ = coef
+        self._training_fitted = np.asarray(X @ coef, dtype=float).copy()
         F_mat = B_q @ R
         edof_per_coef = np.diag(F_mat)
         edof = float(np.sum(edof_per_coef))

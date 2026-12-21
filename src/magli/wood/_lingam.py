@@ -234,9 +234,10 @@ class LinGAM(GAMCore):
         x: ArrayLike,
         type: str = "response",
         se_fit: bool = False,
+        **kwargs,
     ):
         _check_univariate_x(x)
-        return super().predict(x, type=type, se_fit=se_fit)
+        return super().predict(x, type=type, se_fit=se_fit, **kwargs)
 
     def gridsearch(
         self,

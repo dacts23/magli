@@ -85,9 +85,21 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    rows and columns.
    Model ``check()`` uses weighted residuals ``sqrt(w) * (y - mu)``, defaulting
    to stored training weights (zero-weight rows contribute zero residuals while
-   retaining all rows), matching R ``mgcv::k.check``. Numerically zero residuals
-   (exact fits or constant responses) return NaN k-index and p-value by design
-   instead of R ``mgcv``'s roundoff-driven ``p=0``/``NaN`` values.
+   retaining all rows), matching R ``mgcv::k.check``. Its ``summary`` includes
+   ``gam.check``-style method, optimizer, convergence, gradient, Hessian, and
+   model-rank diagnostics; ``plot_diagnostics`` and ``check(plot=True)`` follow
+   ``mgcv::gam.check`` panel order and use weighted residuals. Numerically zero
+   residuals (exact fits or constant responses) return NaN k-index and p-value
+   by design instead of R ``mgcv``'s roundoff-driven ``p=0``/``NaN`` values.
+   Shared accessors include ``fitted()``, ``residuals(type=...)`` (deviance,
+   pearson, scaled.pearson, working, response), ``vcov()`` (``Vp``/``Ve``/``Vc``,
+   dispersion scaling, Gaussian sandwich), ``model_matrix()``, ``deviance()``,
+   ``nobs()``, ``df_residual()``, ``influence()``/``hat_values()``,
+   ``cooks_distance()``, ``concurvity()``, and ``sp_vcov()``. Covariance and
+   model-matrix outputs stay in ``coef_`` order (formula terms then intercept);
+   ``concurvity()`` matches mgcv 1.9.4 (including its ``para`` column quirk);
+   ``sp_vcov()`` matches mgcv 1.9.4's REML outer Hessian including the final
+   log-scale block (and returns ``None`` for GCV/Eilers).
    ``predict(type='terms')`` orders columns like R ``mgcv`` (parametric terms
    first in formula order, then smooths in formula order) and carries ``names``,
    ``columns``, and ``constant`` metadata; ``coef_`` itself remains in

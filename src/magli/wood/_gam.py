@@ -99,6 +99,8 @@ class GAMCore(_GAMBase):
         self._design_matrix_: Optional[np.ndarray] = None
         self._training_weights: Optional[np.ndarray] = None
         self._training_y: Optional[np.ndarray] = None
+        self._training_x: Optional[np.ndarray] = None
+        self._training_fitted: Optional[np.ndarray] = None
 
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
@@ -198,6 +200,8 @@ class GAMCore(_GAMBase):
         )
 
         self.coef_ = fit_res["coef"]
+        self._training_x = np.array(x_arr, copy=True)
+        self._training_fitted = np.asarray(X @ self.coef_, dtype=float).copy()
 
         sp_idx = 0
         for term, n_pens in zip(self._terms, pen_counts):
@@ -443,6 +447,8 @@ class GAMCore(_GAMBase):
         self._design_matrix_ = other._design_matrix_
         self._training_weights = other._training_weights
         self._training_y = other._training_y
+        self._training_x = other._training_x
+        self._training_fitted = other._training_fitted
 
     def plot_decomposition(
         self,

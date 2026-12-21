@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import linalg, stats
-from ._diagnostics import check_basis_dim, compare_anova
+from ._diagnostics import check_basis_dim, compare_anova, concurvity as _concurvity_fn
 from ._plotting import plot_diagnostics as _plot_diagnostics_fn
 
 
@@ -344,6 +344,10 @@ class _GAMBase:
     coef_: Optional[np.ndarray] = None
     statistics_: Optional[Dict[str, Any]] = None
     _design_matrix_: Optional[np.ndarray] = None
+    _training_x: Optional[np.ndarray] = None
+    _training_y: Optional[np.ndarray] = None
+    _training_weights: Optional[np.ndarray] = None
+    _training_fitted: Optional[np.ndarray] = None
 
     @property
     def is_fitted(self) -> bool:
@@ -368,6 +372,211 @@ class _GAMBase:
     def intercept_(self) -> float:
         self._check_fitted()
         return float(self.coef_[-1]) if self.fit_intercept else 0.0
+
+    def _scale_variance(self) -> float:
+        """Return the fitted residual variance (sigma^2) for both backends."""
+        self._check_fitted()
+        s = float(self.statistics_["scale"])
+        return s if self._scale_is_var else s * s
+
+    def fitted(self, x: Optional[ArrayLike] = None) -> np.ndarray:
+        """Return training fitted values (or predictions for supplied ``x``)."""
+        self._check_fitted()
+        if x is not None:
+            return np.asarray(self.predict(x), dtype=float)
+        if self._training_fitted is None:
+            raise RuntimeError("Training fitted values are not available.")
+        return np.array(self._training_fitted, dtype=float, copy=True)
+
+    def residuals(self, type: str = "deviance") -> np.ndarray:
+        """Return Gaussian residuals matching R ``residuals.gam``.
+
+        ``type`` is one of ``'deviance'``, ``'pearson'``, ``'scaled.pearson'``,
+        ``'working'``, or ``'response'``. For Gaussian identity models with
+        weights ``w``: deviance/pearson are ``sqrt(w) * (y - mu)``, scaled
+        pearson divides by ``sqrt(sigma^2)``, response is ``y - mu``, and
+        working equals response except zero-weight rows are NaN (as in mgcv).
+        """
+        self._check_fitted()
+        valid = ("deviance", "pearson", "scaled.pearson", "working", "response")
+        if type not in valid:
+            raise ValueError(
+                f"Unknown residual type '{type}'. Choose one of {', '.join(valid)}."
+            )
+        if self._training_y is None or self._training_fitted is None:
+            raise RuntimeError("Training data are not available for residuals.")
+        y = np.asarray(self._training_y, dtype=float)
+        mu = np.asarray(self._training_fitted, dtype=float)
+        w = (
+            np.ones_like(y)
+            if self._training_weights is None
+            else np.asarray(self._training_weights, dtype=float)
+        )
+        if type == "response":
+            return y - mu
+        if type == "working":
+            res = y - mu
+            if self._training_weights is not None:
+                res = np.where(w > 0.0, res, np.nan)
+            return res
+        res = np.sqrt(w) * (y - mu)
+        if type == "scaled.pearson":
+            with np.errstate(divide="ignore", invalid="ignore"):
+                res = res / np.sqrt(self._scale_variance())
+        return res
+
+    def vcov(
+        self,
+        sandwich: bool = False,
+        freq: bool = False,
+        dispersion: Optional[float] = None,
+        unconditional: bool = False,
+    ) -> np.ndarray:
+        """Return the coefficient covariance matrix in ``coef_`` order.
+
+        Mirrors ``vcov.gam``: ``Vp`` by default, ``Ve`` when ``freq=True``,
+        stored ``Vc`` when ``unconditional=True`` and available (falling back
+        to ``Vp`` like mgcv), and scales by ``dispersion / sig2`` when a known
+        dispersion is supplied. ``sandwich=True`` computes mgcv's Gaussian
+        sandwich estimate using the training model matrix.
+        """
+        self._check_fitted()
+        st = self.statistics_
+        if sandwich:
+            Vp = np.asarray(st.get("Vp", st.get("cov")), dtype=float)
+            X = self.model_matrix()
+            n = X.shape[0]
+            df = max(float(n) - self.edf_, 1e-12)
+            B2 = 0.0 if freq else Vp - np.asarray(st.get("Ve", Vp), dtype=float)
+            y = np.asarray(self._training_y, dtype=float)
+            mu = self.fitted()
+            sig2 = self._scale_variance()
+            with np.errstate(divide="ignore", invalid="ignore"):
+                # Matches mgcv's Gaussian gam.sandwich, which uses the
+                # unweighted residual score even when prior weights are present.
+                v = (y - mu) / sig2
+                Vs = (n / df) * (Vp @ (X.T @ ((v**2)[:, None] * X)) @ Vp) + B2
+            return np.asarray(Vs, dtype=float)
+        if freq:
+            vc = st.get("Ve")
+        elif unconditional and st.get("Vc") is not None:
+            vc = st.get("Vc")
+        else:
+            vc = st.get("Vp", st.get("cov"))
+        vc = np.asarray(vc, dtype=float).copy()
+        if dispersion is not None:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                vc = float(dispersion) * vc / self._scale_variance()
+        return vc
+
+    def model_matrix(self, x: Optional[ArrayLike] = None, **kwargs: Any) -> np.ndarray:
+        """Return the model matrix (``predict(type='lpmatrix')``) in ``coef_`` order.
+
+        With no ``x`` the stored training covariates are used, matching R
+        ``model.matrix.gam``. Extra keyword arguments are forwarded to
+        :meth:`predict`.
+        """
+        self._check_fitted()
+        if x is None:
+            if self._training_x is None:
+                raise RuntimeError("Training covariates are not available.")
+            x_arr = self._reshape_x(self._training_x)
+        else:
+            x_arr = self._reshape_x(x)
+        kwargs.pop("type", None)
+        return _GAMBase.predict(self, x_arr, type="lpmatrix", **kwargs)
+
+    def deviance(self) -> float:
+        """Return the fitted model deviance (weighted RSS for Gaussian identity)."""
+        self._check_fitted()
+        if "deviance" in self.statistics_:
+            return float(self.statistics_["deviance"])
+        return float(self.statistics_["rss"])
+
+    def nobs(self) -> int:
+        """Return the number of observations with positive prior weight."""
+        self._check_fitted()
+        if self._training_weights is not None:
+            return int(np.sum(np.asarray(self._training_weights) > 0.0))
+        if self._training_y is not None:
+            return int(len(self._training_y))
+        return int(self.statistics_.get("n_samples", 0))
+
+    def df_residual(self) -> float:
+        """Return residual degrees of freedom ``n_samples - edf``.
+
+        Uses ``statistics_['n_samples']`` (total rows for Wood, matching mgcv's
+        ``df.residual``; positive-weight rows for Eilers, matching its internal
+        scale denominator).
+        """
+        self._check_fitted()
+        n = int(self.statistics_.get("n_samples", 0))
+        if n == 0 and self._training_y is not None:
+            n = len(self._training_y)
+        return float(n - self.edf_)
+
+    df_residuals = df_residual
+
+    def influence(self) -> np.ndarray:
+        """Return hat-matrix diagonal (leverage) values at the training data."""
+        self._check_fitted()
+        X = self.model_matrix()
+        Vp = np.asarray(self.statistics_.get("Vp", self.statistics_["cov"]), dtype=float)
+        sig2 = self._scale_variance()
+        w = (
+            np.ones(X.shape[0], dtype=float)
+            if self._training_weights is None
+            else np.asarray(self._training_weights, dtype=float)
+        )
+        with np.errstate(divide="ignore", invalid="ignore"):
+            hat = w * np.einsum("ij,jk,ik->i", X, Vp, X) / sig2
+        if sig2 <= 0.0 or not np.isfinite(sig2):
+            hat = np.where(np.isfinite(hat), hat, 0.0)
+        return np.asarray(hat, dtype=float)
+
+    hat_values = influence
+    hat = influence
+
+    def cooks_distance(self) -> np.ndarray:
+        """Return Cook's distance values matching ``cooks.distance.gam``."""
+        self._check_fitted()
+        res = self.residuals(type="pearson")
+        hat = self.influence()
+        sig2 = self._scale_variance()
+        p = max(float(self.edf_), np.finfo(float).tiny)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            cooks = (res / (1.0 - hat)) ** 2 * hat / (sig2 * p)
+        if np.all(res == 0.0) and sig2 <= 0.0:
+            cooks = np.zeros_like(res)
+        return np.asarray(cooks, dtype=float)
+
+    def concurvity(self, full: bool = True) -> Any:
+        """Compute mgcv-style concurvity measures for smooth terms."""
+        return _concurvity_fn(self, full=full)
+
+    def sp_vcov(self, edge_correct: bool = True, reg: float = 0.001) -> Optional[np.ndarray]:
+        """Return the approximate smoothing-parameter covariance matrix.
+
+        Mirrors mgcv 1.9.4 ``sp.vcov`` for REML Wood fits:
+        ``solve(hess + reg)`` (with ``reg`` added to every matrix entry as in
+        mgcv) where ``hess`` is the stored outer criterion Hessian. As in
+        mgcv 1.9.4, when the scale is estimated the Hessian includes the
+        log-scale parameter as its final row/column, so free-sp fits return a
+        ``(n_free_sp + 1, n_free_sp + 1)`` matrix and fixed-sp fits return a
+        ``1 x 1`` scale block. Returns ``None`` for GCV and Eilers models.
+        """
+        self._check_fitted()
+        st = self.statistics_
+        if st.get("method") != "REML":
+            return None
+        opt = st.get("optimizer") or {}
+        hess = opt.get("hess")
+        if hess is None:
+            return None
+        hess = np.asarray(hess, dtype=float)
+        if hess.size == 0:
+            return None
+        return np.linalg.solve(hess + float(reg), np.eye(hess.shape[0]))
 
     def _check_fitted(self) -> None:
         if not self.is_fitted:
@@ -451,6 +660,8 @@ class _GAMBase:
             "knots_",
             "_training_weights",
             "_training_y",
+            "_training_x",
+            "_training_fitted",
         )
         present = [name for name in names if hasattr(self, name)]
         return {
@@ -470,6 +681,8 @@ class _GAMBase:
             "knots_",
             "_training_weights",
             "_training_y",
+            "_training_x",
+            "_training_fitted",
         )
         present = set(state["_present"])
         for name in names:
@@ -1637,14 +1850,19 @@ class _GAMBase:
         x: ArrayLike,
         y: ArrayLike,
         figsize: Optional[Tuple[int, int]] = None,
+        weights: Optional[ArrayLike] = None,
     ) -> Tuple[Any, np.ndarray]:
         r"""Generate a four-panel diagnostic plot for model validation and residual inspection.
 
-        Creates four diagnostic subplots:
-        1. Observed vs. Fitted values with a 1:1 reference line and :math:`R^2`.
-        2. Residuals vs. Fitted values checking for homoscedasticity and non-linear drift.
-        3. Normal Q-Q plot assessing residual normality.
-        4. Residual Distribution histogram with superimposed Gaussian kernel density.
+        Creates four diagnostic subplots in ``mgcv::gam.check`` order:
+        1. Normal Q-Q plot of residuals.
+        2. Residuals vs. linear predictor.
+        3. Histogram of residuals.
+        4. Response vs. fitted values with a 1:1 reference line and :math:`R^2`.
+
+        Residuals are weighted deviance residuals ``sqrt(w) * (y - mu)`` using
+        ``weights`` or stored training weights when lengths match (matching
+        :meth:`check`).
 
         Parameters
         ----------
@@ -1654,6 +1872,9 @@ class _GAMBase:
             True observed target values.
         figsize : tuple of (int, int), optional
             Figure dimension `(width, height)` in inches. Default is `(10, 9)`.
+        weights : array_like of shape (n_samples,), optional
+            Observation weights for residual diagnostics. Defaults to stored
+            training weights when their length matches ``y``.
 
         Returns
         -------
@@ -1666,7 +1887,7 @@ class _GAMBase:
         --------
         plot_decomposition : Visualize individual additive term contributions.
         """
-        return _plot_diagnostics_fn(self, x, y, figsize=figsize)
+        return _plot_diagnostics_fn(self, x, y, figsize=figsize, weights=weights)
 
     def check(
         self,

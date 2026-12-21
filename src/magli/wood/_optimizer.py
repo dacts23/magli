@@ -24,6 +24,7 @@ def _edf2_per_coef(
     hess_scale: Optional[float] = None,
     gamma: float = 1.0,
     return_vc: bool = False,
+    return_hess: bool = False,
 ):
     """mgcv's edf2: Vc = Vp + J V_rho J' + vc_scale * Vb.corr, using the analytical (rho, log phi) REML Hessian."""
     if hess_scale is None:
@@ -114,6 +115,8 @@ def _edf2_per_coef(
     Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
     Vc = Vp + J @ V_rho @ J.T + vc_scale * Vb_corr
     edf2 = np.einsum("ij,ji->i", Vc, RtR) / vc_scale
+    if return_hess:
+        return edf2, Vc, H5
     if return_vc:
         return edf2, Vc
     return edf2
@@ -782,6 +785,8 @@ def fit_wood_engine(
         "at_upper_bound": False,
         "n_starts": 0,
         "message": "fixed smoothing parameters",
+        "grad": None,
+        "hess": None,
     }
     if len(free_indices) == 0:
         best_score, best_coef, best_H_inv, best_rss, _, best_edf = _eval(
@@ -901,6 +906,7 @@ def fit_wood_engine(
         at_lower_bound = bool(np.any(opt.x <= lo + 0.1))
         at_upper_bound = bool(np.any(opt.x >= hi - 0.1))
         hessian_pd: Optional[bool] = None
+        hess_out: Optional[np.ndarray] = None
         if compute_inference:
             hess = np.zeros((n_free, n_free), dtype=float)
             step = 1e-5 * np.maximum(1.0, np.abs(opt.x))
@@ -915,6 +921,7 @@ def fit_wood_engine(
             hess = 0.5 * (hess + hess.T)
             if np.all(np.isfinite(hess)):
                 hessian_pd = bool(np.all(np.linalg.eigvalsh(hess) > 0.0))
+                hess_out = hess.copy()
         optimizer_info.update(
             {
                 "success": bool(opt.success),
@@ -926,6 +933,8 @@ def fit_wood_engine(
                 "at_upper_bound": at_upper_bound,
                 "n_starts": n_starts,
                 "message": str(opt.message),
+                "grad": np.asarray(raw_grad, dtype=float).copy(),
+                "hess": hess_out,
             }
         )
         outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-6)
@@ -1026,6 +1035,7 @@ def fit_wood_engine(
     optimizer_info["rank_deficient"] = bool(rank_H < p)
     optimizer_info["condition_number"] = condition_number
     optimizer_info["ill_conditioned"] = ill_conditioned
+    optimizer_info["hess_profile"] = optimizer_info.get("hess")
     if compute_inference:
         if optimizer_info["rank_deficient"]:
             warnings.warn(
@@ -1044,19 +1054,35 @@ def fit_wood_engine(
 
     edf2_per_coef = None
     vc_cov = None
+    hess_aug = None
     if compute_inference and method == "REML" and free_indices and scale_val > 0.0:
         # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
         try:
-            edf2_per_coef, vc_cov = _edf2_per_coef(
+            edf2_per_coef, vc_cov, hess_aug = _edf2_per_coef(
                 best_H_inv, best_coef, best_sp, pen, RtR, Vp,
                 scale_val, max(n_obs / gamma - M_p, 1.0), S_final,
                 hess_scale=best_scale, gamma=gamma, return_vc=True,
+                return_hess=True,
             )
             if edf2_per_coef.sum() > edf1_per_coef.sum():
                 edf2_per_coef = edf1_per_coef
         except (linalg.LinAlgError, ValueError):
             edf2_per_coef = None
             vc_cov = None
+            hess_aug = None
+    if (
+        compute_inference
+        and method == "REML"
+        and not free_indices
+        and not zero_scale
+        and np.isfinite(scale_val)
+        and scale_val > 0.0
+    ):
+        # mgcv 1.9.4's outer Hessian also carries the log-scale parameter, so
+        # with fixed smoothing parameters it is the 1x1 scale block df_reml/2.
+        hess_aug = np.array([[max(n_obs / gamma - M_p, 1.0) / 2.0]], dtype=float)
+    if hess_aug is not None:
+        optimizer_info["hess"] = np.asarray(hess_aug, dtype=float).copy()
     if compute_inference and coef_slices is not None:
         if constant_response or is_saturated:
             edf_per_term = [

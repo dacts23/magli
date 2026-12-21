@@ -427,67 +427,89 @@ def plot_diagnostics(
     x: ArrayLike,
     y: ArrayLike,
     figsize: Optional[Tuple[int, int]] = None,
+    weights: Optional[ArrayLike] = None,
 ) -> Tuple[Any, np.ndarray]:
-    """Generate a four-panel residual diagnostic plot for a fitted GAM."""
-    from ._base import _validate_xyw
+    """Generate a four-panel residual diagnostic plot for a fitted GAM.
+
+    Panels follow ``mgcv::gam.check`` order: normal Q-Q of residuals,
+    residuals vs. linear predictor, residual histogram, and response vs.
+    fitted values. Residuals are weighted deviance residuals
+    ``sqrt(w) * (y - mu)`` using supplied ``weights`` or stored training
+    weights when lengths match (matching ``check()``).
+    """
+    from ._base import _validate_weights, _validate_xyw
 
     plt = _import_pyplot()
     model._check_fitted()
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
 
     y_fit = model.predict(x_arr)
-    residuals = y_arr - y_fit
-    ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
-    r2 = 1.0 - float(np.sum(residuals**2)) / ss_tot if ss_tot > 0.0 else 0.0
+    if weights is not None:
+        w_arr = _validate_weights(weights, len(y_arr))
+    else:
+        stored = getattr(model, "_training_weights", None)
+        w_arr = (
+            np.asarray(stored, dtype=float)
+            if stored is not None and len(stored) == len(y_arr)
+            else None
+        )
+    raw_res = y_arr - y_fit
+    residuals = raw_res if w_arr is None else np.sqrt(w_arr) * raw_res
+    if w_arr is None:
+        ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
+        r2 = 1.0 - float(np.sum(raw_res**2)) / ss_tot if ss_tot > 0.0 else 0.0
+    else:
+        w_sum = float(np.sum(w_arr))
+        y_mean = float(np.sum(w_arr * y_arr) / w_sum) if w_sum > 0.0 else 0.0
+        ss_tot = float(np.sum(w_arr * (y_arr - y_mean) ** 2))
+        r2 = 1.0 - float(np.sum(w_arr * raw_res**2)) / ss_tot if ss_tot > 0.0 else 0.0
 
     fig, axes = plt.subplots(2, 2, figsize=figsize or (10, 9))
     axes = axes.ravel()
 
+    # 1. Normal Q-Q plot (mgcv qq.gam panel).
     ax = axes[0]
-    ax.scatter(y_fit, y_arr, alpha=0.5, edgecolors="k", s=20)
-    lims = [min(y_arr.min(), y_fit.min()), max(y_arr.max(), y_fit.max())]
-    ax.plot(lims, lims, "r--", lw=1.5, label="1:1")
-    ax.set(
-        xlabel="Fitted values",
-        ylabel="Observed values",
-        title=f"Observed vs Fitted ($R^2$={r2:.3f})",
-    )
-    ax.legend()
-
-    ax = axes[1]
-    ax.scatter(y_fit, residuals, alpha=0.5, edgecolors="k", s=20)
-    ax.axhline(0, color="r", linestyle="--", lw=1.5)
-    ax.set(xlabel="Fitted values", ylabel="Residuals", title="Residuals vs Fitted")
-
-    ax = axes[2]
     stats.probplot(residuals, dist="norm", plot=ax)
     ax.set_title("Normal Q-Q")
+    ax.set_xlabel("theoretical quantiles")
+    ax.set_ylabel("deviance residuals")
     ax.get_lines()[0].set_markerfacecolor("steelblue")
     ax.get_lines()[0].set_markeredgecolor("k")
     ax.get_lines()[0].set_alpha(0.6)
     ax.get_lines()[1].set_color("r")
 
-    ax = axes[3]
+    # 2. Residuals vs. linear predictor (mgcv gam.check panel).
+    ax = axes[1]
+    ax.scatter(y_fit, residuals, alpha=0.5, edgecolors="k", s=20)
+    ax.axhline(0, color="r", linestyle="--", lw=1.5)
+    ax.set(
+        xlabel="linear predictor",
+        ylabel="residuals",
+        title="Resids vs. linear pred.",
+    )
+
+    # 3. Histogram of residuals.
+    ax = axes[2]
     ax.hist(
         residuals,
         bins="auto",
-        density=True,
         color="steelblue",
         edgecolor="k",
         alpha=0.7,
     )
-    sigma = float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
-    if np.isfinite(sigma) and sigma > 0.0:
-        x_norm = np.linspace(residuals.min(), residuals.max(), 200)
-        ax.plot(
-            x_norm,
-            stats.norm.pdf(x_norm, 0.0, sigma),
-            "r-",
-            lw=2,
-            label="Normal approx.",
-        )
-        ax.legend()
-    ax.set(xlabel="Residuals", ylabel="Density", title="Residual Distribution")
+    ax.set(xlabel="Residuals", ylabel="Frequency", title="Histogram of residuals")
+
+    # 4. Response vs. fitted values.
+    ax = axes[3]
+    ax.scatter(y_fit, y_arr, alpha=0.5, edgecolors="k", s=20)
+    lims = [min(y_arr.min(), y_fit.min()), max(y_arr.max(), y_fit.max())]
+    ax.plot(lims, lims, "r--", lw=1.5, label="1:1")
+    ax.set(
+        xlabel="Fitted Values",
+        ylabel="Response",
+        title=f"Response vs. Fitted Values ($R^2$={r2:.3f})",
+    )
+    ax.legend()
 
     fig.suptitle(model._diagnostics_title(), fontsize=12, fontweight="bold")
     fig.tight_layout(rect=[0, 0.03, 1, 0.97])

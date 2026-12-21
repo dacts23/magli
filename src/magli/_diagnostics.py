@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
+from scipy.linalg import solve_triangular
 from scipy.spatial import cKDTree
 
 
@@ -174,7 +175,76 @@ def check_basis_dim(
             }
         )
 
+    stats = getattr(model, "statistics_", {}) or {}
+    method = stats.get("method")
+    if method is None:
+        method = "REML" if getattr(model, "_scale_is_var", False) else "GCV"
+    opt = stats.get("optimizer") or {}
+    diag_lines: List[str] = []
+    if opt:
+        opt_name = "L-BFGS-B"
+        if int(opt.get("nit", 0)) == 0 and int(opt.get("n_starts", 0)) == 0:
+            opt_name = "none"
+        diag_lines.append(f"Method: {method}   Optimizer: {opt_name}")
+        msg = str(opt.get("message", ""))
+        if int(opt.get("n_starts", 0)) == 0 or msg in (
+            "fixed smoothing parameters",
+            "smoothing parameters supplied",
+        ):
+            diag_lines.append("Model required no smoothing parameter selection")
+        else:
+            if opt.get("success", True):
+                diag_lines.append(
+                    f"full convergence after {int(opt.get('nit', 0))} iterations."
+                )
+            else:
+                diag_lines.append(
+                    f"did not converge after {int(opt.get('nit', 0))} iterations: {msg}"
+                )
+            grad = opt.get("grad")
+            if grad is not None and np.asarray(grad).size:
+                g = np.asarray(grad, dtype=float).ravel()
+                diag_lines.append(
+                    f"Gradient range [{np.min(g):.6g}, {np.max(g):.6g}]"
+                )
+            else:
+                diag_lines.append(
+                    f"Gradient norm {float(opt.get('grad_norm', 0.0)):.6g}"
+                )
+            scale_disp = float(stats.get("scale", float("nan")))
+            if not getattr(model, "_scale_is_var", False):
+                scale_disp = scale_disp * scale_disp
+            score_disp = float(stats.get("score", float("nan")))
+            diag_lines.append(
+                f"(score {score_disp:.6g} & scale {scale_disp:.6g})."
+            )
+            hess = opt.get("hess")
+            if hess is not None and np.asarray(hess).size:
+                ev = np.linalg.eigvalsh(np.asarray(hess, dtype=float))
+                if ev.size and float(np.min(ev)) > 0.0:
+                    diag_lines.append(
+                        f"Hessian positive definite, eigenvalue range "
+                        f"[{np.min(ev):.6g},{np.max(ev):.6g}]."
+                    )
+                else:
+                    diag_lines.append(
+                        f"Hessian was not positive definite, eigenvalue range "
+                        f"[{np.min(ev):.6g},{np.max(ev):.6g}]."
+                    )
+            elif opt.get("hessian_positive_definite") is True:
+                diag_lines.append("Hessian positive definite.")
+            elif opt.get("hessian_positive_definite") is False:
+                diag_lines.append("Hessian was not positive definite.")
+        rank = int(opt.get("rank", len(model.coef_)))
+        diag_lines.append(f"Model rank = {rank} / {len(model.coef_)}")
+    else:
+        diag_lines.append(f"Method: {method}   Optimizer: gridsearch")
+        diag_lines.append("Model required no smoothing parameter selection")
+        diag_lines.append(f"Model rank = {len(model.coef_)} / {len(model.coef_)}")
+
     lines = [
+        *diag_lines,
+        "",
         "Basis dimension (k) checking results. Low p-value (k-index < 1) may",
         "indicate that k is too low, especially if edf is close to k'.",
         "",
@@ -186,7 +256,7 @@ def check_basis_dim(
         lines.append(f"{row['term']:9s} {row['k_prime']:3d} {row['edf']:5.2f} {ki} {pv}")
 
     if plot:
-        model.plot_diagnostics(x_arr, y_arr)
+        model.plot_diagnostics(x_arr, y_arr, weights=w_arr)
 
     return {
         "terms": rows,
@@ -194,7 +264,154 @@ def check_basis_dim(
         "edf": [r["edf"] for r in rows],
         "k_index": [r["k_index"] for r in rows],
         "p_value": [r["p_value"] for r in rows],
+        "method": method,
+        "optimizer": dict(opt) if opt else None,
+        "rank": int(opt.get("rank", len(model.coef_))) if opt else len(model.coef_),
+        "n": int(len(y_arr)),
         "summary": "\n".join(lines),
+    }
+
+
+class _ConcurvityResult(np.ndarray):
+    """Concurvity matrix with mgcv-style row and column labels."""
+
+    rows: Tuple[str, ...]
+    columns: List[str]
+
+    def __new__(cls, arr: np.ndarray, labels: List[str]):
+        obj = np.asarray(arr, dtype=float).view(cls)
+        obj.rows = ("worst", "observed", "estimate")
+        obj.columns = list(labels)
+        return obj
+
+    def __array_finalize__(self, obj: Any) -> None:
+        if obj is None:
+            return
+        self.rows = getattr(obj, "rows", ("worst", "observed", "estimate"))
+        self.columns = getattr(obj, "columns", None)
+
+
+def _concurvity_measures(
+    Xi: np.ndarray, Xj: np.ndarray, beta: np.ndarray
+) -> Tuple[float, float, float]:
+    _, R2 = np.linalg.qr(np.column_stack([Xi, Xj]), mode="reduced")
+    r = Xi.shape[1]
+    R_rest = R2[:, r:]
+    if R_rest.shape[1] == 0:
+        return 0.0, float("nan"), float("nan")
+    Rt = np.linalg.qr(R_rest, mode="reduced")[1]
+    try:
+        A = solve_triangular(
+            Rt.T, R_rest[:r, :].T, lower=True, check_finite=False
+        )
+        sv = np.linalg.svd(A, compute_uv=False)
+        worst = float(sv[0] ** 2) if sv.size else 0.0
+    except (ValueError, np.linalg.LinAlgError):
+        worst = float("nan")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        denom_obs = float(np.sum((Rt @ beta) ** 2))
+        observed = (
+            float(np.sum((R_rest[:r, :] @ beta) ** 2) / denom_obs)
+            if denom_obs > 0.0
+            else float("nan")
+        )
+        denom_est = float(np.sum(R_rest**2))
+        estimate = (
+            float(np.sum(R_rest[:r, :] ** 2) / denom_est)
+            if denom_est > 0.0
+            else float("nan")
+        )
+    return worst, observed, estimate
+
+
+def concurvity(model: Any, full: bool = True) -> Any:
+    """Compute mgcv-style concurvity for smooth terms.
+
+    Uses the training model matrix in mgcv coefficient order (intercept,
+    parametric terms, then smooths). ``full=True`` returns a 3 x n_groups
+    matrix with rows ``worst``, ``observed``, and ``estimate``; ``full=False``
+    returns a dict of the three pairwise matrices. As in mgcv 1.9.4, the
+    ``para`` column covers the first model-matrix column (the intercept when
+    present), and models without smooth terms raise ``ValueError``.
+    """
+    model._check_fitted()
+    if getattr(model, "_training_x", None) is None:
+        raise RuntimeError("Training covariates are not available.")
+    x_arr = model._reshape_x(model._training_x)
+    Xfull = model._build_model_matrix(x_arr)
+    coef = np.asarray(model.coef_, dtype=float)
+    blocks: List[np.ndarray] = []
+    coef_blocks: List[np.ndarray] = []
+    smooth_groups: List[Tuple[int, int, str]] = []
+    col = 0
+    if model.fit_intercept:
+        blocks.append(Xfull[:, -1:])
+        coef_blocks.append(coef[-1:])
+        col = 1
+    smooth_flags = []
+    for term in model._terms:
+        tname = term.__class__.__name__
+        smooth_flags.append("SplineTerm" in tname or "TensorTerm" in tname)
+    for j, term in enumerate(model._terms):
+        if smooth_flags[j]:
+            continue
+        s0, s1 = model._coef_slices[j]
+        q = s1 - s0
+        blocks.append(Xfull[:, s0:s1])
+        coef_blocks.append(coef[s0:s1])
+        col += q
+    for j, term in enumerate(model._terms):
+        if not smooth_flags[j]:
+            continue
+        s0, s1 = model._coef_slices[j]
+        q = s1 - s0
+        smooth_groups.append((col, col + q, model._term_label(term)))
+        blocks.append(Xfull[:, s0:s1])
+        coef_blocks.append(coef[s0:s1])
+        col += q
+    if not smooth_groups:
+        raise ValueError("nothing to do for this model (no smooth terms)")
+    X = np.column_stack(blocks) if blocks else Xfull
+    coef_mg = np.concatenate(coef_blocks) if coef_blocks else np.zeros(0)
+    groups: List[Tuple[int, int, str]] = list(smooth_groups)
+    if min(st[0] for st in smooth_groups) > 0:
+        # mgcv 1.9.4 prepends start=1 then computes stop=min(start)-1=0, so its
+        # "para" group selects only the first model-matrix column.
+        groups = [(0, 1, "para")] + groups
+    if np.any(~np.isfinite(X)):
+        X = X[np.all(np.isfinite(X), axis=1)]
+    _, Rfull = np.linalg.qr(X, mode="reduced")
+    if Rfull.shape[0] < X.shape[1]:
+        Rfull = np.vstack(
+            [Rfull, np.zeros((X.shape[1] - Rfull.shape[0], X.shape[1]))]
+        )
+    labels = [g[2] for g in groups]
+    m = len(groups)
+    if full:
+        out = np.zeros((3, m), dtype=float)
+        all_cols = np.arange(X.shape[1])
+        for i, (s0, s1, _) in enumerate(groups):
+            cols = np.arange(s0, s1)
+            other = np.setdiff1d(all_cols, cols)
+            beta = coef_mg[s0:s1]
+            out[:, i] = _concurvity_measures(Rfull[:, other], Rfull[:, cols], beta)
+        return _ConcurvityResult(out, labels)
+    measures = [np.ones((m, m), dtype=float) for _ in range(3)]
+    for i, (s0_i, s1_i, _) in enumerate(groups):
+        Xi = Rfull[:, s0_i:s1_i]
+        for j, (s0_j, s1_j, _) in enumerate(groups):
+            if i == j:
+                continue
+            Xj = Rfull[:, s0_j:s1_j]
+            beta = coef_mg[s0_j:s1_j]
+            w, o, e = _concurvity_measures(Xi, Xj, beta)
+            measures[0][i, j] = w
+            measures[1][i, j] = o
+            measures[2][i, j] = e
+    return {
+        "worst": measures[0],
+        "observed": measures[1],
+        "estimate": measures[2],
     }
 
 

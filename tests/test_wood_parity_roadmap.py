@@ -2409,3 +2409,237 @@ def test_predict_api_expansion_vc_and_options_vs_mgcv():
         _, se_f = mf.predict(X[:5, :1], se_fit=True, unconditional=True)
     _, se_f0 = mf.predict(X[:5, :1], se_fit=True)
     assert np.allclose(se_f, se_f0)
+
+
+def test_accessors_diagnostics_and_sp_vcov_vs_mgcv():
+    rng = np.random.default_rng(38)
+    n = 100
+    x0 = rng.uniform(size=n)
+    x1 = rng.uniform(size=n)
+    z = rng.normal(size=n)
+    g = np.tile(["a", "b", "c"], 34)[:n]
+    gi = np.unique(g, return_inverse=True)[1]
+    y = (
+        2.0 * np.sin(2.0 * np.pi * x0)
+        + 1.5 * np.sin(2.0 * np.pi * x1)
+        + 0.5 * z
+        + np.array([0.0, 0.7, -0.4])[gi]
+        + rng.normal(0.0, 0.2, n)
+    )
+    w = rng.uniform(0.5, 2.0, n)
+    X = np.empty((n, 4), dtype=object)
+    X[:, 0] = x0
+    X[:, 1] = x1
+    X[:, 2] = g
+    X[:, 3] = z
+    r = run_r(
+        """
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1,
+                        g = factor(payload$g), z = payload$z,
+                        y = payload$y, w = payload$w)
+        m <- gam(y ~ s(x0, bs = "cr", k = 6) + s(x1, bs = "cr", k = 6) +
+                   z + g, data = d, weights = w, method = "REML")
+        cc <- concurvity(m)
+        cc2 <- concurvity(m, full = FALSE)
+        mf <- gam(y ~ s(x0, bs = "cr", k = 6, sp = 1), data = d,
+                  weights = w, method = "REML")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)),
+          resid = as.numeric(residuals(m)),
+          resp = as.numeric(residuals(m, type = "response")),
+          work = as.numeric(residuals(m, type = "working")),
+          pear = as.numeric(residuals(m, type = "pearson")),
+          scaled = as.numeric(residuals(m, type = "scaled.pearson")),
+          dev = deviance(m), nobs = nobs(m), dfres = df.residual(m),
+          hat = as.numeric(m$hat), cooks = as.numeric(cooks.distance(m)),
+          Vp = unname(vcov(m)), Ve = unname(vcov(m, freq = TRUE)),
+          Vc = unname(vcov(m, unconditional = TRUE)),
+          Vd = unname(vcov(m, dispersion = 2.5)),
+          Vs = unname(vcov(m, sandwich = TRUE)),
+          Vsf = unname(vcov(m, sandwich = TRUE, freq = TRUE)),
+          X = unname(model.matrix(m)),
+          cc = unname(cc), cc_cols = colnames(cc),
+          ccw = unname(cc2$worst), cco = unname(cc2$observed),
+          cce = unname(cc2$estimate),
+          spvcov = unname(sp.vcov(m)), spvcov0 = unname(sp.vcov(m, reg = 0)),
+          spvcov_fixed = unname(sp.vcov(mf)),
+          hess = unname(m$outer.info$hess)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": x0, "x1": x1, "g": g, "z": z, "y": y, "w": w},
+    )
+    import warnings as _warnings
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m = GAMCore(
+            "s(0,bs='cr',k=6)+s(1,bs='cr',k=6)+l(3)+f(2,coding='dummy')",
+            method="REML",
+        ).fit(X, y, weights=w)
+        mf = GAMCore("s(0,bs='cr',k=6,sp=1.0)", method="REML").fit(
+            x0.reshape(-1, 1), y, weights=w
+        )
+
+    assert np.allclose(m.fitted(), np.asarray(r["fit"]), atol=1e-5)
+    assert np.allclose(m.residuals(), np.asarray(r["resid"]), atol=1e-5)
+    assert np.allclose(m.residuals("response"), np.asarray(r["resp"]), atol=1e-5)
+    assert np.allclose(m.residuals("working"), np.asarray(r["work"]), atol=1e-5)
+    assert np.allclose(m.residuals("pearson"), np.asarray(r["pear"]), atol=1e-5)
+    assert np.allclose(m.residuals("scaled.pearson"), np.asarray(r["scaled"]), atol=1e-4)
+    assert np.isclose(m.deviance(), r["dev"], rtol=1e-6)
+    assert m.nobs() == r["nobs"]
+    assert np.isclose(m.df_residual(), r["dfres"], atol=1e-4)
+    assert np.allclose(m.influence(), np.asarray(r["hat"]), atol=1e-5)
+    assert np.allclose(m.cooks_distance(), np.asarray(r["cooks"]), atol=1e-5)
+
+    # Coefficient order permutation: mgcv [intercept, l, f, smooths] vs
+    # magli [smooths, l, f, intercept].
+    perm = [13, 10, 11, 12, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    for key, vc in (
+        ("Vp", m.vcov()),
+        ("Ve", m.vcov(freq=True)),
+        ("Vc", m.vcov(unconditional=True)),
+        ("Vd", m.vcov(dispersion=2.5)),
+        ("Vs", m.vcov(sandwich=True)),
+        ("Vsf", m.vcov(sandwich=True, freq=True)),
+    ):
+        rr = np.asarray(r[key]).reshape(vc.shape, order="F")
+        assert np.allclose(vc[np.ix_(perm, perm)], rr, atol=1e-4)
+    Xmm = m.model_matrix()
+    assert Xmm.shape == (n, 14)
+    assert np.allclose(
+        Xmm[:, perm], np.asarray(r["X"]).reshape(n, 14, order="F"), atol=1e-10
+    )
+    assert np.allclose(Xmm @ m.coef_, m.predict(X), atol=1e-10)
+
+    # Concurvity full and pairwise matrices match mgcv 1.9.4.
+    cc = m.concurvity()
+    assert cc.shape == (3, 3)
+    assert tuple(cc.rows) == ("worst", "observed", "estimate")
+    assert list(cc.columns) == ["para", "s(0)", "s(1)"]
+    assert np.allclose(cc, np.asarray(r["cc"]), atol=1e-4)
+    ccf = m.concurvity(full=False)
+    for key, rkey in (
+        ("worst", "ccw"),
+        ("observed", "cco"),
+        ("estimate", "cce"),
+    ):
+        rr = np.asarray(r[rkey]).reshape(3, 3, order="F")
+        assert np.allclose(ccf[key], rr, atol=1e-4)
+
+    # sp.vcov matches mgcv 1.9.4 (including the final log-scale block).
+    assert m.statistics_["optimizer"]["hess"] is not None
+    assert np.allclose(
+        m.statistics_["optimizer"]["hess"],
+        np.asarray(r["hess"]).reshape(3, 3, order="F"),
+        atol=1e-4,
+    )
+    sv = m.sp_vcov()
+    assert sv.shape == (3, 3)
+    assert np.allclose(sv, np.asarray(r["spvcov"]).reshape(3, 3, order="F"), atol=1e-4)
+    assert np.allclose(
+        m.sp_vcov(reg=0.0),
+        np.asarray(r["spvcov0"]).reshape(3, 3, order="F"),
+        atol=1e-4,
+    )
+    sv_fixed = mf.sp_vcov()
+    assert sv_fixed.shape == (1, 1)
+    assert np.allclose(sv_fixed.ravel(), np.asarray(r["spvcov_fixed"]), rtol=1e-5)
+
+    # check() summary now carries gam.check-style convergence diagnostics.
+    chk = m.check(X, y, n_rep=20, seed=0)
+    summary = chk["summary"]
+    assert "Method: REML" in summary and "Optimizer:" in summary
+    assert "full convergence" in summary
+    assert "Gradient range" in summary and "Hessian positive definite" in summary
+    assert "Model rank = 14 / 14" in summary
+    assert "Basis dimension (k) checking results" in summary
+    assert chk["method"] == "REML"
+    assert chk["rank"] == 14
+
+    # plot_diagnostics uses weighted residuals and mgcv gam.check panel order.
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = m.plot_diagnostics(X, y)
+    assert axes[0].get_title() == "Normal Q-Q"
+    assert axes[1].get_title() == "Resids vs. linear pred."
+    assert axes[1].get_xlabel() == "linear predictor"
+    assert axes[1].get_ylabel() == "residuals"
+    assert axes[2].get_title() == "Histogram of residuals"
+    assert "Response vs. Fitted Values" in axes[3].get_title()
+    assert np.allclose(
+        axes[1].collections[0].get_offsets()[:, 1],
+        np.sqrt(w) * (y - m.fitted()),
+        atol=1e-10,
+    )
+    plt.close(fig)
+    fig2, _ = m.plot_diagnostics(X, y, weights=np.ones(n))
+    plt.close(fig2)
+
+
+def test_accessors_zero_weights_and_eilers_vs_mgcv():
+    rng = np.random.default_rng(39)
+    n = 70
+    x0 = rng.uniform(size=n)
+    x1 = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x0) + 0.8 * np.cos(2.0 * np.pi * x1) + rng.normal(0.0, 0.15, n)
+    w = np.ones(n)
+    w[:6] = 0.0
+    X = np.column_stack([x0, x1])
+    r = run_r(
+        """
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1, y = payload$y, w = payload$w)
+        m <- gam(y ~ s(x0, bs = "cr", k = 6) + s(x1, bs = "cr", k = 6),
+                 data = d, weights = w, method = "REML")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), work = as.numeric(residuals(m, type = "working")),
+          resp = as.numeric(residuals(m, type = "response")),
+          devres = as.numeric(residuals(m)),
+          nobs = nobs(m), dfres = df.residual(m), dev = deviance(m),
+          hat = as.numeric(m$hat), cooks = as.numeric(cooks.distance(m)),
+          Vp = unname(vcov(m))
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": x0, "x1": x1, "y": y, "w": w},
+    )
+    import warnings as _warnings
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m = GAMCore("s(0,bs='cr',k=6)+s(1,bs='cr',k=6)", method="REML").fit(
+            X, y, weights=w
+        )
+    def _num(v):
+        if isinstance(v, list):
+            return np.array([np.nan if x in ("NA", None) else float(x) for x in v])
+        return np.nan if v in ("NA", None) else float(v)
+
+    assert np.allclose(m.fitted(), _num(r["fit"]), atol=1e-5)
+    assert np.all(np.isnan(m.residuals("working")[:6]))
+    assert np.allclose(m.residuals("working")[6:], _num(r["work"])[6:], atol=1e-5)
+    assert np.allclose(m.residuals("response"), _num(r["resp"]), atol=1e-5)
+    assert np.allclose(m.residuals(), _num(r["devres"]), atol=1e-5)
+    assert m.nobs() == r["nobs"]
+    assert np.isclose(m.df_residual(), r["dfres"], atol=1e-4)
+    assert np.isclose(m.deviance(), r["dev"], rtol=1e-6)
+    assert np.allclose(m.influence(), np.asarray(r["hat"]), atol=1e-5)
+    assert np.allclose(m.cooks_distance(), np.asarray(r["cooks"]), atol=1e-5)
+
+    # Eilers backend exposes the same accessor surface.
+    from magli.eilers import GAMCore as EilersCore
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        me = EilersCore("s(0,k=6)+s(1,k=6)").fit(X, y, weights=w)
+    assert me.fitted().shape == (n,)
+    assert me.residuals().shape == (n,)
+    assert np.allclose(me.residuals("working")[:6], np.nan, equal_nan=True)
+    assert me.influence().shape == (n,)
+    assert me.cooks_distance().shape == (n,)
+    assert me.nobs() == int(np.sum(w > 0))
+    assert me.vcov().shape == (len(me.coef_), len(me.coef_))
+    assert me.sp_vcov() is None
+    assert me.concurvity().shape[0] == 3

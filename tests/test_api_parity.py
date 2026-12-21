@@ -943,7 +943,7 @@ def test_audit_object_complex_diag_r2_and_lingam_predict():
         y_fit = m.predict(x)
         expected_r2 = 1.0 - float(np.sum((y_bad - y_fit) ** 2)) / float(np.sum((y_bad - y_bad.mean()) ** 2))
         fig, axes = m.plot_diagnostics(x, y_bad)
-        title = axes[0].get_title()
+        title = axes[3].get_title()
         plt.close(fig)
         assert f"$R^2$={expected_r2:.3f}" in title
 
