@@ -617,6 +617,40 @@ def test_audit12_eilers_gridsearch_fallback_and_dedup():
     assert len(combos_empty) == 1
 
 
+def test_audit13_eilers_constrained_gridsearch_fallback():
+    """Verify Fixes 4 and 5: guarded Cholesky + SVD fallback in shape-constrained gridsearch."""
+    rng = np.random.default_rng(7)
+    n = 80
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1_base = rng.uniform(1.0, 2.0, n)
+    y_col = 2.0 * x0 + 0.5 * x1_base + rng.normal(0.0, 0.05, n)
+
+    for scale in (1e8, 1e12):
+        X_col = np.column_stack([x0, x1_base * scale, x1_base * scale])
+        m_gs = GAMCore("s(0, n_splines=10, constraint='mono_inc') + l(1) + l(2)").gridsearch(
+            X_col, y_col, lam=[1e-3, 0.1, 100.0]
+        )
+        m_fit = GAMCore(
+            f"s(0, n_splines=10, lam={m_gs._terms[0].lam}, constraint='mono_inc') + l(1) + l(2)"
+        ).fit(X_col, y_col)
+        assert np.allclose(m_gs.predict(X_col), m_fit.predict(X_col), atol=1e-8)
+        assert np.isclose(m_gs.edf_, m_fit.edf_, atol=1e-8)
+        assert np.isclose(m_gs.statistics_["GCV"], m_fit.statistics_["GCV"], atol=1e-8)
+        grid = np.linspace(0.0, 1.0, 100)
+        pdep = m_gs.partial_dependence(0, grid)
+        assert np.all(np.diff(pdep) >= -1e-6)
+
+    x_lin = np.linspace(0.0, 1.0, n)
+    y_inc = 2.0 * x_lin + 1.0 + rng.normal(0.0, 0.2, n)
+    m_small = LinGAM(n_splines=10, lam=0.01, constraint="mono_inc").fit(x_lin, y_inc)
+    m_huge = LinGAM(n_splines=10, lam=1e14, constraint="mono_inc").fit(x_lin, y_inc)
+    m_gs_lin = LinGAM(n_splines=10, constraint="mono_inc").gridsearch(x_lin, y_inc, lam=[0.01, 1e14])
+    assert m_huge.statistics_["GCV"] < m_small.statistics_["GCV"]
+    assert m_gs_lin.lam == 1e14
+    assert np.allclose(m_gs_lin.predict(x_lin), m_huge.predict(x_lin), atol=1e-6)
+    assert np.isclose(m_gs_lin.edf_, m_huge.edf_, atol=1e-6)
+
+
 
 
 

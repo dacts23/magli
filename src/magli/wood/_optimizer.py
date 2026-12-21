@@ -705,6 +705,7 @@ def fit_wood_engine(
     coef_slices: Optional[List[Tuple[int, int]]] = None,
     weights: Optional[np.ndarray] = None,
     compute_inference: bool = True,
+    sp_opt: Optional[List[float]] = None,
 ) -> Dict[str, Any]:
     """Fit GAM using Wood (2011) REML or GCV criteria and compute full statistics."""
     n, p = X.shape
@@ -763,6 +764,23 @@ def fit_wood_engine(
         )
         best_scale = best_rss / max(n_obs - best_edf, 1)
         best_sp = sp_vals
+    elif (
+        sp_opt is not None
+        and len(sp_opt) == n_pens
+        and all(
+            sp_opt[idx] is not None and np.isfinite(sp_opt[idx]) and sp_opt[idx] > 0.0
+            for idx in free_indices
+        )
+    ):
+        rho_opt = np.log(
+            np.array([sp_opt[idx] / w_scale for idx in free_indices], dtype=float)
+        )
+        best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
+            rho_opt, compute_details=True
+        )
+        best_sp = list(sp_vals)
+        for idx in free_indices:
+            best_sp[idx] = float(sp_opt[idx] / w_scale)
     else:
         n_free = len(free_indices)
         rho_init = _init_rho(RtR, pen_bounds, pen_sub, n_pens, free_indices, p)
@@ -783,6 +801,7 @@ def fit_wood_engine(
             bounds=rho_bounds,
             options={"ftol": 1e-14, "gtol": 1e-10},
         )
+        hit_lo_descending = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
         # Skip restart when REML cleanly converges to the upper bound (noise/linear smooths).
         needs_restart = (
             not opt.success
@@ -792,9 +811,14 @@ def fit_wood_engine(
         )
         if needs_restart:
             center = np.where((lo == -15.0) & (hi == 25.0), 0.0, rho_init)
+            if np.any(hit_lo_descending):
+                lo = np.where(hit_lo_descending, np.maximum(-150.0, lo - 30.0), lo)
+                rho_bounds = list(zip(lo.tolist(), hi.tolist()))
             candidates = [
                 np.clip(center + v, lo, hi) for v in (-8.0, -4.0, 0.0, 4.0, 8.0)
             ]
+            if np.any(hit_lo_descending):
+                candidates.append(np.clip(opt.x, lo, hi))
             r_grid = min(candidates, key=lambda r: _eval(r)[0])
             opt2 = optimize.minimize(
                 lambda r: _eval(r, compute_grad=True),

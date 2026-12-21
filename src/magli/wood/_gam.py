@@ -119,13 +119,16 @@ class GAMCore(_GAMBase):
         y_arr: np.ndarray,
         w_arr: Optional[np.ndarray],
         compute_inference: bool = True,
+        clear_cache: bool = True,
+        sp_opt: Optional[List[float]] = None,
     ) -> "GAMCore":
         self._compute_coef_slices()
         X = self._build_model_matrix(x_arr)
-        for term in self._terms:
-            if hasattr(term, "_cached_X"):
-                term._cached_X = None
-                term._cached_cols = None
+        if clear_cache:
+            for term in self._terms:
+                if hasattr(term, "_cached_X"):
+                    term._cached_X = None
+                    term._cached_cols = None
         self._design_matrix_ = X if self._store_design_matrix else None
         p = X.shape[1]
 
@@ -163,6 +166,7 @@ class GAMCore(_GAMBase):
             coef_slices=self._coef_slices,
             weights=w_arr,
             compute_inference=compute_inference,
+            sp_opt=sp_opt,
         )
 
         self.coef_ = fit_res["coef"]
@@ -364,7 +368,9 @@ class GAMCore(_GAMBase):
                 cand_model.n_features_in_ = n_features
                 cand_model._terms = cand_terms
                 cand_model._term_configs = configs_copy
-                cand_model._fit_compiled(x_arr, y_arr, w_arr, compute_inference=False)
+                cand_model._fit_compiled(
+                    x_arr, y_arr, w_arr, compute_inference=False, clear_cache=False
+                )
                 if best_model is None or cand_model.statistics_["GCV"] < best_gcv:
                     best_gcv = cand_model.statistics_["GCV"]
                     best_model = cand_model
@@ -373,7 +379,14 @@ class GAMCore(_GAMBase):
                 continue
 
         if best_model is not None:
-            best_model._fit_compiled(x_arr, y_arr, w_arr, compute_inference=True)
+            best_model._fit_compiled(
+                x_arr,
+                y_arr,
+                w_arr,
+                compute_inference=True,
+                clear_cache=True,
+                sp_opt=best_model.statistics_["sp"],
+            )
             self.gamma = gamma
             self._adopt_fit(best_model)
             return self

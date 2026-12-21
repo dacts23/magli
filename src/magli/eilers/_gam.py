@@ -620,31 +620,9 @@ class GAMCore(_GAMBase):
                     )
                 else:
                     np.add(RtR, P_buf, out=B_buf)
-                    # shortcut: fixed 1e-8 jitter matches _pirls_factors/pygam on standard scales; scale with diag(RtR) if dropping strict pygam parity.
-                    B_buf.flat[:: m + 1] += 1e-8
-                    diag_B = np.diag(B_buf).copy()
                     try:
-                        c_chol, lower = cho_factor(
-                            B_buf, overwrite_a=True, check_finite=False
-                        )
-                        if np.any(
-                            np.diag(c_chol) ** 2
-                            <= 1e-12 * np.maximum(diag_B, np.finfo(float).tiny)
-                        ):
-                            raise np.linalg.LinAlgError(
-                                "Numerically rank-deficient normal matrix."
-                            )
-                        coef = cho_solve(
-                            (c_chol, lower), Rt_qty, check_finite=False
-                        )
-                        Z_Rt = solve_triangular(
-                            c_chol,
-                            R.T,
-                            lower=lower,
-                            trans="N" if lower else "T",
-                            check_finite=False,
-                        )
-                        edf = float(np.sum(Z_Rt**2))
+                        coef, c_chol, lower = _chol_solve_guarded(B_buf, Rt_qty)
+                        edf = _chol_edf(c_chol, lower, R)
                     except np.linalg.LinAlgError:
                         U1_fb, B_q_fb, _ = _pirls_factors(R, P_buf)
                         coef = B_q_fb @ qty
@@ -714,6 +692,33 @@ class GAMCore(_GAMBase):
             figsize=figsize,
             feature_names=feature_names,
         )
+
+
+def _chol_solve_guarded(
+    B_buf: np.ndarray, Rt_qty: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray, bool]:
+    """Factor B_buf with jitter + pivot guard and solve B_buf @ coef = Rt_qty."""
+    m = B_buf.shape[0]
+    # shortcut: fixed 1e-8 jitter matches _pirls_factors/pygam on standard scales; scale with diag(RtR) if dropping strict pygam parity.
+    B_buf.flat[:: m + 1] += 1e-8
+    diag_B = np.diag(B_buf).copy()
+    c_chol, lower = cho_factor(B_buf, overwrite_a=True, check_finite=False)
+    if np.any(
+        np.diag(c_chol) ** 2 <= 1e-12 * np.maximum(diag_B, np.finfo(float).tiny)
+    ):
+        raise np.linalg.LinAlgError("Numerically rank-deficient normal matrix.")
+    coef = cho_solve((c_chol, lower), Rt_qty, check_finite=False)
+    if not np.all(np.isfinite(coef)):
+        raise np.linalg.LinAlgError("Non-finite Cholesky solution.")
+    return coef, c_chol, lower
+
+
+def _chol_edf(c_chol: np.ndarray, lower: bool, R: np.ndarray) -> float:
+    """Compute EDF = tr((R^T R + P)^{-1} R^T R) from Cholesky factor."""
+    Z_Rt = solve_triangular(
+        c_chol, R.T, lower=lower, trans="N" if lower else "T", check_finite=False
+    )
+    return float(np.sum(Z_Rt**2))
 
 
 def _constrained_converged(
@@ -786,24 +791,12 @@ def _solve_constrained_grid(
             for t, (s, e) in zip(terms, coef_slices):
                 if isinstance(t, _SplineTerm) and t.has_shape_constraint:
                     B_buf[s:e, s:e] += t.build_constraint_penalty(coef[s:e], weight_scale=weight_scale)
-            # shortcut: fixed 1e-8 jitter matches _pirls_factors/pygam on standard scales.
-            B_buf.flat[:: m + 1] += 1e-8
-            c_chol, lower = cho_factor(B_buf, overwrite_a=True, check_finite=False)
-            coef_new = cho_solve((c_chol, lower), Rt_qty, check_finite=False)
-            if not np.all(np.isfinite(coef_new)):
-                raise np.linalg.LinAlgError("Non-finite constrained solution.")
+            coef_new, c_chol, lower = _chol_solve_guarded(B_buf, Rt_qty)
             if _constrained_converged(coef, coef_new, tol):
                 coef = coef_new
                 break
             coef = coef_new
-        Z_Rt = solve_triangular(
-            c_chol,
-            R.T,
-            lower=lower,
-            trans="N" if lower else "T",
-            check_finite=False,
-        )
-        return coef, float(np.sum(Z_Rt**2))
+        return coef, _chol_edf(c_chol, lower, R)
     except np.linalg.LinAlgError:
         coef_fb, U1_fb, _, _ = _solve_constrained(
             R, qty, P, terms, coef_slices, fit_intercept,

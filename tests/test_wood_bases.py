@@ -868,6 +868,93 @@ def test_cs_canonical_null_space_shrinkage():
     assert np.allclose(ev_cs[2:], ev_cr[2:], rtol=1e-12)
 
 
+def test_audit13_wood_fixes(monkeypatch):
+    """Verify Fixes 1, 2, 3, and 6: wide rho bounds, QR re-test, no-intercept RE constraint, and gridsearch reuse."""
+    from scipy import optimize
+
+    rng = np.random.default_rng(42)
+    n = 120
+    x0 = rng.uniform(0.0, 1.0, n)
+    g1 = rng.integers(0, 6, n).astype(float)
+    g2 = rng.integers(0, 5, n).astype(float)
+    b1_big = np.array([-2.0, -1.0, 0.0, 0.5, 1.0, 1.5]) * 1e4
+    b1_mod = np.array([-2.0, -1.0, 0.0, 0.5, 1.0, 1.5])
+    b2_mod = np.array([-0.5, -0.2, 0.0, 0.3, 0.6])
+    X = np.column_stack([x0, g1, g2])
+
+    # Fix 1: strong RE does not hit -15 lower bound wall
+    y_big = np.sin(2.0 * np.pi * x0) + b1_big[g1.astype(int)] + b2_mod[g2.astype(int)] + rng.normal(0.0, 0.2, n)
+    m1 = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re') + s(2, bs='re')", method="REML").fit(X, y_big)
+    assert m1.statistics_["sp"][1] < 1e-8
+    assert m1.statistics_["f_stat_per_term"][2] > 50.0
+    assert m1.statistics_["p_values_per_term"][2] < 1e-10
+
+    # Fix 2: two RE terms with tiny sp=1e-16 do not silently return F=0, p=1
+    y_mod = np.sin(2.0 * np.pi * x0) + b1_mod[g1.astype(int)] + b2_mod[g2.astype(int)] + rng.normal(0.0, 0.2, n)
+    m2 = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re', sp=1e-16) + s(2, bs='re')", method="REML").fit(X, y_mod)
+    assert m2.statistics_["f_stat_per_term"][2] > 50.0
+    assert m2.statistics_["p_values_per_term"][2] < 1e-10
+
+    # Fix 3: fit_intercept=False with constant-spanning bs='re' constrains smooths
+    y_c = 3.0 + b1_mod[g1.astype(int)] + np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.2, n)
+    X_re_s = np.column_stack([g1, x0])
+    X_s_re = np.column_stack([x0, g1])
+    m3_a = GAMCore("s(0, bs='re') + s(1, k=8, bs='cr')", fit_intercept=False).fit(X_re_s, y_c)
+    m3_b = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re')", fit_intercept=False).fit(X_s_re, y_c)
+    assert m3_a._terms[1].absorb_cons is True
+    assert m3_b._terms[0].absorb_cons is True
+    assert len(m3_a.coef_) == 13
+    assert len(m3_b.coef_) == 13
+    assert np.allclose(m3_a.predict(X_re_s), m3_b.predict(X_s_re), atol=1e-8)
+    assert np.isclose(m3_a.edf_, m3_b.edf_, atol=1e-6)
+    assert np.isclose(m3_a.statistics_["score"], m3_b.statistics_["score"], atol=1e-6)
+    m3_te = GAMCore("s(0, k=8, bs='cr') + te(0, 1, bs=['cr', 're'], k=5)", fit_intercept=False).fit(X_s_re, y_c)
+    assert m3_te._terms[0].absorb_cons is True
+
+    # Fix 6: gridsearch reuses optimal sp on final inference pass (no extra minimize call)
+    x1_g = rng.uniform(0.0, 1.0, (100, 2))
+    y_g = np.sin(2.0 * np.pi * x1_g[:, 0]) + np.cos(2.0 * np.pi * x1_g[:, 1]) + rng.normal(0.0, 0.2, 100)
+    orig_minimize = optimize.minimize
+    calls = []
+
+    def spy_minimize(*args, **kwargs):
+        calls.append(1)
+        return orig_minimize(*args, **kwargs)
+
+    monkeypatch.setattr(optimize, "minimize", spy_minimize)
+    m6_gam = GAMCore("s(0, bs='cr') + s(1, bs='cr')", method="REML").gridsearch(
+        x1_g, y_g, n_splines=[[6, 8], [6, 8]]
+    )
+    assert len(calls) == 4
+    assert all(getattr(t, "_cached_X", None) is None for t in m6_gam._terms)
+    k0, k1 = m6_gam._terms[0].k, m6_gam._terms[1].k
+    m6_dir = GAMCore(f"s(0, k={k0}, bs='cr') + s(1, k={k1}, bs='cr')", method="REML").fit(x1_g, y_g)
+    assert np.allclose(m6_gam.predict(x1_g), m6_dir.predict(x1_g), atol=1e-10)
+    assert np.isclose(m6_gam.aic(), m6_dir.aic(), atol=1e-8)
+    assert np.allclose(m6_gam.statistics_["p_values_per_term"], m6_dir.statistics_["p_values_per_term"], atol=1e-8)
+
+    calls.clear()
+    m6_lin = LinGAM(bs="cr", method="REML").gridsearch(x1_g[:, 0], y_g, n_splines=[6, 8])
+    assert len(calls) == 2
+    assert getattr(m6_lin._terms[0], "_cached_X", None) is None
+    m6_lin_dir = LinGAM(k=m6_lin.k, bs="cr", method="REML").fit(x1_g[:, 0], y_g)
+    assert np.allclose(m6_lin.predict(x1_g[:, 0]), m6_lin_dir.predict(x1_g[:, 0]), atol=1e-10)
+    assert np.isclose(m6_lin.aic(), m6_lin_dir.aic(), atol=1e-8)
+    assert np.allclose(m6_lin.statistics_["p_values_per_term"], m6_lin_dir.statistics_["p_values_per_term"], atol=1e-8)
+
+    # Non-finite sp_opt falls through to normal optimization
+    from magli.wood import fit_wood_engine
+
+    x_sp = np.linspace(0.0, 1.0, 40)
+    y_sp = np.sin(2.0 * np.pi * x_sp) + rng.normal(0.0, 0.1, 40)
+    X_sp = np.column_stack([x_sp, x_sp**2, np.ones(40)])
+    S_sp = np.diag([1.0, 1.0, 0.0])
+    res_inf = fit_wood_engine(X_sp, y_sp, [S_sp], sp_opt=[np.inf])
+    res_ref = fit_wood_engine(X_sp, y_sp, [S_sp])
+    assert np.all(np.isfinite(res_inf["coef"])) and np.all(np.isfinite(res_inf["sp"]))
+    assert np.allclose(res_inf["coef"], res_ref["coef"], atol=1e-12)
+
+
 
 
 

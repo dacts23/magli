@@ -112,7 +112,7 @@ def wood_re_test(
         pos2 = ev2 > ev2[-1] * np.finfo(float).eps ** 0.8
         S2_half = np.where(pos2, 1.0 / np.sqrt(np.maximum(ev2, 1e-300)), 0.0)[:, None] * U2.T
         A = S2_half @ R2.T
-        L = np.linalg.cholesky(np.eye(R.shape[0]) + A.T @ A).T
+        L = np.linalg.qr(np.vstack([np.eye(R.shape[0]), A]), mode="r")
         tk = np.zeros(p, dtype=bool)
         tk[start:end] = True
         tk = tk[keep]

@@ -1735,3 +1735,170 @@ def test_audit12_fixes_vs_r():
     assert np.isclose(m8_lim.edf_, r["f8_r"]["edf"], atol=1e-5)
     assert np.allclose(m8_lim.predict(X1), r["f8_r"]["fit"], atol=1e-5)
 
+
+def test_audit13_fixes_vs_r():
+    """Verify Fixes 1-6 edge-case numerical parity against R mgcv (and lm at the linear limit)."""
+    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.wood import LinGAM as WoodLinGAM
+
+    if not RSCRIPT_PATH:
+        pytest.skip("Rscript not installed.")
+    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+
+    rng = np.random.default_rng(42)
+    n = 120
+    x0 = rng.uniform(0.0, 1.0, n)
+    g1 = rng.integers(0, 6, n).astype(float)
+    g2 = rng.integers(0, 5, n).astype(float)
+    b1_big = np.array([-2.0, -1.0, 0.0, 0.5, 1.0, 1.5]) * 1e4
+    b1_mod = np.array([-2.0, -1.0, 0.0, 0.5, 1.0, 1.5])
+    b2_mod = np.array([-0.5, -0.2, 0.0, 0.3, 0.6])
+    X = np.column_stack([x0, g1, g2])
+    yA = np.sin(2.0 * np.pi * x0) + b1_big[g1.astype(int)] + b2_mod[g2.astype(int)] + rng.normal(0.0, 0.2, n)
+    yB = np.sin(2.0 * np.pi * x0) + b1_mod[g1.astype(int)] + b2_mod[g2.astype(int)] + rng.normal(0.0, 0.2, n)
+    yC = 3.0 + b1_mod[g1.astype(int)] + np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.2, n)
+    yC_te = yC + 0.5 * np.sin(2.0 * np.pi * x0) * b1_mod[g1.astype(int)]
+
+    rng4 = np.random.default_rng(7)
+    n4 = 80
+    x_lin = np.linspace(0.0, 1.0, n4)
+    y_lin = 2.0 * x_lin + 1.0 + rng4.normal(0.0, 0.2, n4)
+    x0_c = rng4.uniform(0.0, 1.0, n4)
+    x1_c = rng4.uniform(1.0, 2.0, n4)
+    y_col = 2.0 * x0_c + 0.5 * x1_c + rng4.normal(0.0, 0.05, n4)
+    X_col = np.column_stack([x0_c, x1_c * 1e12, x1_c * 1e12])
+
+    rng6 = np.random.default_rng(99)
+    n6 = 100
+    X6 = rng6.uniform(0.0, 1.0, (n6, 2))
+    y6 = np.sin(2.0 * np.pi * X6[:, 0]) + np.cos(2.0 * np.pi * X6[:, 1]) + rng6.normal(0.0, 0.2, n6)
+    m6_gam = GAMCore("s(0, bs='cr') + s(1, bs='cr')", method="REML").gridsearch(
+        X6, y6, n_splines=[[6, 8], [6, 8]]
+    )
+    m6_lin = WoodLinGAM(bs="cr", method="REML").gridsearch(X6[:, 0], y6, n_splines=[6, 8, 10])
+    k6_0, k6_1 = m6_gam._terms[0].k, m6_gam._terms[1].k
+    k6_lin = m6_lin.k
+
+    r_script = f"""
+    suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
+    pack <- function(m) {{
+      sm <- summary(m)
+      list(
+        ncoef = length(coef(m)),
+        fit = as.numeric(fitted(m)),
+        sp = as.numeric(m$sp),
+        scale = m$sig2,
+        score = as.numeric(m$gcv.ubre),
+        aic = AIC(m),
+        edf = sum(m$edf),
+        s_edf = as.numeric(sm$s.table[,1]),
+        refdf = as.numeric(sm$s.table[,2]),
+        F = as.numeric(sm$s.table[,3]),
+        p = as.numeric(sm$s.table[,4])
+      )
+    }}
+    d <- data.frame(x0=c({f(x0)}), g1=factor(c({f(g1)})), g2=factor(c({f(g2)})),
+                    yA=c({f(yA)}), yB=c({f(yB)}), yC=c({f(yC)}), yC_te=c({f(yC_te)}))
+    mA <- gam(yA ~ s(x0, k=8, bs="cr") + s(g1, bs="re") + s(g2, bs="re"), data=d, method="REML")
+    mB10 <- gam(yB ~ s(x0, k=8, bs="cr") + s(g1, bs="re", sp=1e-10) + s(g2, bs="re"), data=d, method="REML")
+    mC1 <- gam(yC ~ 0 + s(g1, bs="re") + s(x0, k=8, bs="cr"), data=d, method="REML")
+    mC2 <- gam(yC ~ 0 + s(x0, k=8, bs="cr") + s(g1, bs="re"), data=d, method="REML")
+    mC3 <- gam(yC_te ~ 0 + s(x0, k=8, bs="cr") + te(x0, g1, bs=c("cr", "re"), k=5), data=d, method="REML")
+
+    d4 <- data.frame(x=c({f(x_lin)}), y=c({f(y_lin)}))
+    m4_lim <- gam(y ~ s(x, bs="ps", k=10, sp=1e14), data=d4, method="REML")
+    m4_lm <- lm(y ~ x, data=d4)
+    d4c <- data.frame(x0=c({f(x0_c)}), x1=c({f(x1_c)}), y=c({f(y_col)}))
+    m4_col_lm <- lm(y ~ x0 + x1, data=d4c)
+
+    d6 <- data.frame(x0=c({f(X6[:, 0])}), x1=c({f(X6[:, 1])}), y=c({f(y6)}))
+    m6_g <- gam(y ~ s(x0, k={k6_0}, bs="cr") + s(x1, k={k6_1}, bs="cr"), data=d6, method="REML")
+    m6_l <- gam(y ~ s(x0, k={k6_lin}, bs="cr"), data=d6, method="REML")
+
+    cat(toJSON(list(
+      f1 = pack(mA),
+      f2_10 = pack(mB10),
+      f3_re_s = pack(mC1),
+      f3_s_re = pack(mC2),
+      f3_s_te = pack(mC3),
+      f4_lim = pack(m4_lim),
+      f4_lm_fit = as.numeric(fitted(m4_lm)),
+      f4_col_lm_fit = as.numeric(fitted(m4_col_lm)),
+      f6_gam = pack(m6_g),
+      f6_lin = pack(m6_l)
+    ), digits=14, auto_unbox=TRUE))
+    """
+    r = run_r_gam(r_script)
+
+    def _assert_wood_parity(
+        mod, X_in, ref, *, fit_tol=1e-4, stat_rtol=1e-4, sp_rtol=1e-3, aic_tol=1e-3, sp_idx=None
+    ):
+        st = mod.statistics_
+        sp_py = np.asarray(st["sp"]) if sp_idx is None else np.asarray(st["sp"])[sp_idx]
+        assert len(mod.coef_) == ref["ncoef"]
+        assert np.max(np.abs(mod.predict(X_in) - np.asarray(ref["fit"]))) < fit_tol
+        assert np.allclose(sp_py, np.atleast_1d(ref["sp"]), rtol=sp_rtol, atol=1e-12)
+        assert np.isclose(mod.scale_, ref["scale"], rtol=1e-5, atol=1e-12)
+        assert np.isclose(st["score"], ref["score"], atol=1e-4)
+        assert np.isclose(mod.aic(), ref["aic"], atol=aic_tol)
+        assert np.allclose(st["edf_per_term"], ref["s_edf"], atol=1e-4)
+        assert np.allclose(st["ref_df_per_term"], ref["refdf"], atol=1e-4)
+        assert np.allclose(st["f_stat_per_term"], ref["F"], rtol=stat_rtol, atol=1e-4)
+        assert np.allclose(st["p_values_per_term"], ref["p"], atol=1e-4)
+
+    # Fix 1: strong RE (scale 1e4) + moderate RE + cr smooth
+    m1 = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re') + s(2, bs='re')", method="REML").fit(X, yA)
+    _assert_wood_parity(m1, X, r["f1"], fit_tol=1e-3, stat_rtol=1e-3, sp_rtol=1e-2)
+
+    # Fix 2: sp1=1e-10 matches R mgcv directly; sp1=1e-16 matches R's sp1=1e-10 limit without chol failure
+    m2_10 = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re', sp=1e-10) + s(2, bs='re')", method="REML").fit(X, yB)
+    _assert_wood_parity(
+        m2_10, X, r["f2_10"], fit_tol=1e-4, stat_rtol=1e-4, sp_rtol=1e-3, aic_tol=1e-2, sp_idx=[0, 2]
+    )
+    m2_16 = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re', sp=1e-16) + s(2, bs='re')", method="REML").fit(X, yB)
+    r10 = r["f2_10"]
+    assert np.max(np.abs(m2_16.predict(X) - np.asarray(r10["fit"]))) < 1e-4
+    assert np.isclose(m2_16.scale_, r10["scale"], rtol=1e-5)
+    assert np.isclose(m2_16.edf_, r10["edf"], atol=1e-4)
+    assert np.isclose(m2_16.aic(), r10["aic"], atol=1e-2)
+    stat2_py = m2_16.statistics_["f_stat_per_term"][2] * m2_16.statistics_["ref_df_per_term"][2]
+    stat2_r = r10["F"][2] * r10["refdf"][2]
+    assert np.isclose(stat2_py, stat2_r, rtol=1e-4)
+    assert m2_16.statistics_["p_values_per_term"][2] < 1e-10
+
+    # Fix 3: fit_intercept=False with constant-spanning bs='re'
+    X_re_s = np.column_stack([g1, x0])
+    X_s_re = np.column_stack([x0, g1])
+    m3_re_s = GAMCore("s(0, bs='re') + s(1, k=8, bs='cr')", fit_intercept=False).fit(X_re_s, yC)
+    m3_s_re = GAMCore("s(0, k=8, bs='cr') + s(1, bs='re')", fit_intercept=False).fit(X_s_re, yC)
+    m3_s_te = GAMCore("s(0, k=8, bs='cr') + te(0, 1, bs=['cr', 're'], k=5)", fit_intercept=False).fit(X_s_re, yC_te)
+    _assert_wood_parity(m3_re_s, X_re_s, r["f3_re_s"])
+    _assert_wood_parity(m3_s_re, X_s_re, r["f3_s_re"])
+    _assert_wood_parity(m3_s_te, X_s_re, r["f3_s_te"])
+
+    # Fixes 4 & 5: constrained Eilers gridsearch at linear limit & collinear 1e12 scale vs R mgcv / lm
+    m4_gs = EilersLinGAM(n_splines=10, constraint="mono_inc").gridsearch(x_lin, y_lin, lam=[0.01, 1e14])
+    assert m4_gs.lam == 1e14
+    assert np.allclose(m4_gs.predict(x_lin), r["f4_lim"]["fit"], atol=1e-5)
+    assert np.allclose(m4_gs.predict(x_lin), r["f4_lm_fit"], atol=1e-5)
+    assert np.isclose(m4_gs.edf_, r["f4_lim"]["edf"], atol=1e-5)
+
+    m4_col = EilersCore("s(0, n_splines=10, constraint='mono_inc') + l(1) + l(2)").gridsearch(
+        X_col, y_col, lam=[0.01, 1e14]
+    )
+    m4_col_dir = EilersCore(
+        f"s(0, n_splines=10, lam={m4_col._terms[0].lam}, constraint='mono_inc') + l(1) + l(2)"
+    ).fit(X_col, y_col)
+    assert np.allclose(m4_col.predict(X_col), m4_col_dir.predict(X_col), atol=1e-8)
+    assert np.isclose(m4_col.edf_, m4_col_dir.edf_, atol=1e-8)
+
+    X_col_unit = np.column_stack([x0_c, x1_c, x1_c])
+    m4_col_unit = EilersCore("s(0, n_splines=10, constraint='mono_inc') + l(1) + l(2)").gridsearch(
+        X_col_unit, y_col, lam=[0.01, 1e14]
+    )
+    assert np.allclose(m4_col_unit.predict(X_col_unit), r["f4_col_lm_fit"], atol=1e-5)
+
+    # Fix 6: Wood gridsearch winner inference pass vs R mgcv
+    _assert_wood_parity(m6_gam, X6, r["f6_gam"])
+    _assert_wood_parity(m6_lin, X6[:, 0], r["f6_lin"])
+

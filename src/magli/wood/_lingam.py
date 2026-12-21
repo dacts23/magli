@@ -328,7 +328,9 @@ class LinGAM(GAMCore):
                         }
                     ]
                     cand.lam = l_cand
-                    cand._fit_compiled(x_arr, y_arr, w_arr, compute_inference=False)
+                    cand._fit_compiled(
+                        x_arr, y_arr, w_arr, compute_inference=False, clear_cache=False
+                    )
                     if best_cand is None or cand.statistics_[crit_key] < best_score:
                         best_score = cand.statistics_[crit_key]
                         best_cand = cand
@@ -337,7 +339,14 @@ class LinGAM(GAMCore):
                     continue
 
         if best_cand is not None:
-            best_cand._fit_compiled(x_arr, y_arr, w_arr, compute_inference=True)
+            best_cand._fit_compiled(
+                x_arr,
+                y_arr,
+                w_arr,
+                compute_inference=True,
+                clear_cache=True,
+                sp_opt=best_cand.statistics_["sp"],
+            )
             self.gamma = gamma
             self._adopt_fit(best_cand)
             self._set_knots_attrs(x_compile)
