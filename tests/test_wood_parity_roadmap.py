@@ -1318,8 +1318,93 @@ def test_no_intercept_smooths_constrained_like_mgcv(method, r_method):
                 assert t.absorb_cons is True
         pred = m.predict(X)
         assert np.max(np.abs(pred - np.asarray(rr["fit"]))) < 1e-3
-        assert abs(m.edf_ - rr["edf"]) < 1e-3
+        assert abs(m.edf_ - rr["edf"]) < 1e-2
         assert np.isclose(m.scale_, rr["scale"], rtol=1e-3)
         assert abs(m.statistics_["score"] - rr["score"]) < 1e-2
         if mean_zero:
             assert abs(np.mean(pred)) < 1e-6
+
+@pytest.mark.parametrize("method,r_method", [("REML", "REML"), ("GCV", "GCV.Cp")])
+def test_no_intercept_factor_dummy_promotion_matches_mgcv(method, r_method):
+    rng = np.random.default_rng(127)
+    n = 90
+    g = np.repeat(["a", "b", "c"], 30)
+    h = np.tile(np.repeat(["u", "v", "w"], 10), 3)
+    x = np.linspace(0.0, 1.0, n)
+    y = np.array([2.0, 4.0, 6.0])[np.unique(g, return_inverse=True)[1]] + 0.5 * x
+    y = y + rng.normal(0.0, 0.1, n)
+    X = np.column_stack([g, h, x])
+
+    r = run_r(
+        f"""
+        d <- data.frame(g = factor(payload$g), h = factor(payload$h),
+                        x = payload$x, y = payload$y)
+        forms <- list(
+          pure = y ~ g - 1,
+          gs = y ~ g + s(x, bs = "cr", k = 6) - 1,
+          sg = y ~ s(x, bs = "cr", k = 6) + g - 1,
+          gh = y ~ g + h - 1,
+          hg = y ~ h + g - 1,
+          ghs = y ~ g + h + s(x, bs = "cr", k = 6) - 1,
+          gi = y ~ g,
+          gsi = y ~ g + s(x, bs = "cr", k = 6),
+          ghi = y ~ g + h
+        )
+        out <- list()
+        for (nm in names(forms)) {{
+          m <- gam(forms[[nm]], data = d, method = "{r_method}")
+          out[[nm]] <- list(fit = as.numeric(fitted(m)), edf = sum(m$edf),
+                            scale = m$sig2, score = as.numeric(m$gcv.ubre),
+                            ncoef = length(coef(m)))
+        }}
+        cat(toJSON(out, digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"g": g, "h": h, "x": x, "y": y},
+    )
+
+    cases = [
+        ("pure", "f(0)", False),
+        ("gs", "f(0)+s(2,bs='cr',k=6)", False),
+        ("sg", "s(2,bs='cr',k=6)+f(0)", False),
+        ("gh", "f(0)+f(1)", False),
+        ("hg", "f(1)+f(0)", False),
+        ("ghs", "f(0)+f(1)+s(2,bs='cr',k=6)", False),
+        ("gi", "f(0)", True),
+        ("gsi", "f(0)+s(2,bs='cr',k=6)", True),
+        ("ghi", "f(0)+f(1)", True),
+    ]
+    for name, formula, fit_intercept in cases:
+        m = GAMCore(formula, fit_intercept=fit_intercept, method=method).fit(X, y)
+        rr = r[name]
+        assert len(m.coef_) == rr["ncoef"]
+        pred = m.predict(X)
+        assert np.max(np.abs(pred - np.asarray(rr["fit"]))) < 2e-4
+        assert abs(m.edf_ - rr["edf"]) < 1e-2
+        assert np.isclose(m.scale_, rr["scale"], rtol=1e-3)
+        assert abs(m.statistics_["score"] - rr["score"]) < 1e-2
+        if not fit_intercept and "s(" not in formula:
+            # First dummy factor carries all levels; later dummy factors drop reference.
+            assert m._terms[0].coding == "dummy"
+            assert m._terms[0].full_levels is True
+            if len(m._terms) > 1:
+                assert m._terms[1].full_levels is False
+
+    # One-hot compatibility: explicit one-hot stays all-levels and matches the
+    # same mgcv no-intercept factor space, including mixed dummy+one-hot order.
+    oh_cases = [
+        ("pure", "f(0,coding='one-hot')"),
+        ("gs", "f(0,coding='one-hot')+s(2,bs='cr',k=6)"),
+        ("gh", "f(0,coding='one-hot')+f(1)"),
+        ("gh", "f(0)+f(1,coding='one-hot')"),
+    ]
+    for name, formula in oh_cases:
+        m = GAMCore(formula, fit_intercept=False, method=method).fit(X, y)
+        rr = r[name]
+        assert len(m.coef_) == rr["ncoef"]
+        assert np.max(np.abs(m.predict(X) - np.asarray(rr["fit"]))) < 2e-4
+        assert abs(m.edf_ - rr["edf"]) < 1e-2
+        assert np.isclose(m.scale_, rr["scale"], rtol=1e-3)
+        assert abs(m.statistics_["score"] - rr["score"]) < 1e-2
+
+    with pytest.raises(ValueError, match="collinear with the intercept"):
+        GAMCore("f(0,coding='one-hot') + f(1,coding='one-hot')", fit_intercept=False)

@@ -70,7 +70,9 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    With ``fit_intercept=False``, every Wood smooth remains sum-to-zero
    constrained (matching R ``mgcv``'s ``-1``/``0+`` formulas); a smooth-only
    no-intercept model therefore cannot fit a nonzero mean unless a linear term
-   is included.
+   is included. In that mode the first Wood dummy-coded ``f()`` term uses all
+   levels (like ``mgcv``'s ``0 + g``), while later dummy factors drop their
+   reference level; explicit ``coding='one-hot'`` stays all-levels.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 

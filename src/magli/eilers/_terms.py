@@ -205,13 +205,14 @@ class _TensorTerm(_Term):
 class _FactorTerm(_Term):
     """Categorical / factor term with one-hot or dummy encoding."""
 
-    __slots__ = ('feature', 'lam', 'coding', '_levels', 'n_coefs')
+    __slots__ = ('feature', 'lam', 'coding', 'full_levels', '_levels', 'n_coefs')
 
     def __init__(
         self,
         feature: int,
         lam: float = 1.0,
         coding: str = 'one-hot',
+        full_levels: bool = False,
     ) -> None:
         if coding not in ('one-hot', 'dummy'):
             raise ValueError(
@@ -221,6 +222,7 @@ class _FactorTerm(_Term):
         self.feature = int(feature)
         self.lam = lam
         self.coding = coding
+        self.full_levels = bool(full_levels)
         self._levels: Optional[np.ndarray] = None
         self.n_coefs = 0
 
@@ -228,7 +230,7 @@ class _FactorTerm(_Term):
         self._levels = np.unique(np.asarray(x[:, self.feature]).ravel())
         self.n_coefs = (
             len(self._levels)
-            if self.coding == 'one-hot'
+            if (self.coding == 'one-hot' or self.full_levels)
             else len(self._levels) - 1
         )
         if self.n_coefs <= 0:
@@ -251,7 +253,7 @@ class _FactorTerm(_Term):
                 f"training levels: {list(self._levels)}"
             )
         B[missing, :] = np.nan
-        return B[:, 1:] if self.coding == 'dummy' else B
+        return B[:, 1:] if (self.coding == 'dummy' and not self.full_levels) else B
 
     def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:
         return ridge_penalty(self.n_coefs, lam if lam is not None else self.lam)

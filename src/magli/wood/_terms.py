@@ -491,8 +491,10 @@ class _WoodTensorTerm(_WoodTerm):
 class _WoodFactorTerm(_FactorTerm):
     """Categorical factor term f(feature)."""
 
-    def __init__(self, feature: int, coding: str = "dummy") -> None:
-        super().__init__(feature, lam=0.0, coding=coding)
+    def __init__(
+        self, feature: int, coding: str = "dummy", full_levels: bool = False
+    ) -> None:
+        super().__init__(feature, lam=0.0, coding=coding, full_levels=full_levels)
 
 
 _WoodLinearTerm = _LinearTerm
@@ -527,6 +529,8 @@ def instantiate_wood_terms(
         )
     terms: List[_WoodTerm] = []
     spline_order = _require_int(spline_order, "spline_order")
+    promote_dummy = (not fit_intercept) and n_onehot == 0
+    promoted = False
     for cfg in configs:
         kind = cfg["type"]
         feats = cfg["features"]
@@ -591,9 +595,14 @@ def instantiate_wood_terms(
                 )
             )
         elif kind == "f":
+            coding_val = kw.pop("coding", "dummy")
+            full_levels = False
+            if coding_val == "dummy" and promote_dummy and not promoted:
+                full_levels = True
+                promoted = True
             terms.append(
                 _WoodFactorTerm(
-                    feature=feats[0], coding=kw.pop("coding", "dummy")
+                    feature=feats[0], coding=coding_val, full_levels=full_levels
                 )
             )
         elif kind == "l":
