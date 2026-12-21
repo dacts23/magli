@@ -1,6 +1,14 @@
 Changelog
 =========
 
+Version 2.3.9
+-------------
+*Released 2026-12-20*
+
+* **Deterministic ``bs="cs"`` Shrinkage**:
+  - Canonicalized the 2D null-space shrinkage basis (constant, centered linear) for ``bs="cs"`` in ``magli.wood._smooths.build_cr_basis``, removing LAPACK eigenvector-rotation drift across platforms and Python 3.13 CI.
+  - Updated ``docs/_extra/dashboard/data/wood.json`` (``states.basis.families.cs``), added ``test_cs_canonical_null_space_shrinkage``, and aligned ``cs`` tolerances in ``tests/test_wood_vs_r.py`` with R ``mgcv``'s rotation ambiguity band.
+
 Version 2.3.8
 -------------
 *Released 2026-12-20*

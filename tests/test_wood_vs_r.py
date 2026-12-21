@@ -204,12 +204,14 @@ def test_all_bases_reml_and_gcv_vs_r(r_mgcv_suite, bs, method):
     py_fitted = py_model.predict(x)
     r_fitted = np.array(r_res["fitted"])
 
+    # cs shrinkage is non-unique in R mgcv (arbitrary 2D null-space rotation); magli canonicalizes (constant, linear)
     tol_fit = 3e-4 if bs == "cs" else 1e-4
-    tol_edf = 2e-3 if bs == "cs" else 1e-3
+    tol_edf = 5e-3 if bs == "cs" else 1e-3
+    tol_sp = 1e-2 if bs == "cs" else 5e-3
     assert np.max(np.abs(py_fitted - r_fitted)) < tol_fit
     assert np.isclose(py_model.statistics_["edof"], r_res["edf"], atol=tol_edf)
     assert np.isclose(py_model.statistics_["scale"], r_res["scale"], rtol=1e-4)
-    assert np.isclose(py_model.statistics_["sp"][0], r_res["sp"], rtol=5e-3)
+    assert np.isclose(py_model.statistics_["sp"][0], r_res["sp"], rtol=tol_sp)
 
 
 def test_fixed_sp_vs_r(r_mgcv_suite):

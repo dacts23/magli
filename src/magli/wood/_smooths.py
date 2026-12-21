@@ -139,10 +139,13 @@ def build_cr_basis(
     X = _eval_cr_basis(x, xk, F)
 
     if shrink:
-        es_val, es_vec = np.linalg.eigh(S)
-        es_val[1] = es_val[2] * 0.1
-        es_val[0] = es_val[1] * 0.1
-        S = es_vec @ (es_val[:, None] * es_vec.T)
+        es_val = np.linalg.eigvalsh(S)
+        # Canonicalize the 2D null space (constant, linear) so shrinkage is rotation-invariant across LAPACK builds.
+        u0 = np.ones(k, dtype=float) / np.sqrt(k)
+        u1 = xk - float(np.mean(xk))
+        u1 = u1 / float(np.linalg.norm(u1))
+        s1 = float(es_val[2]) * 0.1
+        S = S + (s1 * 0.1) * np.outer(u0, u0) + s1 * np.outer(u1, u1)
         S = 0.5 * (S + S.T)
 
     meta = {

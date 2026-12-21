@@ -848,6 +848,26 @@ def test_audit12_wood_fixes():
     assert m_gs.lam == [0.1, 1.0, 10.0][int(np.argmin(scores))]
 
 
+def test_cs_canonical_null_space_shrinkage():
+    """bs='cs' applies fixed weights to the canonical (constant, linear) null-space directions."""
+    from magli.wood._smooths import build_smooth_basis
+
+    x = np.linspace(0.0, 1.0, 50)
+    _, [S_cr], meta_cr = build_smooth_basis(x, bs="cr", k=8)
+    _, [S_cs], _ = build_smooth_basis(x, bs="cs", k=8)
+    xk = meta_cr["xp"]
+    ev_cr = np.linalg.eigvalsh(S_cr)
+    ev_cs = np.linalg.eigvalsh(S_cs)
+
+    u0 = np.ones(8) / np.sqrt(8)
+    u1 = xk - np.mean(xk)
+    u1 = u1 / np.linalg.norm(u1)
+
+    assert np.allclose(S_cs @ u0, (0.01 * ev_cr[2]) * u0, atol=1e-10)
+    assert np.allclose(S_cs @ u1, (0.1 * ev_cr[2]) * u1, atol=1e-10)
+    assert np.allclose(ev_cs[2:], ev_cr[2:], rtol=1e-12)
+
+
 
 
 
