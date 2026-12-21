@@ -275,6 +275,33 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+def test_cr_cs_explicit_knots_require_k_unique_values():
+    knots = np.linspace(0.0, 1.0, 10).tolist()
+    y = np.linspace(-1.0, 1.0, 50)
+    x_const = np.full(50, 0.5)
+    x_three = np.repeat(np.array([0.0, 0.5, 1.0]), 20)[:50]
+    for bs in ("cr", "cs"):
+        for x_bad in (x_const, x_three):
+            with pytest.raises(ValueError, match="Insufficient unique"):
+                GAMCore(
+                    f"s(0,bs='{bs}',k=10,knots={knots!r})", method="REML"
+                ).fit(x_bad.reshape(-1, 1), y[: len(x_bad)])
+    # ps/bs intentionally allow fewer unique values (mgcv does too).
+    for bs in ("ps", "bs"):
+        model = GAMCore(
+            f"s(0,bs='{bs}',k=6,knots=[0.0,1.0])", method="REML"
+        ).fit(x_three.reshape(-1, 1), y[:50])
+        assert model.is_fitted
+        assert np.all(np.isfinite(model.predict(x_three.reshape(-1, 1))))
+    # Valid repeated-x cr with k unique values remains accepted and finite OOS.
+    x_rep = np.repeat(np.linspace(0.0, 1.0, 10), 5)
+    model = GAMCore(
+        f"s(0,bs='cr',k=10,knots={knots!r})", method="REML"
+    ).fit(x_rep.reshape(-1, 1), y[:50])
+    assert model.is_fitted
+    assert np.all(np.isfinite(model.predict(np.array([0.25, 0.5, 0.75]))))
+
+
 def test_cc_two_boundary_knots_match_mgcv():
     from magli.wood._smooths import build_smooth_basis
 

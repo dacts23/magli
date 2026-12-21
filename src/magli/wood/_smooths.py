@@ -121,12 +121,12 @@ def build_cr_basis(
     x = np.asarray(x, dtype=float).ravel()
     if k < 3:
         raise ValueError(f"k must be at least 3 for bs='{'cs' if shrink else 'cr'}', got {k}.")
+    xu = np.sort(np.unique(x))
+    if len(xu) < k:
+        raise ValueError(
+            f"Insufficient unique covariate values ({len(xu)}) for k={k} knots."
+        )
     if knots is None:
-        xu = np.sort(np.unique(x))
-        if len(xu) < k:
-            raise ValueError(
-                f"Insufficient unique covariate values ({len(xu)}) for k={k} knots."
-            )
         xk = np.quantile(xu, np.linspace(0.0, 1.0, k))
     else:
         xk = np.asarray(knots, dtype=float).ravel()
