@@ -205,6 +205,21 @@ def test_reml_extreme_weight_bound_restart_vs_mgcv():
     assert np.isclose(model.statistics_["score"], r["score"], atol=1e-4)
 
 
+def test_shallow_copy_fit_isolation():
+    import copy
+
+    rng = np.random.default_rng(71)
+    x = rng.uniform(size=50)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 50)
+    model = LinGAM(k=8, bs="cr", method="REML").fit(x, y)
+    pred = model.predict(x[:5])
+    clone = copy.copy(model)
+    assert np.allclose(clone.predict(x[:5]), pred, atol=1e-12)
+    clone.fit(2.0 * x + 5.0, 3.0 * y)
+    assert np.allclose(model.predict(x[:5]), pred, atol=1e-12)
+    assert not np.allclose(clone.predict(x[:5]), pred, atol=1e-6)
+
+
 def test_predict_factor_unseen_raises_and_missing_is_nan():
     rng = np.random.default_rng(61)
     n = 60

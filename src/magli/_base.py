@@ -404,6 +404,11 @@ class _GAMBase:
                 )
         return [i for i in range(len(self._terms)) if i in allowed]
 
+    def __copy__(self):
+        # Models hold mutable per-term compile state; a shallow copy would let a
+        # refit corrupt the original's basis metadata while keeping old coefs.
+        return copy.deepcopy(self)
+
     def _snapshot_fit_state(self) -> Dict[str, Any]:
         names = (
             "_terms",
