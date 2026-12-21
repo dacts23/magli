@@ -75,6 +75,7 @@ class _WoodSplineTerm(_WoodTerm):
         k: int = 10,
         bs: str = "tp",
         sp: Optional[float] = None,
+        fx: bool = False,
         m: Optional[Union[int, Tuple[int, int]]] = None,
         knots: Optional[np.ndarray] = None,
         constraint: Optional[str] = None,
@@ -98,6 +99,12 @@ class _WoodSplineTerm(_WoodTerm):
         min_k = 1 if self.bs == "re" else 3
         if self.k < min_k:
             raise ValueError(f"n_splines (k) must be at least {min_k}.")
+        if not isinstance(fx, bool):
+            raise ValueError("fx must be a boolean.")
+        if fx and sp is not None:
+            raise ValueError("Specify only one of 'fx=True' or 'sp'.")
+        if fx:
+            sp = 0.0
         is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
             isinstance(sp, np.ndarray) and sp.ndim == 0
         )
@@ -230,6 +237,7 @@ class _WoodTensorTerm(_WoodTerm):
         k: Union[int, List[int]] = 5,
         bs: Union[str, List[str]] = "cr",
         sp: Optional[Union[float, List[float]]] = None,
+        fx: bool = False,
         m: Optional[Union[int, List[Any]]] = None,
         knots: Optional[Union[np.ndarray, List[Any]]] = None,
         interaction: bool = False,
@@ -259,6 +267,12 @@ class _WoodTensorTerm(_WoodTerm):
             if kv < min_k:
                 raise ValueError(f"n_splines (k) must be at least {min_k}.")
 
+        if not isinstance(fx, bool):
+            raise ValueError("fx must be a boolean.")
+        if fx and sp is not None:
+            raise ValueError("Specify only one of 'fx=True' or 'sp'.")
+        if fx:
+            sp = 0.0
         is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
             isinstance(sp, np.ndarray) and sp.ndim == 0
         )
@@ -552,6 +566,7 @@ def instantiate_wood_terms(
             k_val = _pop_alias(kw, "k", "n_splines")
             k_val = 10 if k_val is None else k_val
             sp_val = _pop_alias(kw, "sp", "lam", None)
+            fx_val = kw.pop("fx", False)
             by_val = kw.pop("by", None)
             absorb = True
             if not has_dropped_cons and by_val is None and bs_val != "re":
@@ -566,6 +581,7 @@ def instantiate_wood_terms(
                     k=k_val,
                     bs=bs_val,
                     sp=sp_val,
+                    fx=fx_val,
                     m=m_val,
                     knots=kw.pop("knots", None),
                     constraint=constraint_val,
@@ -579,6 +595,7 @@ def instantiate_wood_terms(
             k_val = _pop_alias(kw, "k", "n_splines")
             k_val = 5 if k_val is None else k_val
             sp_val = _pop_alias(kw, "sp", "lam", None)
+            fx_val = kw.pop("fx", False)
             by_val = kw.pop("by", None)
             absorb = True
             if not has_dropped_cons and kind == "te" and by_val is None:
@@ -596,6 +613,7 @@ def instantiate_wood_terms(
                     k=k_val,
                     bs=bs_val,
                     sp=sp_val,
+                    fx=fx_val,
                     m=m_val,
                     knots=kw.pop("knots", None),
                     interaction=kind == "ti",

@@ -353,6 +353,60 @@ def test_by_negative_random_and_zero_extension():
     assert np.allclose(m0.predict(X0), np.mean(y), atol=1e-6)
 
 
+def test_fx_true_alias_and_sp0_semantics_vs_mgcv():
+    rng = np.random.default_rng(101)
+    n = 70
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + 0.3 * z + rng.normal(0.0, 0.15, n)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z, y = payload$y)
+        m_fx <- gam(y ~ s(x, bs = "cr", k = 8, fx = TRUE), data = d, method = "REML")
+        m_sp0 <- gam(y ~ s(x, bs = "cr", k = 8, sp = 0), data = d, method = "REML")
+        m_te <- gam(y ~ te(x, z, bs = "cr", k = 4, fx = TRUE), data = d, method = "REML")
+        cat(toJSON(list(
+          fx = list(fit = as.numeric(fitted(m_fx)), edf = sum(m_fx$edf),
+                    scale = m_fx$sig2, score = as.numeric(m_fx$gcv.ubre)),
+          sp0 = list(fit = as.numeric(fitted(m_sp0)), edf = sum(m_sp0$edf),
+                     scale = m_sp0$sig2, score = as.numeric(m_sp0$gcv.ubre)),
+          te = list(fit = as.numeric(fitted(m_te)), edf = sum(m_te$edf),
+                    scale = m_te$sig2, score = as.numeric(m_te$gcv.ubre))
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": z, "y": y},
+    )
+    m_fx = GAMCore("s(0,bs='cr',k=8,fx=True)", method="REML").fit(
+        x.reshape(-1, 1), y
+    )
+    assert np.max(np.abs(m_fx.predict(x.reshape(-1, 1)) - np.asarray(r["fx"]["fit"]))) < 1e-8
+    assert np.isclose(m_fx.edf_, r["fx"]["edf"], atol=1e-6)
+    assert np.isclose(m_fx.scale_, r["fx"]["scale"], rtol=1e-8)
+    assert np.isclose(m_fx.statistics_["score"], r["fx"]["score"], atol=1e-6)
+
+    m_sp0 = GAMCore("s(0,bs='cr',k=8,sp=0)", method="REML").fit(
+        x.reshape(-1, 1), y
+    )
+    assert np.max(np.abs(m_sp0.predict(x.reshape(-1, 1)) - np.asarray(r["fx"]["fit"]))) < 1e-8
+    assert np.isclose(m_sp0.edf_, r["fx"]["edf"], atol=1e-6)
+    assert np.isclose(m_sp0.scale_, r["fx"]["scale"], rtol=1e-8)
+    # Magli sp=0 intentionally maps to mgcv fx=TRUE semantics, not mgcv's tiny-penalty sp=0 score.
+    assert np.isclose(m_sp0.statistics_["score"], r["fx"]["score"], atol=1e-6)
+    assert not np.isclose(m_sp0.statistics_["score"], r["sp0"]["score"], atol=1e-3)
+
+    X = np.column_stack([x, z])
+    m_te = GAMCore("te(0,1,bs='cr',k=4,fx=True)", method="REML").fit(X, y)
+    assert np.max(np.abs(m_te.predict(X) - np.asarray(r["te"]["fit"]))) < 1e-7
+    assert np.isclose(m_te.edf_, r["te"]["edf"], atol=1e-6)
+    assert np.isclose(m_te.scale_, r["te"]["scale"], rtol=1e-8)
+    assert np.isclose(m_te.statistics_["score"], r["te"]["score"], atol=1e-5)
+
+    with pytest.raises(ValueError, match="fx=True"):
+        GAMCore("s(0,bs='cr',k=8,fx=True,sp=0.5)", method="REML")
+    with pytest.raises(ValueError, match="fx must be a boolean"):
+        GAMCore("s(0,bs='cr',k=8,fx=1)", method="REML")
+
+
 def test_re_numeric_is_categorical_like_mgcv_factor():
     rng = np.random.default_rng(100)
     n = 90
