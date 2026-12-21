@@ -850,6 +850,27 @@ def fit_wood_engine(
             )
             if opt2.fun < opt.fun:
                 opt = opt2
+        for _ in range(4):
+            outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
+            if not np.any(outward_lo):
+                break
+            new_lo = np.where(outward_lo, np.maximum(-150.0, lo - 30.0), lo)
+            if np.all(new_lo == lo):
+                break
+            lo = new_lo
+            rho_bounds = list(zip(lo.tolist(), hi.tolist()))
+            opt_new = optimize.minimize(
+                _eval_opt,
+                np.clip(opt.x, lo, hi),
+                jac=True,
+                method="L-BFGS-B",
+                bounds=rho_bounds,
+                options={"ftol": 1e-14, "gtol": 1e-10},
+            )
+            if opt_new.fun < opt.fun:
+                opt = opt_new
+            else:
+                break
         best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
             opt.x, compute_details=True
         )
