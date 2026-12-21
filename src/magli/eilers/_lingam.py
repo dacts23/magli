@@ -8,6 +8,7 @@ from numpy.typing import ArrayLike
 from .._base import (
     _check_univariate_x,
     _iter_1d,
+    _require_bool,
     _require_int,
     _require_nonneg_float,
     _resolve_lingam_params,
@@ -36,6 +37,13 @@ class LinGAM(GAMCore):
         Degree of the B-spline polynomial basis (3 = cubic B-splines).
     constraint : {None, 'periodic', 'monotonic_inc', 'monotonic_dec', 'convex', 'concave'}, default=None
         Shape constraint enforced via active-set asymmetric difference penalties.
+    fit_intercept : bool, default=True
+        Whether to fit an unpenalized intercept.
+
+    Notes
+    -----
+    ``LinGAM`` is univariate (one covariate); use :class:`GAMCore` for
+    multi-term or multi-feature models.
     """
 
     _store_design_matrix = True
@@ -48,14 +56,16 @@ class LinGAM(GAMCore):
         constraint: Optional[str] = None,
         k: Optional[int] = None,
         sp: Optional[float] = None,
+        fit_intercept: bool = True,
     ) -> None:
         n_splines_val, lam_f, spline_order_val = _resolve_lingam_params(
             n_splines, k, lam, sp, spline_order, default_lam=1.0
         )
+        fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
         super().__init__(
             f"s(0, n_splines={n_splines_val}, lam={lam_f!r}, constraint={constraint!r})",
             spline_order=spline_order_val,
-            fit_intercept=True,
+            fit_intercept=fit_intercept,
         )
 
     @property
@@ -189,6 +199,8 @@ class LinGAM(GAMCore):
         weights: Optional[ArrayLike] = None,
     ) -> "LinGAM":
         r"""Tune smoothing parameter `lam` and basis count `n_splines` via GCV grid search.
+
+        The Eilers-Marx backend always ranks candidates by GCV.
 
         Parameters
         ----------

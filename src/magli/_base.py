@@ -69,6 +69,27 @@ def _require_int(val: Any, name: str) -> int:
     return int(val)
 
 
+_WOOD_METHOD_ALIASES = {"REML": "REML", "GCV.CP": "GCV.CP", "GCV": "GCV.CP"}
+
+
+def _normalize_wood_method(method: Any) -> str:
+    """Normalize Wood smoothing-selection method aliases and reject unsupported methods."""
+    if not isinstance(method, str) or not method.strip():
+        raise ValueError("method must be a non-empty string ('REML' or 'GCV.Cp').")
+    key = method.strip().upper()
+    if key in _WOOD_METHOD_ALIASES:
+        return _WOOD_METHOD_ALIASES[key]
+    if key in ("ML", "P-REML", "P-ML", "FREML", "NCV", "UBRE", "GACV.CP"):
+        raise ValueError(
+            f"Unknown method '{method}': not implemented in magli; "
+            "choose 'REML' or 'GCV.Cp'."
+        )
+    raise ValueError(
+        f"Unknown method '{method}'. Choose 'REML' or 'GCV.Cp' "
+        "('GCV' is accepted as an alias for 'GCV.Cp')."
+    )
+
+
 def _require_bool(val: Any, name: str, *, allow_int01: bool = False) -> bool:
     """Validate a boolean parameter, rejecting strings/other coercions.
 

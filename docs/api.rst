@@ -110,6 +110,18 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    while ``statistics_['full_sp']`` (alias ``free_sp`` for the free subset)
    retains every penalty value; ``partial_dependence`` returns raw term
    contributions without re-centering unabsorbed terms.
+   Method semantics: Wood models default to ``method='REML'`` (R ``mgcv::gam``
+   defaults to ``'GCV.Cp'``). Accepted case-insensitive values are ``'REML'``,
+   ``'GCV.Cp'``, and the ``'GCV'`` alias (normalized to ``'GCV.CP'``);
+   unsupported methods such as ``'ML'``/``'P-REML'`` raise clear
+   ``ValueError`` messages. Wood ``GAMCore.gridsearch`` always ranks candidate
+   ``k`` configurations by GCV while each candidate uses ``self.method`` for
+   continuous smoothing-parameter estimation; Wood ``LinGAM.gridsearch`` ranks
+   fixed-``k`` positive-``lam`` grids under ``method='REML'`` by REML score,
+   but uses GCV when varying ``k`` or when ``lam`` includes zero. Eilers
+   gridsearch always uses GCV. Both ``LinGAM`` classes are univariate and now
+   accept ``fit_intercept`` (matching ``GAMCore``; Wood smooths remain
+   sum-to-zero constrained when it is ``False``).
    ``predict(type='terms')`` orders columns like R ``mgcv`` (parametric terms
    first in formula order, then smooths in formula order) and carries ``names``,
    ``columns``, and ``constant`` metadata; ``coef_`` itself remains in

@@ -2851,3 +2851,120 @@ def test_item40_validation_api_cleanup_vs_mgcv():
     doc = GAMCore.partial_dependence.__doc__ or ""
     assert "raw term contribution" in doc and "not re-centered" in doc
     assert "'re'" in (LinGAM.__doc__ or "")
+
+
+def test_item41_method_semantics_aliases_gridsearch_and_lingam_intercept():
+    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.wood import fit_wood_engine
+
+    rng = np.random.default_rng(141)
+    n = 70
+    x = np.linspace(0.0, 1.0, n)
+    z = rng.uniform(size=n)
+    X = np.column_stack([x, z])
+    y = np.sin(2.0 * np.pi * x) + 0.3 * z + rng.normal(0.0, 0.15, n)
+    y_center = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+
+    # Default method is documented REML (diverging from mgcv's GCV.Cp default).
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m_def <- gam(y ~ s(x, bs = "cr", k = 6), data = d)
+        m_reml <- gam(y ~ s(x, bs = "cr", k = 6), data = d, method = "REML")
+        cat(toJSON(list(
+          def_method = m_def$method, reml_method = m_reml$method,
+          def_fit = as.numeric(fitted(m_def)), reml_fit = as.numeric(fitted(m_reml))
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y},
+    )
+    assert r["def_method"] == "GCV"
+    m_default = GAMCore("s(0,bs='cr',k=6)").fit(X, y)
+    m_reml = GAMCore("s(0,bs='cr',k=6)", method="REML").fit(X, y)
+    m_gcv = GAMCore("s(0,bs='cr',k=6)", method="GCV.Cp").fit(X, y)
+    assert m_default.method == "REML"
+    assert m_default.statistics_["method"] == "REML"
+    assert np.allclose(m_default.predict(X), m_reml.predict(X), atol=1e-10)
+    assert not np.allclose(m_default.predict(X), np.asarray(r["def_fit"]), atol=1e-4)
+    assert "default='REML'" in (GAMCore.__doc__ or "")
+    assert "GCV.Cp" in (GAMCore.__doc__ or "")
+
+    # Case-insensitive aliases and canonical reporting; unsupported methods
+    # raise clear ValueErrors (including fit_wood_engine).
+    for meth in ("GCV.Cp", "GCV", "gcv.cp", "gcv"):
+        mg = GAMCore("s(0,bs='cr',k=6)", method=meth).fit(X, y)
+        assert mg.method == "GCV.CP"
+        assert mg.statistics_["method"] == "GCV.CP"
+        assert np.allclose(mg.predict(X), m_gcv.predict(X), atol=1e-10)
+    for meth in ("reml", "REML"):
+        mr = GAMCore("s(0,bs='cr',k=6)", method=meth).fit(X, y)
+        assert mr.method == "REML" and mr.statistics_["method"] == "REML"
+    for bad in ("ML", "P-REML", "P-ML", "foo", "", None, 1):
+        with pytest.raises(ValueError):
+            GAMCore("s(0)", method=bad)
+        with pytest.raises(ValueError):
+            LinGAM(method=bad)
+    with pytest.raises(ValueError, match="Unknown method"):
+        fit_wood_engine(np.column_stack([np.ones(n), x]), y, [np.zeros((2, 2))], method="ML")
+    m_lin_alias = LinGAM(k=6, bs="cr", method="gcv").fit(x, y)
+    assert m_lin_alias.method == "GCV.CP"
+
+    # Wood GAMCore.gridsearch always ranks candidate k configurations by GCV,
+    # even when continuous smoothing estimation uses REML.
+    X2 = np.column_stack([x, rng.uniform(size=n)])
+    y2 = np.sin(2.0 * np.pi * x) + 0.4 * np.sin(2.0 * np.pi * X2[:, 1]) + rng.normal(0.0, 0.12, n)
+    gs = GAMCore("s(0,bs='cr') + s(1,bs='cr')", method="REML").gridsearch(
+        X2, y2, n_splines=[[4, 6, 8], [4, 6]]
+    )
+    direct = [
+        GAMCore(f"s(0,bs='cr',k={k0}) + s(1,bs='cr',k={k1})", method="REML").fit(X2, y2)
+        for k0 in (4, 6, 8)
+        for k1 in (4, 6)
+    ]
+    best_gcv = min(direct, key=lambda mm: mm.statistics_["GCV"])
+    assert (gs._terms[0].k, gs._terms[1].k) == (
+        best_gcv._terms[0].k, best_gcv._terms[1].k
+    )
+    assert gs.statistics_["method"] == "REML"
+    assert "ranked by their GCV score" in (GAMCore.gridsearch.__doc__ or "")
+
+    # Wood LinGAM.gridsearch criterion: fixed-k positive lam uses REML score;
+    # varying k or including lam=0 uses GCV (documented and explicit).
+    xl = np.linspace(0.0, 1.0, 60)
+    yl = np.sin(2.0 * np.pi * xl) + rng.normal(0.0, 0.2, 60)
+    lams_pos = [0.1, 1.0, 10.0]
+    gs_pos = LinGAM(k=8, bs="cr", method="REML").gridsearch(xl, yl, lam=lams_pos)
+    direct_pos = [LinGAM(k=8, bs="cr", sp=s, method="REML").fit(xl, yl) for s in lams_pos]
+    assert gs_pos.lam == lams_pos[int(np.argmin([m.statistics_["score"] for m in direct_pos]))]
+    lams_zero = [0.0, 0.1, 1.0, 10.0]
+    gs_zero = LinGAM(k=8, bs="cr", method="REML").gridsearch(xl, yl, lam=lams_zero)
+    direct_zero = [LinGAM(k=8, bs="cr", sp=s, method="REML").fit(xl, yl) for s in lams_zero]
+    assert gs_zero.lam == lams_zero[int(np.argmin([m.statistics_["GCV"] for m in direct_zero]))]
+    assert gs_zero.lam > 0.0
+    gs_k = LinGAM(bs="cr", method="REML").gridsearch(xl, yl, n_splines=[5, 7, 9])
+    direct_k = [LinGAM(k=k, bs="cr", method="REML").fit(xl, yl) for k in (5, 7, 9)]
+    assert gs_k.k == (5, 7, 9)[int(np.argmin([m.statistics_["GCV"] for m in direct_k]))]
+    assert "criterion" in (LinGAM.gridsearch.__doc__ or "").lower()
+    assert "lam=0" in (LinGAM.gridsearch.__doc__ or "")
+
+    # LinGAM fit_intercept matches GAMCore(fit_intercept=False) on both backends.
+    for Cls, GCls, kwargs, gformula in (
+        (LinGAM, GAMCore, dict(k=6, bs="cr"), "s(0,k=6,bs='cr')"),
+        (EilersLinGAM, EilersCore, dict(n_splines=6), "s(0,n_splines=6)"),
+    ):
+        with pytest.raises(ValueError, match="boolean"):
+            Cls(fit_intercept="False")
+        m_ni = Cls(fit_intercept=False, **kwargs).fit(x, y)
+        g_ni = GCls(gformula, fit_intercept=False).fit(X, y)
+        assert m_ni.fit_intercept is False and m_ni.intercept_ == 0.0
+        assert len(m_ni.coef_) == len(g_ni.coef_)
+        assert np.allclose(m_ni.predict(x), g_ni.predict(X), atol=1e-10)
+        m_wi = Cls(fit_intercept=True, **kwargs).fit(x, y)
+        assert m_wi.fit_intercept is True and len(m_wi.coef_) == len(g_ni.coef_) + 1
+        # gridsearch preserves fit_intercept=False
+        gs_ni = Cls(fit_intercept=False, **kwargs).gridsearch(
+            x, y, n_splines=[6, 8] if Cls is EilersLinGAM else [6, 8]
+        )
+        assert gs_ni.fit_intercept is False
+        assert np.all(np.isfinite(gs_ni.predict(x)))
+        assert "univariate" in (Cls.__doc__ or "").lower()

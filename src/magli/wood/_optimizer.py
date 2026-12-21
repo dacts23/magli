@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from scipy import linalg, optimize
 
-from .._base import _fit_summary_stats, _qr_compress
+from .._base import _fit_summary_stats, _normalize_wood_method, _qr_compress
 from ._tests import wood_re_test, wood_test_stat
 
 def _edf2_per_coef(
@@ -726,9 +726,7 @@ def fit_wood_engine(
 ) -> Dict[str, Any]:
     """Fit GAM using Wood (2011) REML or GCV criteria and compute full statistics."""
     n, p = X.shape
-    method = method.upper()
-    if method not in ("REML", "GCV.CP", "GCV"):
-        raise ValueError(f"Unknown method '{method}'. Choose 'REML' or 'GCV.Cp'.")
+    method = _normalize_wood_method(method)
     if not np.isfinite(gamma) or gamma <= 0.0:
         raise ValueError("gamma must be finite and positive.")
 

@@ -11,6 +11,7 @@ from numpy.typing import ArrayLike
 from .._base import (
     _check_univariate_x,
     _iter_1d,
+    _require_bool,
     _require_int,
     _require_nonneg_float,
     _resolve_lingam_params,
@@ -48,10 +49,22 @@ class LinGAM(GAMCore):
         Alias for `lam`.
     bs : {'tp', 'ts', 'cr', 'cs', 'cc', 'ps', 'cp', 'bs', 're'}, default='tp'
         Spline basis constructor (``'re'`` treats values as categorical random-effect levels).
-    method : {'REML', 'GCV'}, default='REML'
-        Smoothing optimization criterion.
+    method : {'REML', 'GCV.Cp', 'GCV'}, default='REML'
+        Smoothing optimization criterion (case-insensitive; ``'GCV'`` aliases
+        ``'GCV.Cp'``). Magli defaults to ``'REML'`` whereas R ``mgcv`` defaults
+        to ``'GCV.Cp'``; unsupported methods raise ``ValueError``.
     gamma : float, default=1.0
         GCV inflation multiplier.
+    fit_intercept : bool, default=True
+        Whether to fit an unpenalized intercept. With ``False``, the Wood
+        smooth remains sum-to-zero constrained (matching R ``mgcv``'s ``-1``/
+        ``0+`` semantics), so a smooth-only model cannot represent a nonzero
+        mean.
+
+    Notes
+    -----
+    ``LinGAM`` is univariate (one covariate); use :class:`GAMCore` for
+    multi-term or multi-feature models.
     """
 
     _store_design_matrix = True
@@ -67,6 +80,7 @@ class LinGAM(GAMCore):
         bs: str = "tp",
         method: str = "REML",
         gamma: float = 1.0,
+        fit_intercept: bool = True,
     ) -> None:
         n_splines_val, lam_val, spline_order_val = _resolve_lingam_params(
             n_splines, k, lam, sp, spline_order, default_lam=None
@@ -91,11 +105,12 @@ class LinGAM(GAMCore):
         self.knots_: Optional[np.ndarray] = None
 
         m_param = _default_spline_m_1d(bs_lower, spline_order_val)
+        fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
         super().__init__(
             f"s(0, k={n_splines_val}, bs={bs_lower!r}, sp={lam_val!r}, m={m_param!r})",
             method=method,
             gamma=gamma,
-            fit_intercept=True,
+            fit_intercept=fit_intercept,
             spline_order=spline_order_val,
         )
 
@@ -255,6 +270,14 @@ class LinGAM(GAMCore):
     ) -> "LinGAM":
         r"""Select optimal basis dimension `k` (and optionally `lam`) via REML or GCV.
 
+        Candidate selection criterion: with ``method='REML'`` and a grid that
+        varies only ``lam`` at a fixed ``k`` with all positive candidates,
+        candidates are ranked by the REML score (``statistics_['score']``).
+        If the grid varies ``k`` or includes ``lam=0``, candidates are ranked
+        by GCV (REML scores are not comparable across basis dimensions and a
+        zero penalty gives a degenerate REML score). With ``method='GCV.Cp'``
+        candidates are always ranked by GCV.
+
         Parameters
         ----------
         x : array_like of shape (n_samples,) or (n_samples, 1)
@@ -319,6 +342,7 @@ class LinGAM(GAMCore):
                     method=self.method,
                     gamma=gamma,
                     spline_order=self.spline_order,
+                    fit_intercept=self.fit_intercept,
                 )
                 cand_base._compile(x_compile)
             except (ValueError, np.linalg.LinAlgError) as exc:

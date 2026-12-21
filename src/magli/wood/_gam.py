@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _GAMBase, _iter_1d, _require_bool, _require_int, _validate_xyw
+from .._base import _GAMBase, _iter_1d, _normalize_wood_method, _require_bool, _require_int, _validate_xyw
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
@@ -34,8 +34,11 @@ class GAMCore(_GAMBase):
     ----------
     formula : str
         Additive formula expression (e.g. ``"s(0, k=10) + te(1, 2) + l(3)"``).
-    method : {'REML', 'GCV'}, default='REML'
-        Smoothing optimization criterion.
+    method : {'REML', 'GCV.Cp', 'GCV'}, default='REML'
+        Smoothing optimization criterion (case-insensitive; ``'GCV'`` is an
+        alias for ``'GCV.Cp'``). Magli defaults to ``'REML'`` whereas R
+        ``mgcv::gam`` defaults to ``'GCV.Cp'``. ``'ML'``/penalized criteria
+        are not implemented and raise a clear ``ValueError``.
     gamma : float, default=1.0
         GCV penalty inflation multiplier.
     fit_intercept : bool, default=True
@@ -60,9 +63,7 @@ class GAMCore(_GAMBase):
         select: bool = False,
     ) -> None:
         self.formula = formula
-        self.method = method.upper()
-        if self.method not in ("REML", "GCV.CP", "GCV"):
-            raise ValueError(f"Unknown method '{method}'. Choose 'REML' or 'GCV.Cp'.")
+        self.method = _normalize_wood_method(method)
         self.gamma = float(gamma)
         if not np.isfinite(self.gamma) or self.gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
@@ -261,7 +262,12 @@ class GAMCore(_GAMBase):
         weights: Optional[ArrayLike] = None,
         **kwargs: Any,
     ) -> "GAMCore":
-        """Search over candidate basis dimensions k for smooth terms via GCV."""
+        """Search over candidate basis dimensions k for smooth terms via GCV.
+
+        Candidate configurations are always ranked by their GCV score
+        (``statistics_['GCV']``), regardless of ``self.method``; each candidate
+        uses ``self.method`` for continuous smoothing-parameter estimation.
+        """
         k_kw = kwargs.pop("k", None)
         if kwargs:
             raise ValueError(

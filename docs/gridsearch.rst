@@ -39,7 +39,8 @@ How it works:
   a boundary, retries from a coarse grid and keeps the better result.
 * Outer iteration updates :math:`\log \boldsymbol{\lambda}`; inner step computes penalized least-squares coefficients :math:`\boldsymbol{\beta}` and hat matrix traces.
 * Avoids the discretization error, manual grid configuration, and combinatorial scaling of discrete grids.
-* **Optional basis-dimension search**: Wood models also provide ``m.gridsearch(x, y, n_splines=...)`` (or ``g.gridsearch(X, y, n_splines_grids=...)``) if you want to sweep candidate basis dimensions :math:`k` while REML/GCV optimizes :math:`\boldsymbol{\lambda}` continuously at each candidate :math:`k`.
+* **Optional basis-dimension search**: Wood models also provide ``m.gridsearch(x, y, n_splines=...)`` (or ``g.gridsearch(X, y, n_splines_grids=...)``) if you want to sweep candidate basis dimensions :math:`k` while REML/GCV optimizes :math:`\boldsymbol{\lambda}` continuously at each candidate :math:`k`. ``GAMCore.gridsearch`` always ranks candidate configurations by GCV, regardless of ``method``.
+* **Default method and aliases**: Wood models default to ``method='REML'`` (R ``mgcv`` defaults to ``'GCV.Cp'``). ``'GCV.Cp'`` and the ``'GCV'`` alias are accepted case-insensitively and normalized to ``'GCV.CP'``; unsupported criteria such as ``'ML'`` raise a clear ``ValueError``. For Wood ``LinGAM.gridsearch``, a fixed-``k`` grid of positive ``lam`` values under ``method='REML'`` is ranked by REML score; grids that vary ``k`` or include ``lam=0`` are ranked by GCV.
 
 
 2. Discrete GCV Grid Search (Eilers-Marx 1996)
