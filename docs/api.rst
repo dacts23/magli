@@ -88,6 +88,10 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    retaining all rows), matching R ``mgcv::k.check``. Numerically zero residuals
    (exact fits or constant responses) return NaN k-index and p-value by design
    instead of R ``mgcv``'s roundoff-driven ``p=0``/``NaN`` values.
+   ``predict(type='terms')`` orders columns like R ``mgcv`` (parametric terms
+   first in formula order, then smooths in formula order) and carries ``names``,
+   ``columns``, and ``constant`` metadata; ``coef_`` itself remains in
+   formula-term order with the intercept last.
    Constant responses report zero scale/score, ``F=0``, ``p=1``, ``Ref.df=0``,
    finite information criteria via a deterministic zero-scale likelihood floor,
    and a summary note; exact non-constant fits report zero scale while keeping

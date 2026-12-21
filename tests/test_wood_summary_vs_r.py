@@ -1383,9 +1383,14 @@ def test_audit10_fixes_vs_r():
     X_str = np.column_stack([x0, np.where(cat == 0, "a", np.where(cat == 1, "b", "c"))])
     m_str = EilersCore("s(0, k=6) + f(1, coding='dummy')").fit(X_str, y_2d)
     assert m_str.partial_dependence(1, ["a", "b"]).shape == (2,)
+    terms_str = m_str.predict(
+        np.array([[0.5, "a"], [0.5, "b"]], dtype=object), type="terms"
+    )
+    # mgcv orders parametric terms before smooths; locate the factor column by name.
+    factor_col = list(terms_str.names).index("f(1)")
     assert np.allclose(
         m_str.partial_dependence(1, ["a", "b"]),
-        m_str.predict(np.array([[0.5, "a"], [0.5, "b"]], dtype=object), type="terms")[:, 1],
+        terms_str[:, factor_col],
         atol=1e-12,
     )
 

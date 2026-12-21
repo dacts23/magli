@@ -286,6 +286,29 @@ def _fit_summary_stats(
     return null_deviance, dev_explained, r_sq_adj, log_w_sum, n_count
 
 
+class _TermsPrediction(np.ndarray):
+    """ndarray of per-term predictions carrying mgcv-like names/constant metadata."""
+
+    names: List[str]
+    constant: Optional[float]
+
+    def __new__(cls, arr: np.ndarray, names: List[str], constant: Optional[float]):
+        obj = np.asarray(arr).view(cls)
+        obj.names = list(names)
+        obj.constant = constant
+        return obj
+
+    def __array_finalize__(self, obj: Any) -> None:
+        if obj is None:
+            return
+        self.names = getattr(obj, "names", None)
+        self.constant = getattr(obj, "constant", None)
+
+    @property
+    def columns(self) -> List[str]:
+        return self.names
+
+
 class _GAMBase:
     r"""Shared lifecycle, prediction, inference, criteria, and diagnostic methods.
 
@@ -297,7 +320,9 @@ class _GAMBase:
     Attributes
     ----------
     coef_ : ndarray of shape (n_coefficients,) or None
-        Estimated regression coefficients across all model terms and intercept.
+        Estimated regression coefficients in formula-term order (smooth/parametric
+        terms as listed in the formula), followed by the intercept when present.
+        Note that R mgcv stores parametric terms first and smooths afterwards.
     statistics_ : dict or None
         Dictionary of fit criteria, residual statistics, and covariance matrices.
     formula : str
@@ -497,8 +522,13 @@ class _GAMBase:
             Prediction target:
 
             - 'response' : Returns the overall linear predictor :math:`\hat{y} = X\hat{\beta}`.
-            - 'terms' : Returns a 2D matrix of shape `(n_samples, n_terms)` containing
-              the centered contribution of each individual additive term.
+            - 'terms' : Returns a 2D array of shape `(n_samples, n_terms)` with
+              columns ordered like R mgcv: parametric terms first (in formula
+              order), then smooth terms (in formula order). The returned array
+              carries ``.names`` (term labels), ``.columns`` (alias), and
+              ``.constant`` (the intercept, or ``None`` when no intercept is
+              fitted). Note ``coef_`` itself remains in formula-term order with
+              the intercept last.
         se_fit : bool, default=False
             Whether to calculate standard error estimates for each prediction using
             the model covariance matrix (Bayesian :math:`V_p = (X^T W X + S)^{-1} \hat{\sigma}^2`
@@ -561,20 +591,62 @@ class _GAMBase:
         cov = self.statistics_.get("cov")
         if type == "terms":
             n = len(x_arr)
-            terms_fit = np.zeros((n, len(self._terms)), dtype=float)
-            terms_se = (
-                np.zeros((n, len(self._terms)), dtype=float) if se_fit else None
-            )
+            # mgcv orders parametric terms first (formula order), then smooths
+            # (formula order); coefficient order in coef_ stays formula order.
+            param_idx = []
+            smooth_idx = []
             for j, term in enumerate(self._terms):
+                tname = term.__class__.__name__
+                if "SplineTerm" in tname or "TensorTerm" in tname:
+                    smooth_idx.append(j)
+                else:
+                    param_idx.append(j)
+            order = param_idx + smooth_idx
+            names: List[str] = []
+            for j in order:
+                term = self._terms[j]
+                tname = term.__class__.__name__
+                if "FactorTerm" in tname:
+                    names.append(f"f({term.feature})")
+                elif "LinearTerm" in tname:
+                    names.append(f"l({term.feature})")
+                elif "SplineTerm" in tname:
+                    by_str = (
+                        f",by={term.by}"
+                        if getattr(term, "by", None) is not None
+                        else ""
+                    )
+                    names.append(f"s({term.feature}{by_str})")
+                else:
+                    by_str = (
+                        f",by={term.by}"
+                        if getattr(term, "by", None) is not None
+                        else ""
+                    )
+                    kind = getattr(term, "kind", "te")
+                    feats = getattr(term, "features", [])
+                    names.append(
+                        f"{kind}({','.join(str(f) for f in feats)}{by_str})"
+                    )
+            constant = float(self.coef_[-1]) if self.fit_intercept else None
+            terms_fit = np.zeros((n, len(order)), dtype=float)
+            terms_se = (
+                np.zeros((n, len(order)), dtype=float) if se_fit else None
+            )
+            for col, j in enumerate(order):
+                term = self._terms[j]
                 B_j = term.build_columns(x_arr)
                 start, end = self._coef_slices[j]
-                terms_fit[:, j] = B_j @ self.coef_[start:end]
+                terms_fit[:, col] = B_j @ self.coef_[start:end]
                 if se_fit and cov is not None:
                     cov_j = cov[start:end, start:end]
-                    terms_se[:, j] = np.sqrt(
+                    terms_se[:, col] = np.sqrt(
                         np.maximum(np.sum((B_j @ cov_j) * B_j, axis=1), 0.0)
                     )
-            return (terms_fit, terms_se) if se_fit else terms_fit
+            fit_out = _TermsPrediction(terms_fit, names, constant)
+            if se_fit:
+                return fit_out, _TermsPrediction(terms_se, names, None)
+            return fit_out
 
         if type != "response":
             raise ValueError(f"Unknown predict type '{type}'. Choose 'response' or 'terms'.")

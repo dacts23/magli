@@ -2189,3 +2189,79 @@ def test_structured_summary_labels_freq_dispersion_vs_mgcv():
     from magli.eilers import LinGAM as EilersLinGAM
 
     assert "Scale est. (sd)" in EilersLinGAM(k=6).fit(x, y).summary()
+
+def test_predict_terms_order_names_constant_vs_mgcv():
+    rng = np.random.default_rng(156)
+    n = 80
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    g = np.tile(["a", "b", "c"], 27)[:n]
+    y = (
+        np.sin(2.0 * np.pi * x)
+        + 0.5 * z
+        + np.array([0.0, 1.0, -1.0])[np.unique(g, return_inverse=True)[1]]
+        + rng.normal(0.0, 0.2, n)
+    )
+    X = np.column_stack([x, z, g])
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z,
+                        g = factor(payload$g), y = payload$y)
+        pack <- function(m) {
+          pr <- predict(m, type = "terms", se.fit = TRUE)
+          pr0 <- predict(m, type = "terms")
+          list(fit = unname(as.matrix(pr$fit)),
+               se = unname(as.matrix(pr$se.fit)),
+               names = colnames(pr$fit),
+               constant = attr(pr0, "constant"))
+        }
+        m1 <- gam(y ~ s(x, bs = "cr", k = 6) + z + g, data = d, method = "REML")
+        m2 <- gam(y ~ g + z + s(x, bs = "cr", k = 6), data = d, method = "REML")
+        m3 <- gam(y ~ s(x, bs = "cr", k = 6) + z + g - 1, data = d, method = "REML")
+        cat(toJSON(list(m1 = pack(m1), m2 = pack(m2), m3 = pack(m3)), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": z, "g": g, "y": y},
+    )
+    import warnings as _warnings
+
+    cases = [
+        ("m1", "s(0,bs='cr',k=6)+l(1)+f(2,coding='dummy')", True,
+         ["l(1)", "f(2)", "s(0)"]),
+        ("m2", "f(2,coding='dummy')+l(1)+s(0,bs='cr',k=6)", True,
+         ["f(2)", "l(1)", "s(0)"]),
+        ("m3", "s(0,bs='cr',k=6)+l(1)+f(2,coding='dummy')", False,
+         ["l(1)", "f(2)", "s(0)"]),
+    ]
+    def _const(v):
+        if v is None:
+            return None
+        if isinstance(v, dict):
+            return _const(next(iter(v.values()))) if v else None
+        if isinstance(v, list):
+            return _const(v[0]) if v else None
+        return float(v)
+
+    for key, formula, fit_intercept, expected_names in cases:
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore")
+            m = GAMCore(formula, fit_intercept=fit_intercept, method="REML").fit(X, y)
+        fit, se = m.predict(X, type="terms", se_fit=True)
+        rr = r[key]
+        assert list(fit.names) == expected_names
+        assert list(fit.columns) == expected_names
+        assert list(se.names) == expected_names
+        assert np.allclose(fit, np.asarray(rr["fit"]), atol=1e-5)
+        assert np.allclose(se, np.asarray(rr["se"]), atol=1e-4)
+        r_const = _const(rr["constant"])
+        if fit_intercept:
+            assert np.isclose(fit.constant, r_const, atol=1e-6)
+            assert np.isclose(fit.constant, m.intercept_, atol=1e-12)
+            assert np.isclose(fit.constant, m.coef_[-1], atol=1e-12)
+        else:
+            assert fit.constant is None and r_const is None
+        assert se.constant is None
+        assert np.allclose(
+            fit.sum(axis=1) + (0.0 if fit.constant is None else fit.constant),
+            m.predict(X),
+            atol=1e-8,
+        )
