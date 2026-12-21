@@ -711,7 +711,9 @@ def test_lingam_conflicting_aliases_and_1d_feature_names():
         plt.close(fig)
 
     assert "Scale est. (sd)" in EilersLinGAM().fit(x, y).summary()
-    assert "Scale est. (var)" in WoodLinGAM().fit(x, y).summary()
+    wood_summary = WoodLinGAM().fit(x, y).summary()
+    assert "Scale est. =" in wood_summary and "Scale est. (var)" not in wood_summary
+    assert "-REML =" in wood_summary
 
 
 def test_audit6_validation_plot_guard_and_design_matrix_retention():

@@ -235,6 +235,7 @@ class GAMCore(_GAMBase):
             "zero_scale_floor": fit_res["zero_scale_floor"],
             "constant_response": fit_res["constant_response"],
             "saturated": fit_res["saturated"],
+            "R": fit_res["R"],
         }
         self._training_weights = (
             None if w_arr is None else np.asarray(w_arr, dtype=float).copy()

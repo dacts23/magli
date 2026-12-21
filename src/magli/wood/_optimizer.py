@@ -1138,5 +1138,6 @@ def fit_wood_engine(
         "zero_scale_floor": zero_scale_floor,
         "constant_response": constant_response,
         "saturated": is_saturated,
+        "R": R,
         "optimizer": optimizer_info,
     }

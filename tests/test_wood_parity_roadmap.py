@@ -1883,7 +1883,7 @@ def test_constant_response_exact_fit_and_saturated_regimes_vs_mgcv():
             assert np.isfinite(m.loglikelihood())
             assert np.isfinite(m.aic()) and np.isfinite(m.bic())
             assert "constant response" in text_summary
-            assert "Scale est. (var) = 0.0000" in text_summary
+            assert "Scale est. = 0.0000" in text_summary
             results[(val, method)] = (m.loglikelihood(), m.aic())
     # Constant y=5 and y=0 share the deterministic likelihood floor (AIC differs
     # only by edf, not by roundoff scale).
@@ -2076,3 +2076,116 @@ def test_anova_response_identity_negative_f_and_options_vs_mgcv():
     assert np.allclose([row["p_value"] for row in pt], r_pterms_p, atol=1e-4)
     with pytest.warns(UserWarning, match="test argument ignored"):
         m2.anova(test="F")
+
+def test_structured_summary_labels_freq_dispersion_vs_mgcv():
+    rng = np.random.default_rng(155)
+    n = 100
+    x = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    g = np.tile(["a", "b", "c"], 34)[:n]
+    y = (
+        np.sin(2.0 * np.pi * x)
+        + 0.5 * z
+        + np.array([0.0, 1.0, -1.0])[np.unique(g, return_inverse=True)[1]]
+        + rng.normal(0.0, 0.2, n)
+    )
+    X = np.column_stack([x, z, g])
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, z = payload$z,
+                        g = factor(payload$g), y = payload$y)
+        m <- gam(y ~ s(x, bs = "cr", k = 6) + z + g, data = d, method = "REML")
+        pack <- function(s) list(
+          ptab = unname(s$p.table), stab = unname(s$s.table),
+          pterms = unname(s$pTerms.table),
+          rank = s$rank, np = s$np, cov_scaled = as.numeric(s$cov.scaled),
+          cov_unscaled = as.numeric(s$cov.unscaled),
+          residual_df = s$residual.df, m = s$m, scale = s$scale,
+          r_sq = s$r.sq, dev_expl = s$dev.expl,
+          p_coeff = as.numeric(s$p.coeff), se = as.numeric(s$se),
+          p_t = as.numeric(s$p.t), p_pv = as.numeric(s$p.pv),
+          chi_sq = as.numeric(s$chi.sq), s_pv = as.numeric(s$s.pv),
+          edf = as.numeric(s$edf), pTerms_df = as.numeric(s$pTerms.df),
+          pTerms_chi = as.numeric(s$pTerms.chi.sq),
+          pTerms_pv = as.numeric(s$pTerms.pv),
+          method = s$method, sp_criterion = as.numeric(s$sp.criterion)
+        )
+        cat(toJSON(list(
+          default = pack(summary(m)),
+          freq = pack(summary(m, freq = TRUE)),
+          disp = pack(summary(m, dispersion = 2)),
+          freq_disp = pack(summary(m, freq = TRUE, dispersion = 2)),
+          text_default = capture.output(print(summary(m))),
+          text_disp = capture.output(print(summary(m, dispersion = 2)))
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "z": z, "g": g, "y": y},
+    )
+    import warnings as _warnings
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m = GAMCore("s(0,bs='cr',k=6)+l(1)+f(2,coding='dummy')", method="REML").fit(X, y)
+    for key, kwargs in (
+        ("default", {}),
+        ("freq", {"freq": True}),
+        ("disp", {"dispersion": 2}),
+        ("freq_disp", {"freq": True, "dispersion": 2}),
+    ):
+        d = m.summary_dict(**kwargs)
+        rr = r[key]
+        ptab = np.array(
+            [[row["estimate"], row["se"], row["stat"], row["p_value"]] for row in d["p_table"]]
+        )
+        stab = np.array(
+            [[row["edf"], row["ref_df"], row["stat"], row["p_value"]] for row in d["s_table"]]
+        )
+        pterms = np.array(
+            [[row["df"], row["stat"], row["p_value"]] for row in d["p_terms_table"]]
+        )
+        assert np.allclose(ptab, np.asarray(rr["ptab"]).reshape(ptab.shape), rtol=1e-6, atol=1e-7)
+        assert np.allclose(stab, np.asarray(rr["stab"]).reshape(stab.shape), rtol=1e-4, atol=1e-4)
+        assert np.allclose(pterms, np.asarray(rr["pterms"]).reshape(pterms.shape), rtol=1e-5, atol=1e-7)
+        assert d["rank"] == rr["rank"] and d["np"] == rr["np"] and d["m"] == rr["m"]
+        assert np.isclose(d["residual_df"], rr["residual_df"], rtol=1e-8)
+        assert np.isclose(d["scale"], rr["scale"], rtol=1e-8)
+        assert np.isclose(d["r_sq"], rr["r_sq"], atol=1e-8)
+        assert np.isclose(d["dev_expl"], rr["dev_expl"], atol=1e-8)
+        assert np.isclose(d["sp_criterion"], rr["sp_criterion"], atol=1e-6)
+        assert d["method"] == rr["method"]
+        assert np.allclose(d["cov_scaled"], np.asarray(rr["cov_scaled"]).reshape(d["cov_scaled"].shape), rtol=1e-7, atol=1e-9)
+        assert np.allclose(d["cov_unscaled"], np.asarray(rr["cov_unscaled"]).reshape(d["cov_unscaled"].shape), rtol=1e-7, atol=1e-9)
+        assert np.allclose(d["se"], np.asarray(rr["se"]).reshape(d["se"].shape), rtol=1e-7, atol=1e-9)
+        assert np.allclose(d["p_coeff"], np.asarray(rr["p_coeff"]).reshape(d["p_coeff"].shape), rtol=1e-7, atol=1e-9)
+        assert np.allclose(d["p_t"], np.asarray(rr["p_t"]).reshape(d["p_t"].shape), rtol=1e-6, atol=1e-7)
+        assert np.allclose(d["p_pv"], np.asarray(rr["p_pv"]).reshape(d["p_pv"].shape), rtol=1e-5, atol=1e-8)
+        assert np.allclose(d["chi_sq"], np.asarray(rr["chi_sq"]).reshape(d["chi_sq"].shape), rtol=1e-5, atol=1e-6)
+        assert np.allclose(d["s_pv"], np.asarray(rr["s_pv"]).reshape(d["s_pv"].shape), rtol=1e-4, atol=1e-6)
+        assert np.allclose(d["edf"], np.asarray(rr["edf"]).reshape(d["edf"].shape), rtol=1e-7, atol=1e-8)
+        assert np.allclose(d["pTerms_df"], np.asarray(rr["pTerms_df"]).reshape(d["pTerms_df"].shape), rtol=1e-7)
+        assert np.allclose(d["pTerms_chi_sq"], np.asarray(rr["pTerms_chi"]).reshape(d["pTerms_chi_sq"].shape), rtol=1e-6, atol=1e-8)
+        assert np.allclose(d["pTerms_pv"], np.asarray(rr["pTerms_pv"]).reshape(d["pTerms_pv"].shape), rtol=1e-5, atol=1e-8)
+        assert "p_table" in d and "p_terms_table" in d and "pTerms_table" in d and "s_table" in d
+        assert d["summary"] == m.summary(**kwargs)
+
+    # Labels/sign fixes and structured accessors.
+    text = m.summary()
+    assert "-REML =" in text and "\nREML =" not in text
+    assert "Scale est. =" in text and "Scale est. (var)" not in text
+    assert "Parametric coefficients:" in text
+    assert "Approximate significance of smooth terms:" in text
+    text_disp = m.summary(dispersion=2)
+    assert "z value" in text_disp and "Pr(>|z|)" in text_disp
+    assert "Chi.sq" in text_disp
+    assert m.summary(structured=True)["rank"] == m.summary_dict()["rank"]
+    assert m.summary_tables()["np"] == len(m.coef_)
+    # Single-model anova with dispersion/freq reuses the structured summary.
+    an_disp = m.anova(dispersion=2)
+    assert np.isclose(an_disp["scale"], 2.0)
+    assert "z value" in an_disp["summary"]
+    # GCV label and Eilers scale label remain intact.
+    m_gcv = GAMCore("s(0,bs='cr',k=6)", method="GCV").fit(X, y)
+    assert "GCV =" in m_gcv.summary()
+    from magli.eilers import LinGAM as EilersLinGAM
+
+    assert "Scale est. (sd)" in EilersLinGAM(k=6).fit(x, y).summary()

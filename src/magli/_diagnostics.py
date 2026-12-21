@@ -198,93 +198,13 @@ def check_basis_dim(
     }
 
 
-def _single_model_anova_result(model: Any) -> Dict[str, Any]:
+def _single_model_anova_result(
+    model: Any, freq: bool = False, dispersion: Optional[float] = None
+) -> Dict[str, Any]:
     """Structured mgcv-like single-model anova/summary tables."""
-    model._check_fitted()
-    st = model.statistics_
-    n = int(st["n_samples"])
-    df_res = max(n - float(st["edof"]), 1.0)
-    tiny = np.finfo(float).tiny
-
-    p_rows: List[Dict[str, Any]] = []
-    p_terms_rows: List[Dict[str, Any]] = []
-    s_rows: List[Dict[str, Any]] = []
-
-    def _add_param(name: str, idx: int) -> None:
-        b = float(model.coef_[idx])
-        se_b = float(st["se"][idx])
-        if se_b > 0.0:
-            tb = b / se_b
-            pb = float(2.0 * stats.t.sf(abs(tb), df=df_res))
-        else:
-            tb, pb = 0.0, 1.0
-        p_rows.append(
-            {"name": name, "estimate": b, "se": se_b, "t": tb, "p_value": pb}
-        )
-
-    if getattr(model, "fit_intercept", False):
-        _add_param("(Intercept)", len(model.coef_) - 1)
-    for i, t in enumerate(model._terms):
-        tname = type(t).__name__
-        start = model._coef_slices[i][0]
-        if "FactorTerm" in tname:
-            levels = (
-                t._levels[1:]
-                if t.coding == "dummy" and not getattr(t, "full_levels", False)
-                else t._levels
-            )
-            for j, level in enumerate(levels):
-                lvl_str = (
-                    f"{level:g}"
-                    if isinstance(level, (int, float, np.number))
-                    else str(level)
-                )
-                _add_param(f"f({t.feature}){lvl_str}", start + j)
-            p_terms_rows.append(
-                {
-                    "name": f"f({t.feature})",
-                    "df": float(st["ref_df_per_term"][i]),
-                    "f": float(st["f_stat_per_term"][i]),
-                    "p_value": float(st["p_values_per_term"][i]),
-                }
-            )
-        elif "LinearTerm" in tname:
-            _add_param(f"l({t.feature})", start)
-            p_terms_rows.append(
-                {
-                    "name": f"l({t.feature})",
-                    "df": float(st["ref_df_per_term"][i]),
-                    "f": float(st["f_stat_per_term"][i]),
-                    "p_value": float(st["p_values_per_term"][i]),
-                }
-            )
-        elif "SplineTerm" in tname or "TensorTerm" in tname:
-            by_str = f",by={t.by}" if getattr(t, "by", None) is not None else ""
-            if "SplineTerm" in tname:
-                label = f"s({t.feature}{by_str})"
-            else:
-                feats = getattr(t, "features", [])
-                kind = getattr(t, "kind", "te")
-                label = f"{kind}({','.join(str(f) for f in feats)}{by_str})"
-            s_rows.append(
-                {
-                    "term": label,
-                    "edf": float(st["edf_per_term"][i]),
-                    "ref_df": float(st["ref_df_per_term"][i]),
-                    "f": float(st["f_stat_per_term"][i]),
-                    "p_value": float(st["p_values_per_term"][i]),
-                }
-            )
-
-    return {
-        "p_table": p_rows,
-        "p_terms_table": p_terms_rows,
-        "pTerms_table": p_terms_rows,
-        "s_table": s_rows,
-        "res_df": float(n - float(st["edof"])),
-        "n": n,
-        "summary": model.summary(),
-    }
+    data = model.summary_dict(freq=freq, dispersion=dispersion)
+    data["res_df"] = data["residual_df"]
+    return data
 
 
 def compare_anova(
@@ -301,7 +221,7 @@ def compare_anova(
             import warnings
 
             warnings.warn("test argument ignored", UserWarning, stacklevel=2)
-        return _single_model_anova_result(model)
+        return _single_model_anova_result(model, freq=freq, dispersion=dispersion)
 
     if test is not None and test not in ("F", "Chisq", "LRT"):
         raise ValueError(
