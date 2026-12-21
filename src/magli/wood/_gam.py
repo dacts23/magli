@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _GAMBase, _active_x, _iter_1d, _require_int, _validate_xyw
+from .._base import _GAMBase, _iter_1d, _require_int, _validate_xyw
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
@@ -126,7 +126,7 @@ class GAMCore(_GAMBase):
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
         state = self._snapshot_fit_state()
         try:
-            self._compile(_active_x(x_arr, w_arr))
+            self._compile(x_arr)
             return self._fit_compiled(x_arr, y_arr, w_arr)
         except Exception:
             self._restore_fit_state(state)
@@ -333,7 +333,7 @@ class GAMCore(_GAMBase):
 
         # Cache compiled terms by (term_idx, k) so unchanged bases are compiled once.
         n_features = x_arr.shape[1] if x_arr.ndim > 1 else 1
-        x_compile = _active_x(x_arr, w_arr)
+        x_compile = x_arr
         searched_set = set(smooth_indices)
         term_cache: Dict[Tuple[int, Optional[int]], _WoodTerm] = {}
         for i in range(len(self._terms)):

@@ -939,9 +939,10 @@ def fit_wood_engine(
         for i, idx in enumerate(free_indices):
             best_sp[idx] = float(np.exp(opt.x[i]))
 
-    # mgcv reports scale.est = RSS/(n - edf); the REML profile scale can differ
-    # from it for rank-deficient/overlapping fits.
-    scale_val = best_rss / max(n_obs - best_edf, 1.0)
+    # mgcv reports scale.est = RSS/(n - edf): REML uses total rows, GCV uses
+    # positive-weight rows; the REML profile scale can differ for rank-deficient fits.
+    n_scale = n if method == "REML" else n_obs
+    scale_val = best_rss / max(n_scale - best_edf, 1.0)
     Vp = best_H_inv * scale_val
     H_inv_RtR = best_H_inv @ RtR
     Ve = (H_inv_RtR @ best_H_inv) * scale_val
@@ -1034,8 +1035,8 @@ def fit_wood_engine(
     scale_out = scale_val * w_scale
     best_sp_out = [s * w_scale for s in best_sp]
 
-    null_deviance, dev_explained, r_sq_adj, orig_log_w_sum, _ = _fit_summary_stats(
-        y_raw, X @ best_coef, weights, best_rss_out, total_edf
+    null_deviance, dev_explained, r_sq_adj, orig_log_w_sum, n_samples = _fit_summary_stats(
+        y_raw, X @ best_coef, weights, best_rss_out, total_edf, n_total=n
     )
 
     if method == "REML":
@@ -1079,6 +1080,6 @@ def fit_wood_engine(
         "score": score_out,
         "method": method,
         "log_weights_sum": orig_log_w_sum,
-        "n_samples": n_obs,
+        "n_samples": n_samples,
         "optimizer": optimizer_info,
     }

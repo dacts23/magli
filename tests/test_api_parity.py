@@ -519,24 +519,38 @@ def test_deviance_explained_matches_stats_on_tiny_y(GAMCls):
 
 
 def test_zero_weights_effective_sample_count():
-    """Zero weights exclude inactive observations from n_samples, scale, GCV, and loglikelihood."""
+    """Wood follows mgcv all-row n/REML scale; Eilers keeps active-row count; logLik stays finite."""
     rng = np.random.default_rng(42)
     x = np.linspace(0.0, 1.0, 100)
     y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 100)
     w = np.r_[np.ones(50), np.zeros(50)]
 
-    for LinCls, GamCls in ((EilersLinGAM, EilersGAMCore), (WoodLinGAM, WoodGAMCore)):
+    for backend, LinCls, GamCls in (
+        ("eilers", EilersLinGAM, EilersGAMCore),
+        ("wood", WoodLinGAM, WoodGAMCore),
+    ):
         m = LinCls(n_splines=8).fit(x, y, weights=w)
-        assert m.statistics_["n_samples"] == 50
+        assert m.statistics_["n_samples"] == (100 if backend == "wood" else 50)
         assert np.isfinite(m.scale_)
         assert np.isfinite(m.statistics_["GCV"])
         assert np.isfinite(m.loglikelihood())
+        assert np.isfinite(m.aic())
 
         g_sub = GamCls("l(0)").fit(x[:50], y[:50])
         g_zw = GamCls("l(0)").fit(x, y, weights=w)
-        assert g_zw.statistics_["n_samples"] == 50
-        assert np.isclose(g_zw.scale_, g_sub.scale_, rtol=1e-10)
-        assert np.isclose(g_zw.loglikelihood(), g_sub.loglikelihood(), atol=1e-10)
+        if backend == "wood":
+            # mgcv summary n is total rows and REML scale uses total-row df;
+            # magli intentionally keeps logLik/AIC finite instead of mgcv's -Inf/Inf.
+            assert g_zw.statistics_["n_samples"] == 100
+            assert np.allclose(g_zw.predict(x[:50]), g_sub.predict(x[:50]), atol=1e-10)
+            expected_scale = g_zw.statistics_["rss"] / max(100.0 - g_zw.edf_, 1.0)
+            assert np.isclose(g_zw.scale_, expected_scale, rtol=1e-10)
+            assert g_zw.scale_ < g_sub.scale_
+            assert np.isfinite(g_zw.loglikelihood()) and np.isfinite(g_zw.aic())
+        else:
+            assert g_zw.statistics_["n_samples"] == 50
+            assert np.isclose(g_zw.scale_, g_sub.scale_, rtol=1e-10)
+            assert np.isclose(g_zw.loglikelihood(), g_sub.loglikelihood(), atol=1e-10)
 
 
 def test_3d_predict_lam_reset_gamma_validation_and_docstrings():
@@ -616,11 +630,18 @@ def test_audit2_input_formula_and_zero_weight_validation():
     x_zw = np.concatenate([x_act, [1000.0]])
     y_zw = np.concatenate([y_act, [9999.0]])
     w_zw = np.concatenate([np.ones(30), [0.0]])
-    for LinCls, kw in ((WoodLinGAM, {"k": 8, "bs": "cr"}), (EilersLinGAM, {"n_splines": 8})):
+    for backend, LinCls, kw in (("wood", WoodLinGAM, {"k": 8, "bs": "cr"}), ("eilers", EilersLinGAM, {"n_splines": 8})):
         m_act = LinCls(**kw).fit(x_act, y_act)
         m_zw = LinCls(**kw).fit(x_zw, y_zw, weights=w_zw)
-        assert np.allclose(m_zw.knots_, m_act.knots_, atol=1e-12)
-        assert np.allclose(m_zw.predict(x_act), m_act.predict(x_act), atol=1e-10)
+        if backend == "wood":
+            # mgcv compiles Wood bases/knots on all rows, including zero-weight rows.
+            expected_knots = np.quantile(np.unique(x_zw), np.linspace(0.0, 1.0, 8))
+            assert np.allclose(m_zw.knots_, expected_knots, atol=1e-12)
+            assert m_zw.knots_[-1] == 1000.0
+            assert not np.allclose(m_zw.predict(x_act), m_act.predict(x_act), atol=1e-6)
+        else:
+            assert np.allclose(m_zw.knots_, m_act.knots_, atol=1e-12)
+            assert np.allclose(m_zw.predict(x_act), m_act.predict(x_act), atol=1e-10)
 
 
 def test_audit3_univariate_guard_aliases_and_live_formula():

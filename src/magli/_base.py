@@ -248,8 +248,10 @@ def _fit_summary_stats(
     weights: Optional[np.ndarray],
     rss: float,
     edf: float,
+    *,
+    n_total: Optional[int] = None,
 ) -> Tuple[float, float, float, float, int]:
-    """Compute null deviance, deviance explained, adjusted R^2, log-weight sum, and active n."""
+    """Compute null deviance, deviance explained, adjusted R^2, log-weight sum, and n."""
     if weights is not None:
         mask = weights > 0
         w_pos = weights[mask]
@@ -269,16 +271,17 @@ def _fit_summary_stats(
         log_w_sum = 0.0
         res_w = y - y_hat
 
+    n_count = n_total if n_total is not None else n_obs
     dev_explained = (
         float(max(0.0, 1.0 - rss / null_deviance)) if null_deviance > 0.0 else 0.0
     )
     var_y0 = float(np.var(y0_w))
     r_sq_adj = (
-        1.0 - (float(np.var(res_w)) * (n_obs - 1)) / (var_y0 * max(n_obs - edf, 1.0))
+        1.0 - (float(np.var(res_w)) * (n_count - 1)) / (var_y0 * max(n_count - edf, 1.0))
         if var_y0 > 0.0
         else 0.0
     )
-    return null_deviance, dev_explained, r_sq_adj, log_w_sum, n_obs
+    return null_deviance, dev_explained, r_sq_adj, log_w_sum, n_count
 
 
 class _GAMBase:

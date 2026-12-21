@@ -1408,3 +1408,128 @@ def test_no_intercept_factor_dummy_promotion_matches_mgcv(method, r_method):
 
     with pytest.raises(ValueError, match="collinear with the intercept"):
         GAMCore("f(0,coding='one-hot') + f(1,coding='one-hot')", fit_intercept=False)
+
+def test_zero_weight_all_rows_basis_scale_summary_check_vs_mgcv():
+    rng = np.random.default_rng(132)
+    n = 80
+    x = rng.uniform(size=n)
+    x1 = rng.uniform(size=n)
+    z = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + 0.3 * z + rng.normal(0.0, 0.15, n)
+    w = np.ones(n)
+    w[:20] = 0.0
+    X = np.column_stack([x, x1, z])
+    cases = [
+        ("s_reml", "s(0,bs='cr',k=8)", 's(x, bs="cr", k=8)', "REML", "REML", True),
+        ("s_gcv", "s(0,bs='cr',k=8)", 's(x, bs="cr", k=8)', "GCV", "GCV.Cp", True),
+        ("te_reml", "te(0,1,bs='cr',k=4)", 'te(x, x1, bs="cr", k=4)', "REML", "REML", False),
+        ("te_gcv", "te(0,1,bs='cr',k=4)", 'te(x, x1, bs="cr", k=4)', "GCV", "GCV.Cp", False),
+        ("ss_reml", "s(0,bs='cr',k=6)+s(2,bs='cr',k=6)",
+         's(x, bs="cr", k=6) + s(z, bs="cr", k=6)', "REML", "REML", False),
+        ("fix_reml", "s(0,bs='cr',k=8,sp=0.5)", 's(x, bs="cr", k=8, sp=0.5)',
+         "REML", "REML", True),
+        ("fix_gcv", "s(0,bs='cr',k=8,sp=0.5)", 's(x, bs="cr", k=8, sp=0.5)',
+         "GCV", "GCV.Cp", True),
+    ]
+    for name, pyf, rf, method, rmethod, check_sp in cases:
+        r = run_r(
+            f"""
+            w <- payload$w; y <- payload$y
+            d <- data.frame(x = payload$x, x1 = payload$x1,
+                            z = payload$z, y = y, w = w)
+            m <- gam(y ~ {rf}, data = d, weights = w, method = "{rmethod}")
+            sm <- summary(m)
+            ll <- suppressWarnings(logLik(m))
+            cat(toJSON(list(
+              fit = as.numeric(fitted(m)), edf = sum(m$edf), scale = m$sig2,
+              score = as.numeric(m$gcv.ubre), sp = as.numeric(m$sp),
+              rss = sum(w * (y - fitted(m))^2),
+              r2adj = sm$r.sq, devexp = sm$dev.expl, n = sm$n,
+              loglik_inf = is.infinite(as.numeric(ll)),
+              aic_inf = is.infinite(as.numeric(AIC(m)))
+            ), digits = 15, auto_unbox = TRUE))
+            """,
+            payload={"x": x, "x1": x1, "z": z, "y": y, "w": w},
+        )
+        m = GAMCore(pyf, method=method).fit(X, y, w)
+        assert np.max(np.abs(m.predict(X) - np.asarray(r["fit"]))) < 1e-4
+        assert abs(m.edf_ - r["edf"]) < 1e-3
+        assert np.isclose(m.scale_, r["scale"], rtol=1e-4)
+        assert abs(m.statistics_["score"] - r["score"]) < 1e-3
+        if check_sp:
+            assert np.allclose(m.statistics_["sp"], r["sp"], rtol=1e-4)
+        assert m.statistics_["n_samples"] == 80
+        assert abs(m.statistics_["r_sq_adj"] - r["r2adj"]) < 1e-5
+        assert abs(m.statistics_["deviance_explained"] - r["devexp"]) < 1e-5
+        assert r["n"] == 80
+        # mgcv logLik/AIC become -Inf/Inf due to log(0) in prior weights; magli
+        # keeps them finite by dropping zero-weight rows from the log-weight term.
+        assert r["loglik_inf"] is True and r["aic_inf"] is True
+        assert np.isfinite(m.loglikelihood()) and np.isfinite(m.aic())
+        summary_text = m.summary()
+        assert "n = 80" in summary_text
+        chk = m.check(X, y)
+        assert "Basis dimension" in chk["summary"]
+
+
+def test_zero_weight_lingam_knots_gridsearch_vs_mgcv():
+    rng = np.random.default_rng(133)
+    n = 60
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+    w = np.ones(n)
+    w[:15] = 0.0
+    r = run_r(
+        """
+        w <- payload$w; y <- payload$y
+        d <- data.frame(x = payload$x, y = y)
+        m <- gam(y ~ s(x, bs = "cr", k = 8), data = d, weights = w,
+                 method = "REML")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), edf = sum(m$edf), scale = m$sig2,
+          score = as.numeric(m$gcv.ubre), xp = as.numeric(m$smooth[[1]]$xp),
+          n = summary(m)$n
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y, "w": w},
+    )
+    m = LinGAM(k=8, bs="cr", method="REML").fit(x, y, weights=w)
+    assert np.max(np.abs(m.predict(x) - np.asarray(r["fit"]))) < 1e-5
+    assert abs(m.edf_ - r["edf"]) < 1e-4
+    assert np.isclose(m.scale_, r["scale"], rtol=1e-5)
+    assert abs(m.statistics_["score"] - r["score"]) < 1e-4
+    assert np.allclose(m.knots_, r["xp"], atol=1e-10)
+    assert m.statistics_["n_samples"] == r["n"] == 60
+    assert "n = 60" in m.summary()
+
+    # Gridsearch also compiles on all rows and selects the best candidate.
+    gs = LinGAM(bs="cr", method="REML").gridsearch(
+        x, y, n_splines=[6, 8], weights=w
+    )
+    direct = [
+        LinGAM(k=k, bs="cr", method="REML").fit(x, y, weights=w)
+        for k in (6, 8)
+    ]
+    best = min(direct, key=lambda mm: mm.statistics_["score"])
+    assert gs.k == best.n_splines
+    assert np.allclose(gs.predict(x), best.predict(x), atol=1e-8)
+    assert gs.statistics_["n_samples"] == 60
+
+    # Zero-weight outlier is still included in all-row knot placement, like mgcv.
+    x_act = np.linspace(0.0, 1.0, 30)
+    y_act = np.sin(2.0 * np.pi * x_act)
+    x_zw = np.concatenate([x_act, [1000.0]])
+    y_zw = np.concatenate([y_act, [9999.0]])
+    w_zw = np.concatenate([np.ones(30), [0.0]])
+    r_out = run_r(
+        """
+        d <- data.frame(x = payload$x)
+        sm <- smoothCon(s(x, bs = "cr", k = 8), data = d, absorb.cons = FALSE,
+                        scale.penalty = FALSE)[[1]]
+        cat(toJSON(list(xp = as.numeric(sm$xp)), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x_zw},
+    )
+    m_out = LinGAM(k=8, bs="cr", method="REML").fit(x_zw, y_zw, weights=w_zw)
+    assert np.allclose(m_out.knots_, r_out["xp"], atol=1e-10)
+    assert m_out.knots_[-1] == 1000.0

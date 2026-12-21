@@ -9,7 +9,6 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from .._base import (
-    _active_x,
     _check_univariate_x,
     _iter_1d,
     _require_int,
@@ -220,12 +219,11 @@ class LinGAM(GAMCore):
         """
         _check_univariate_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        x_act = _active_x(x_arr, w_arr)
         state = self._snapshot_fit_state()
         try:
-            self._compile(x_act)
+            self._compile(x_arr)
             self._fit_compiled(x_arr, y_arr, w_arr)
-            self._set_knots_attrs(x_act)
+            self._set_knots_attrs(x_arr)
         except Exception:
             self._restore_fit_state(state)
             raise
@@ -276,7 +274,7 @@ class LinGAM(GAMCore):
             raise ValueError("gamma must be finite and positive.")
         _check_univariate_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        x_compile = _active_x(x_arr, w_arr)
+        x_compile = x_arr
         if self.bs == "re":
             if lam is None:
                 self.gamma = gamma

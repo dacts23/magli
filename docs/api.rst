@@ -73,6 +73,11 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    is included. In that mode the first Wood dummy-coded ``f()`` term uses all
    levels (like ``mgcv``'s ``0 + g``), while later dummy factors drop their
    reference level; explicit ``coding='one-hot'`` stays all-levels.
+   Zero-weight rows still participate in Wood basis/knot compilation, summary
+   ``n``, and REML residual degrees of freedom (matching R ``mgcv``), while
+   optimization and Eilers exclude inactive rows; Wood ``logLik``/AIC stay
+   finite by omitting zero-weight rows from the log-weight term where R
+   ``mgcv`` returns ``-Inf``/``Inf``.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 
