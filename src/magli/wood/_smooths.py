@@ -14,6 +14,7 @@ Supported basis types:
 
 from __future__ import annotations
 
+import warnings
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -21,7 +22,7 @@ from scipy import linalg
 from scipy.interpolate import BSpline
 from scipy.sparse.linalg import ArpackError, eigsh
 
-from .._base import _require_int
+from .._base import _missing_mask, _require_int
 
 
 def _validate_strictly_increasing(xk: np.ndarray) -> None:
@@ -632,7 +633,18 @@ def predict_smooth_basis(x: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
     bs = meta["bs"]
     if bs == "re":
         x_re = np.asarray(x).ravel()
-        return (x_re[:, None] == meta["levels"][None, :]).astype(float)
+        missing = _missing_mask(x_re)
+        B = (x_re[:, None] == meta["levels"][None, :]).astype(float)
+        unseen = ~missing & ~np.any(B > 0.0, axis=1)
+        if np.any(unseen):
+            vals = ", ".join(sorted({repr(v) for v in x_re[unseen]}))
+            warnings.warn(
+                f"Unseen level(s) {vals} for random effect; using zero contribution.",
+                UserWarning,
+                stacklevel=2,
+            )
+        B[missing, :] = np.nan
+        return B
     x = np.asarray(x, dtype=float).ravel()
     if bs in ("tp", "ts"):
         shift = meta["shift"]

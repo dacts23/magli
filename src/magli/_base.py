@@ -47,6 +47,21 @@ def _active_x(x: np.ndarray, weights: Optional[np.ndarray]) -> np.ndarray:
     return x[weights > 0] if (weights is not None and np.any(weights == 0)) else x
 
 
+def _missing_mask(values: np.ndarray) -> np.ndarray:
+    """Boolean mask for None/NaN/inf values in numeric or object arrays."""
+    arr = np.asarray(values)
+    if arr.dtype.kind in ("f", "c"):
+        return ~np.isfinite(arr)
+    return np.array(
+        [
+            v is None
+            or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
+            for v in arr
+        ],
+        dtype=bool,
+    )
+
+
 def _require_int(val: Any, name: str) -> int:
     """Validate and coerce an integer parameter, rejecting bools and floats."""
     if isinstance(val, bool) or not isinstance(val, (int, np.integer)):

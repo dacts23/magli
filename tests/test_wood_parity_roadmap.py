@@ -205,6 +205,61 @@ def test_reml_extreme_weight_bound_restart_vs_mgcv():
     assert np.isclose(model.statistics_["score"], r["score"], atol=1e-4)
 
 
+def test_predict_factor_unseen_raises_and_missing_is_nan():
+    rng = np.random.default_rng(61)
+    n = 60
+    x = rng.uniform(size=n)
+    g = np.tile(np.array(["a", "b", "c"]), 20)
+    y = np.sin(2.0 * np.pi * x) + np.array([0.0, 1.0, -1.0])[np.tile([0, 1, 2], 20)] + rng.normal(0.0, 0.1, n)
+    X = np.empty((n, 2), dtype=object)
+    X[:, 0] = x
+    X[:, 1] = g
+    model = GAMCore("s(0,bs='cr',k=6)+f(1,coding='dummy')", method="REML").fit(X, y)
+    with pytest.raises(ValueError, match="Unseen"):
+        model.predict(np.array([[0.2, "z"]], dtype=object))
+    with pytest.raises(ValueError, match="Unseen"):
+        model.partial_dependence(1, np.array(["z"], dtype=object))
+    for missing in (np.nan, None):
+        nd = np.empty((2, 2), dtype=object)
+        nd[:, 0] = [0.2, 0.3]
+        nd[:, 1] = [missing, "a"]
+        pred, se = model.predict(nd, se_fit=True)
+        assert np.isnan(pred[0]) and np.isnan(se[0])
+        assert np.isfinite(pred[1])
+        assert np.isnan(model.confidence_intervals(nd)[0]).all()
+
+    X_num = np.column_stack([x, np.tile([0.0, 1.0, 2.0], 20)])
+    model_num = GAMCore("s(0,bs='cr',k=6)+f(1,coding='dummy')", method="REML").fit(X_num, y)
+    with pytest.raises(ValueError, match="Unseen"):
+        model_num.predict(np.array([[0.2, 3.0]]))
+    assert np.isnan(model_num.predict(np.array([[0.2, np.nan]]))[0])
+
+
+def test_predict_re_unseen_warns_and_missing_is_nan():
+    rng = np.random.default_rng(62)
+    n = 60
+    g = np.tile(np.array(["a", "b", "c"]), 20)
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + np.tile([0.0, 1.0, -1.0], 20) + rng.normal(0.0, 0.1, n)
+    model = LinGAM(bs="re", method="REML").fit(g, y)
+    with pytest.warns(UserWarning, match="Unseen"):
+        unseen_pred = model.predict(np.array(["z"]))
+    assert np.isfinite(unseen_pred[0])
+    for missing in (np.nan, None):
+        assert np.isnan(model.predict(np.array([missing], dtype=object))[0])
+
+    X = np.empty((n, 2), dtype=object)
+    X[:, 0] = g
+    X[:, 1] = x
+    te_model = GAMCore("te(0,1,bs=['re','cr'],k=4)", method="REML").fit(X, y)
+    with pytest.warns(UserWarning, match="Unseen"):
+        te_unseen = te_model.predict(np.array([["z", 0.5]], dtype=object))
+    assert np.isfinite(te_unseen[0])
+    assert np.isnan(te_model.predict(np.array([[np.nan, 0.5]], dtype=object))[0])
+    assert np.isnan(te_model.predict(np.array([[None, 0.5]], dtype=object))[0])
+    assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
+
+
 def test_failed_refit_preserves_fitted_gamcore():
     rng = np.random.default_rng(40)
     n = 60

@@ -9,6 +9,7 @@ from .._base import (
     _khatri_rao,
     _kron_blocks,
     _kron_sum,
+    _missing_mask,
     _pop_alias,
     _require_int,
     _require_nonneg_float,
@@ -240,7 +241,16 @@ class _FactorTerm(_Term):
         if self._levels is None:
             self.compile(x)
         col = np.asarray(x[:, self.feature]).ravel()
+        missing = _missing_mask(col)
         B = (col[:, None] == self._levels[None, :]).astype(float)
+        unseen = ~missing & ~np.any(B > 0.0, axis=1)
+        if np.any(unseen):
+            vals = ", ".join(sorted({repr(v) for v in col[unseen]}))
+            raise ValueError(
+                f"Unseen level(s) {vals} for factor feature {self.feature}; "
+                f"training levels: {list(self._levels)}"
+            )
+        B[missing, :] = np.nan
         return B[:, 1:] if self.coding == 'dummy' else B
 
     def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:
