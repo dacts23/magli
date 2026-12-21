@@ -962,6 +962,27 @@ def fit_wood_engine(
                 if s_norm > 0.0:
                     S_unit[s0:s1, s0:s1] += sub / s_norm
 
+    H_final = RtR + S_final
+    if p > 0:
+        ev_H = linalg.eigvalsh(H_final, check_finite=False)
+        max_ev = float(ev_H[-1]) if ev_H.size else 0.0
+        rank_H = (
+            int(np.sum(ev_H > max(max_ev * 1e-12, np.finfo(float).tiny)))
+            if max_ev > 0.0
+            else 0
+        )
+    else:
+        rank_H = 0
+    optimizer_info["rank"] = rank_H
+    optimizer_info["rank_deficient"] = bool(rank_H < p)
+    if compute_inference and optimizer_info["rank_deficient"]:
+        warnings.warn(
+            "Rank-deficient model matrix/penalty: coefficients, REML score, "
+            "and edf2 may be parameterization-dependent.",
+            UserWarning,
+            stacklevel=2,
+        )
+
     edf2_per_coef = None
     if compute_inference and method == "REML" and free_indices and scale_val > 0.0:
         # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.

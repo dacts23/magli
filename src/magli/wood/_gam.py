@@ -70,6 +70,18 @@ class GAMCore(_GAMBase):
         self.select = bool(select)
 
         configs = parse_formula(formula)
+        deduped = []
+        seen = set()
+        for cfg in configs:
+            key = (
+                cfg["type"],
+                tuple(cfg["features"]),
+                tuple(sorted((k, repr(v)) for k, v in cfg["kwargs"].items())),
+            )
+            if key not in seen:
+                seen.add(key)
+                deduped.append(cfg)
+        configs = deduped
         self._term_configs = configs
         self._terms: List[_WoodTerm] = instantiate_wood_terms(
             configs,

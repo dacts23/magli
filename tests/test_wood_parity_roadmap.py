@@ -275,6 +275,51 @@ def test_predict_re_unseen_warns_and_missing_is_nan():
     assert np.isnan(te_model.partial_dependence(0, np.array([[np.nan, 0.5]], dtype=object))[0])
 
 
+def test_duplicate_identical_smooth_deduped_vs_mgcv():
+    rng = np.random.default_rng(80)
+    n = 60
+    x = rng.uniform(size=n)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+    r = run_r(
+        """
+        d <- data.frame(x = payload$x, y = payload$y)
+        m <- gam(y ~ s(x, bs = "cr", k = 6) + s(x, bs = "cr", k = 6),
+                 data = d, method = "REML")
+        cat(toJSON(list(
+          fit = as.numeric(fitted(m)), sp = as.numeric(m$sp),
+          edf = sum(m$edf), scale = m$sig2,
+          score = as.numeric(m$gcv.ubre), aic = AIC(m),
+          nsmooth = length(m$smooth)
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x": x, "y": y},
+    )
+    model = GAMCore("s(0,bs='cr',k=6)+s(0,bs='cr',k=6)", method="REML").fit(
+        x.reshape(-1, 1), y
+    )
+    assert len(model._terms) == r["nsmooth"] == 1
+    assert np.max(np.abs(model.predict(x.reshape(-1, 1)) - np.asarray(r["fit"]))) < 1e-8
+    assert np.isclose(model.statistics_["sp"][0], r["sp"], rtol=1e-4)
+    assert np.isclose(model.edf_, r["edf"], atol=1e-5)
+    assert np.isclose(model.scale_, r["scale"], rtol=1e-6)
+    assert np.isclose(model.statistics_["score"], r["score"], atol=1e-4)
+    assert np.isclose(model.aic(), r["aic"], atol=1e-3)
+
+
+def test_rank_deficient_fit_warns_and_records_rank():
+    rng = np.random.default_rng(16)
+    n = 100
+    x = rng.uniform(size=n)
+    y = 2.0 * x + np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, n)
+    with pytest.warns(UserWarning, match="Rank-deficient"):
+        model = GAMCore("l(0)+s(0,bs='cr',k=8)", method="REML").fit(
+            x.reshape(-1, 1), y
+        )
+    opt = model.statistics_["optimizer"]
+    assert opt["rank_deficient"] is True
+    assert opt["rank"] < len(model.coef_)
+
+
 def test_failed_refit_preserves_fitted_gamcore():
     rng = np.random.default_rng(40)
     n = 60
