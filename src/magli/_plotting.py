@@ -388,9 +388,14 @@ def plot_lingam_decomposition(
         ax1.legend(fontsize=6 if show_weighted else 7, loc="upper right")
 
     ax2 = axes[1]
-    vals = np.append(model.coef_[:k_smooth], model.coef_[-1])
-    labels = [f"{prefix}_{j}" for j in range(k_smooth)] + ["intercept"]
-    ax2.bar(range(len(vals)), vals, color=colors + ["dimgray"])
+    vals = model.coef_[:k_smooth]
+    labels = [f"{prefix}_{j}" for j in range(k_smooth)]
+    bar_colors = colors
+    if model.fit_intercept:
+        vals = np.append(vals, model.coef_[-1])
+        labels = labels + ["intercept"]
+        bar_colors = colors + ["dimgray"]
+    ax2.bar(range(len(vals)), vals, color=bar_colors)
     ax2.set_xticks(range(len(vals)))
     ax2.set_xticklabels(labels, rotation=45, ha="right", fontsize=7)
     ax2.axhline(0, color="k")
@@ -399,10 +404,11 @@ def plot_lingam_decomposition(
     ax3 = axes[2]
     ax3.scatter(x_arr, y_arr, alpha=0.5, color="gray", s=12, label="Data")
     if show_weighted:
+        intercept_val = model.intercept_
         for j in range(k_smooth):
             ax3.plot(
                 x_grid,
-                model.coef_[j] * B_grid[:, j] + model.coef_[-1],
+                model.coef_[j] * B_grid[:, j] + intercept_val,
                 color=colors[j],
                 lw=1,
                 ls="-",
@@ -438,31 +444,14 @@ def plot_diagnostics(
     ``sqrt(w) * (y - mu)`` using supplied ``weights`` or stored training
     weights when lengths match (matching ``check()``).
     """
-    from ._base import _validate_weights, _validate_xyw
+    from ._base import _validate_xyw
 
     plt = _import_pyplot()
     model._check_fitted()
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
 
-    if offset is not None:
-        off_arr = model._validate_explicit_offset(offset, len(y_arr))
-    else:
-        stored_off = getattr(model, "_training_explicit_offset", None)
-        off_arr = (
-            np.asarray(stored_off, dtype=float)
-            if stored_off is not None and len(stored_off) == len(y_arr)
-            else None
-        )
+    w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
     y_fit = model.predict(x_arr, offset=off_arr)
-    if weights is not None:
-        w_arr = _validate_weights(weights, len(y_arr))
-    else:
-        stored = getattr(model, "_training_weights", None)
-        w_arr = (
-            np.asarray(stored, dtype=float)
-            if stored is not None and len(stored) == len(y_arr)
-            else None
-        )
     raw_res = y_arr - y_fit
     residuals = raw_res if w_arr is None else np.sqrt(w_arr) * raw_res
     if w_arr is None:

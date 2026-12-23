@@ -18,7 +18,7 @@ from .._base import (
     _validate_xyw,
 )
 from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
-from ._gam import GAMCore
+from ._gam import GAMCore, _finalize_gridsearch_best
 from ._terms import _WoodSplineTerm, _default_spline_m_1d
 
 
@@ -266,6 +266,12 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         return super().predict(x, type=type, se_fit=se_fit, **kwargs)
 
+    def partial_dependence(
+        self, term_idx: int, x: ArrayLike, se_fit: bool = False
+    ):
+        _check_univariate_x(x)
+        return super().partial_dependence(term_idx, x, se_fit=se_fit)
+
     def gridsearch(
         self,
         x: ArrayLike,
@@ -316,8 +322,13 @@ class LinGAM(GAMCore):
         x_compile = x_arr
         if self.bs == "re":
             if lam is None:
+                prev_gamma = self.gamma
                 self.gamma = gamma
-                return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+                try:
+                    return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+                except Exception:
+                    self.gamma = prev_gamma
+                    raise
             k_list = [self.n_splines]
         else:
             default_k = [self.n_splines] if lam is not None else np.arange(5, 25, 2)
@@ -363,14 +374,6 @@ class LinGAM(GAMCore):
             for l_cand in lam_list:
                 try:
                     cand = copy.copy(cand_base)
-                    term_copy = copy.copy(cand_base._terms[0])
-                    cand._terms = [term_copy]
-                    cand._term_configs = [
-                        {
-                            **cand_base._term_configs[0],
-                            "kwargs": dict(cand_base._term_configs[0]["kwargs"]),
-                        }
-                    ]
                     cand.lam = l_cand
                     cand._fit_compiled(
                         x_arr, y_arr, w_arr, compute_inference=False,
@@ -384,17 +387,7 @@ class LinGAM(GAMCore):
                     continue
 
         if best_cand is not None:
-            best_cand._fit_compiled(
-                x_arr,
-                y_arr,
-                w_arr,
-                compute_inference=True,
-                clear_cache=True,
-                sp_opt=best_cand.statistics_.get(
-                    "full_sp", best_cand.statistics_["sp"]
-                ),
-                offset=offset,
-            )
+            _finalize_gridsearch_best(best_cand, x_arr, y_arr, w_arr, offset)
             self.gamma = gamma
             self._adopt_fit(best_cand)
             self._set_knots_attrs(x_compile)

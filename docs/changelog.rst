@@ -1,6 +1,21 @@
 Changelog
 =========
 
+Version 2.4.1
+-------------
+*Released 2026-12-23*
+
+* **Audit Fixes & R ``mgcv`` Parity**:
+  - Fixed ``_khatri_rao()`` 0-row reshape crash for ``te()``/``ti()`` predictions when ``na_action="omit"`` drops all rows, and limited ``predict(..., na_action="omit")`` missing-row checks to columns referenced by the model.
+  - Stored ``Vp_unscaled`` and ``Ve_unscaled`` (normalized by ``w_scale`` in Wood) so ``vcov(dispersion=...)`` and ``summary_dict(dispersion=...)`` return exact finite results on noiseless (``zero_scale=True``) fits matching R ``mgcv``, validated ``dispersion`` via ``_validate_scale()`` across ``vcov()``, ``summary_dict()``, and ``anova()``, and aligned Eilers ``summary_dict()`` default covariance with ``Ve`` so ``se``, ``cov_scaled``, and ``dispersion=`` remain consistent.
+  - Fixed Eilers ``summary()`` scale display (``Scale est. (sd)``), Eilers ``summary_dict(dispersion=...)`` smooth Chi.sq/p-value recomputation, near-saturated Eilers ``residual_df`` consistency, and ``cooks_distance()`` / ``vcov(sandwich=True)`` zero-scale handling on exact and constant fits.
+  - Fixed ``_dependent_smooth_columns()`` rank truncation of ``Q1`` and ``apply_side_constraints()`` ``aug_cache`` updates for overlapping smooths, preserved winning optimizer diagnostics and GCV/UBRE finite-difference Hessian across Wood ``GAMCore.gridsearch()`` / ``LinGAM.gridsearch()``, rejected mismatched observation weights in ``anova()`` (while keeping nested offset tests supported), and guarded ``p == 0`` offset-only no-intercept models against false collinearity warnings.
+  - Hardened state rollback on failed Eilers ``fit()``/``gridsearch()`` and Wood ``gridsearch()`` (``gamma``), handled zero-weight unseen factor categories in Eilers ``fit()``/``gridsearch()``/accessors, enforced univariate input checks on ``LinGAM.model_matrix()`` and ``LinGAM.partial_dependence()``, fixed ``LinGAM.plot_decomposition()`` with ``fit_intercept=False``, removed dead ``sp_vcov(edge_correct=...)``, and fixed ``predict()`` warning behavior for unknown/empty ``terms``/``exclude``.
+* **Performance & Cleanup**:
+  - Replaced triple-loop ``np.einsum`` in ``influence()`` with BLAS ``np.sum((X @ Vp) * X, axis=1)`` (~11x faster), extracted ``_optimize_wood_rho()`` and ``_finalize_gridsearch_best()``, deduplicated ``_FIT_STATE_ATTRS`` and ``_validate_scale``, and removed redundant rendering/copying in ``summary()``, ``wood.LinGAM.gridsearch()``, and ``eilers.GAMCore.fit()``.
+* **Tests**:
+  - Added ``test_ponytail_audit_regression_fixes`` and ``test_ponytail_audit2_fixes_and_mgcv_parity`` verifying all edge cases against R ``mgcv``.
+
 Version 2.4.0
 -------------
 *Released 2026-12-21*

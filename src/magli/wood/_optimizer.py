@@ -822,6 +822,138 @@ def _eval_wood_criterion(
     return score, coef, H_inv, rss, scale_est, edf
 
 
+def _optimize_wood_rho(
+    RtR: np.ndarray,
+    pen: Dict[str, Any],
+    free_indices: List[int],
+    p: int,
+    method: str,
+    _eval: Any,
+) -> Tuple[np.ndarray, float, np.ndarray, Optional[np.ndarray], float, float, float, List[float], Dict[str, Any], bool]:
+    """Run L-BFGS-B multistart smoothing-parameter optimization with dynamic bound expansion."""
+    sp_vals = pen["sp_vals"]
+    n_pens = pen["n_pens"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+    rho_init = _init_rho(RtR, pen_bounds, pen_sub, n_pens, free_indices, p)
+    rho_bounds = [
+        (
+            -15.0 if float(r0) >= -10.0 else max(-150.0, float(r0) - 20.0),
+            25.0 if float(r0) <= 20.0 else min(150.0, float(r0) + 25.0),
+        )
+        for r0 in rho_init
+    ]
+    lo = np.array([b[0] for b in rho_bounds])
+    hi = np.array([b[1] for b in rho_bounds])
+    if method in ("REML", "ML"):
+        def _eval_opt(r: np.ndarray) -> Any:
+            return _eval(r, compute_grad=True)
+    else:
+        _, _, _, _, init_scale_est, _ = _eval(rho_init, compute_details=True)
+        opt_scale = max(float(init_scale_est), np.finfo(float).tiny)
+
+        def _eval_opt(r: np.ndarray) -> Any:
+            score, grad = _eval(r, compute_grad=True)
+            return score / opt_scale, grad / opt_scale
+
+    opt = optimize.minimize(
+        _eval_opt,
+        rho_init,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=rho_bounds,
+        options={"ftol": 1e-14, "gtol": 1e-10},
+    )
+    n_starts = 1
+    hit_lo_descending = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
+    at_lo = opt.x <= lo + 0.1
+    at_hi = opt.x >= hi - 0.1
+    stuck_interior = (~at_lo) & (~at_hi) & (np.abs(opt.jac) > 1e-6)
+    # Skip restart when REML/ML cleanly converges to the upper bound (noise/linear smooths).
+    needs_restart = (
+        not opt.success
+        or np.any(at_lo)
+        or (method not in ("REML", "ML") and np.any(opt.x >= hi - 5.0))
+        or np.any((opt.x >= hi - 5.0) & (opt.jac > 1e-8))
+        or np.any(stuck_interior)
+    )
+    if needs_restart:
+        center = np.where((lo == -15.0) & (hi == 25.0), 0.0, rho_init)
+        if np.any(hit_lo_descending):
+            lo = np.where(hit_lo_descending, np.maximum(-150.0, lo - 30.0), lo)
+            rho_bounds = list(zip(lo.tolist(), hi.tolist()))
+        candidates = [
+            np.clip(center + v, lo, hi) for v in (-8.0, -4.0, 0.0, 4.0, 8.0)
+        ]
+        candidates.extend([lo.copy(), hi.copy()])
+        if np.any(hit_lo_descending):
+            candidates.append(np.clip(opt.x, lo, hi))
+        r_grid = min(candidates, key=lambda r: _eval_opt(r)[0])
+        opt2 = optimize.minimize(
+            _eval_opt,
+            r_grid,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=rho_bounds,
+            options={"ftol": 1e-14, "gtol": 1e-10},
+        )
+        n_starts += 1
+        if opt2.fun < opt.fun:
+            opt = opt2
+    for _ in range(4):
+        outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
+        if not np.any(outward_lo):
+            break
+        new_lo = np.where(outward_lo, np.maximum(-150.0, lo - 30.0), lo)
+        if np.all(new_lo == lo):
+            break
+        lo = new_lo
+        rho_bounds = list(zip(lo.tolist(), hi.tolist()))
+        opt_new = optimize.minimize(
+            _eval_opt,
+            np.clip(opt.x, lo, hi),
+            jac=True,
+            method="L-BFGS-B",
+            bounds=rho_bounds,
+            options={"ftol": 1e-14, "gtol": 1e-10},
+        )
+        n_starts += 1
+        if opt_new.fun < opt.fun:
+            opt = opt_new
+        else:
+            break
+    opt_x = opt.x.copy()
+    raw_grad = _eval(opt.x, compute_grad=True)[1]
+    grad_norm = float(np.linalg.norm(raw_grad))
+    at_lower_bound = bool(np.any(opt.x <= lo + 0.1))
+    at_upper_bound = bool(np.any(opt.x >= hi - 0.1))
+    opt_updates = {
+        "success": bool(opt.success),
+        "nit": int(opt.nit),
+        "nfev": int(opt.nfev),
+        "grad_norm": grad_norm,
+        "hessian_positive_definite": None,
+        "at_lower_bound": at_lower_bound,
+        "at_upper_bound": at_upper_bound,
+        "n_starts": n_starts,
+        "message": str(opt.message),
+        "grad": np.asarray(raw_grad, dtype=float).copy(),
+        "hess": None,
+    }
+    outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-6)
+    warn_outward = bool(np.any(outward_lo) or (not opt.success and at_lower_bound))
+    best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
+        opt.x, compute_details=True
+    )
+    best_sp = list(sp_vals)
+    for i, idx in enumerate(free_indices):
+        best_sp[idx] = float(np.exp(opt.x[i]))
+    return (
+        opt_x, best_score, best_coef, best_H_inv, best_rss,
+        best_scale, best_edf, best_sp, opt_updates, warn_outward,
+    )
+
+
 def fit_wood_engine(
     X: np.ndarray,
     y: np.ndarray,
@@ -920,6 +1052,7 @@ def fit_wood_engine(
         "grad": None,
         "hess": None,
     }
+    opt_x: Optional[np.ndarray] = None
     if len(free_indices) == 0:
         best_score, best_coef, best_H_inv, best_rss, _, best_edf = _eval(
             np.zeros(0), compute_details=True
@@ -937,6 +1070,7 @@ def fit_wood_engine(
         rho_opt = np.log(
             np.array([sp_opt[idx] / w_scale for idx in free_indices], dtype=float)
         )
+        opt_x = rho_opt.copy()
         best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
             rho_opt, compute_details=True
         )
@@ -945,144 +1079,18 @@ def fit_wood_engine(
             best_sp[idx] = float(sp_opt[idx] / w_scale)
         optimizer_info["message"] = "smoothing parameters supplied"
     else:
-        n_free = len(free_indices)
-        rho_init = _init_rho(RtR, pen_bounds, pen_sub, n_pens, free_indices, p)
-        rho_bounds = [
-            (
-                -15.0 if float(r0) >= -10.0 else max(-150.0, float(r0) - 20.0),
-                25.0 if float(r0) <= 20.0 else min(150.0, float(r0) + 25.0),
-            )
-            for r0 in rho_init
-        ]
-        lo = np.array([b[0] for b in rho_bounds])
-        hi = np.array([b[1] for b in rho_bounds])
-        if method in ("REML", "ML"):
-            def _eval_opt(r: np.ndarray) -> Any:
-                return _eval(r, compute_grad=True)
-        else:
-            _, _, _, _, init_scale_est, _ = _eval(rho_init, compute_details=True)
-            opt_scale = max(float(init_scale_est), np.finfo(float).tiny)
-
-            def _eval_opt(r: np.ndarray) -> Any:
-                score, grad = _eval(r, compute_grad=True)
-                return score / opt_scale, grad / opt_scale
-
-        opt = optimize.minimize(
-            _eval_opt,
-            rho_init,
-            jac=True,
-            method="L-BFGS-B",
-            bounds=rho_bounds,
-            options={"ftol": 1e-14, "gtol": 1e-10},
-        )
-        n_starts = 1
-        hit_lo_descending = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
-        at_lo = opt.x <= lo + 0.1
-        at_hi = opt.x >= hi - 0.1
-        stuck_interior = (~at_lo) & (~at_hi) & (np.abs(opt.jac) > 1e-6)
-        # Skip restart when REML/ML cleanly converges to the upper bound (noise/linear smooths).
-        needs_restart = (
-            not opt.success
-            or np.any(at_lo)
-            or (method not in ("REML", "ML") and np.any(opt.x >= hi - 5.0))
-            or np.any((opt.x >= hi - 5.0) & (opt.jac > 1e-8))
-            or np.any(stuck_interior)
-        )
-        if needs_restart:
-            center = np.where((lo == -15.0) & (hi == 25.0), 0.0, rho_init)
-            if np.any(hit_lo_descending):
-                lo = np.where(hit_lo_descending, np.maximum(-150.0, lo - 30.0), lo)
-                rho_bounds = list(zip(lo.tolist(), hi.tolist()))
-            candidates = [
-                np.clip(center + v, lo, hi) for v in (-8.0, -4.0, 0.0, 4.0, 8.0)
-            ]
-            candidates.extend([lo.copy(), hi.copy()])
-            if np.any(hit_lo_descending):
-                candidates.append(np.clip(opt.x, lo, hi))
-            r_grid = min(candidates, key=lambda r: _eval_opt(r)[0])
-            opt2 = optimize.minimize(
-                _eval_opt,
-                r_grid,
-                jac=True,
-                method="L-BFGS-B",
-                bounds=rho_bounds,
-                options={"ftol": 1e-14, "gtol": 1e-10},
-            )
-            n_starts += 1
-            if opt2.fun < opt.fun:
-                opt = opt2
-        for _ in range(4):
-            outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
-            if not np.any(outward_lo):
-                break
-            new_lo = np.where(outward_lo, np.maximum(-150.0, lo - 30.0), lo)
-            if np.all(new_lo == lo):
-                break
-            lo = new_lo
-            rho_bounds = list(zip(lo.tolist(), hi.tolist()))
-            opt_new = optimize.minimize(
-                _eval_opt,
-                np.clip(opt.x, lo, hi),
-                jac=True,
-                method="L-BFGS-B",
-                bounds=rho_bounds,
-                options={"ftol": 1e-14, "gtol": 1e-10},
-            )
-            n_starts += 1
-            if opt_new.fun < opt.fun:
-                opt = opt_new
-            else:
-                break
-        raw_grad = _eval(opt.x, compute_grad=True)[1]
-        grad_norm = float(np.linalg.norm(raw_grad))
-        at_lower_bound = bool(np.any(opt.x <= lo + 0.1))
-        at_upper_bound = bool(np.any(opt.x >= hi - 0.1))
-        hessian_pd: Optional[bool] = None
-        hess_out: Optional[np.ndarray] = None
-        if compute_inference:
-            hess = np.zeros((n_free, n_free), dtype=float)
-            step = 1e-5 * np.maximum(1.0, np.abs(opt.x))
-            for i in range(n_free):
-                xp = opt.x.copy()
-                xm = opt.x.copy()
-                xp[i] += step[i]
-                xm[i] -= step[i]
-                gp = _eval(xp, compute_grad=True)[1]
-                gm = _eval(xm, compute_grad=True)[1]
-                hess[:, i] = (gp - gm) / (2.0 * step[i])
-            hess = 0.5 * (hess + hess.T)
-            if np.all(np.isfinite(hess)):
-                hessian_pd = bool(np.all(np.linalg.eigvalsh(hess) > 0.0))
-                hess_out = hess.copy()
-        optimizer_info.update(
-            {
-                "success": bool(opt.success),
-                "nit": int(opt.nit),
-                "nfev": int(opt.nfev),
-                "grad_norm": grad_norm,
-                "hessian_positive_definite": hessian_pd,
-                "at_lower_bound": at_lower_bound,
-                "at_upper_bound": at_upper_bound,
-                "n_starts": n_starts,
-                "message": str(opt.message),
-                "grad": np.asarray(raw_grad, dtype=float).copy(),
-                "hess": hess_out,
-            }
-        )
-        outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-6)
-        if np.any(outward_lo) or (not opt.success and at_lower_bound):
+        (
+            opt_x, best_score, best_coef, best_H_inv, best_rss,
+            best_scale, best_edf, best_sp, opt_updates, warn_outward,
+        ) = _optimize_wood_rho(RtR, pen, free_indices, p, method, _eval)
+        optimizer_info.update(opt_updates)
+        if warn_outward:
             warnings.warn(
                 "Smoothing parameter optimization stopped at a bound with an "
                 "outward gradient.",
                 RuntimeWarning,
                 stacklevel=2,
             )
-        best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
-            opt.x, compute_details=True
-        )
-        best_sp = list(sp_vals)
-        for i, idx in enumerate(free_indices):
-            best_sp[idx] = float(np.exp(opt.x[i]))
 
     # mgcv reports scale.est = RSS/(n - edf): REML/ML use total rows, GCV/UBRE
     # use positive-weight rows; known scale fixes the residual variance.
@@ -1091,8 +1099,10 @@ def fit_wood_engine(
     else:
         n_scale = n if method in ("REML", "ML") else n_obs
         scale_val = best_rss / max(n_scale - best_edf, 1.0)
+    Vp_unscaled = best_H_inv / w_scale
     Vp = best_H_inv * scale_val
     H_inv_RtR = best_H_inv @ RtR
+    Ve_unscaled = (H_inv_RtR @ best_H_inv) / w_scale
     Ve = (H_inv_RtR @ best_H_inv) * scale_val
     se = np.sqrt(np.maximum(np.diag(Vp), 0.0))
 
@@ -1153,10 +1163,12 @@ def fit_wood_engine(
         )
     else:
         rank_H = 0
-    if compute_inference:
-        col_norms = np.linalg.norm(X_w, axis=0)
+    if p == 0:
+        condition_number = None
+    elif compute_inference:
+        col_norms = np.linalg.norm(R, axis=0)
         if col_norms.size and np.all(col_norms > np.finfo(float).tiny):
-            svals = linalg.svdvals(X_w / col_norms[None, :])
+            svals = linalg.svdvals(R / col_norms[None, :])
             condition_number = (
                 float(svals[0] / svals[-1])
                 if svals[-1] > np.finfo(float).tiny
@@ -1174,7 +1186,6 @@ def fit_wood_engine(
     optimizer_info["rank_deficient"] = bool(rank_H < p)
     optimizer_info["condition_number"] = condition_number
     optimizer_info["ill_conditioned"] = ill_conditioned
-    optimizer_info["hess_profile"] = optimizer_info.get("hess")
     if compute_inference:
         if optimizer_info["rank_deficient"]:
             warnings.warn(
@@ -1244,7 +1255,30 @@ def fit_wood_engine(
         )
         hess_aug = np.array([[c_fixed]], dtype=float)
     if hess_aug is not None:
-        optimizer_info["hess"] = np.asarray(hess_aug, dtype=float).copy()
+        hess_arr = np.asarray(hess_aug, dtype=float).copy()
+        optimizer_info["hess"] = hess_arr
+        if free_indices and np.all(np.isfinite(hess_arr)):
+            optimizer_info["hessian_positive_definite"] = bool(
+                np.all(np.linalg.eigvalsh(hess_arr) > 0.0)
+            )
+    elif compute_inference and opt_x is not None and free_indices:
+        n_free = len(free_indices)
+        hess = np.zeros((n_free, n_free), dtype=float)
+        step = 1e-5 * np.maximum(1.0, np.abs(opt_x))
+        for i in range(n_free):
+            xp = opt_x.copy()
+            xm = opt_x.copy()
+            xp[i] += step[i]
+            xm[i] -= step[i]
+            gp = _eval(xp, compute_grad=True)[1]
+            gm = _eval(xm, compute_grad=True)[1]
+            hess[:, i] = (gp - gm) / (2.0 * step[i])
+        hess = 0.5 * (hess + hess.T)
+        if np.all(np.isfinite(hess)):
+            optimizer_info["hessian_positive_definite"] = bool(
+                np.all(np.linalg.eigvalsh(hess) > 0.0)
+            )
+            optimizer_info["hess"] = hess.copy()
     if compute_inference and coef_slices is not None:
         if constant_response or is_saturated:
             edf_per_term = [
@@ -1320,6 +1354,8 @@ def fit_wood_engine(
         "Vp": Vp,
         "Ve": Ve,
         "Vc": vc_cov,
+        "Vp_unscaled": Vp_unscaled,
+        "Ve_unscaled": Ve_unscaled,
         "se": se,
         "edof": total_edf,
         "edof1": float(np.sum(edf1_per_coef)),

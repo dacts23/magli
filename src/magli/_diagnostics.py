@@ -42,7 +42,7 @@ def check_basis_dim(
     NaN k-index and p-value as a safety guard instead of mgcv's roundoff-driven
     ``p=0``/``NaN`` values.
     """
-    from ._base import _require_int, _validate_weights, _validate_y
+    from ._base import _require_int, _validate_y
 
     model._check_fitted()
     subsample = _require_int(subsample, "subsample")
@@ -54,24 +54,7 @@ def check_basis_dim(
     if len(x_arr) != len(y_arr):
         raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
 
-    if weights is not None:
-        w_arr = _validate_weights(weights, len(y_arr))
-    else:
-        stored = getattr(model, "_training_weights", None)
-        w_arr = (
-            np.asarray(stored, dtype=float)
-            if stored is not None and len(stored) == len(y_arr)
-            else None
-        )
-    if offset is not None:
-        off_arr = model._validate_explicit_offset(offset, len(y_arr))
-    else:
-        stored_off = getattr(model, "_training_explicit_offset", None)
-        off_arr = (
-            np.asarray(stored_off, dtype=float)
-            if stored_off is not None and len(stored_off) == len(y_arr)
-            else None
-        )
+    w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
     rsd = y_arr - model.predict(x_arr, offset=off_arr)
     if w_arr is not None:
         rsd = np.sqrt(w_arr) * rsd
@@ -347,8 +330,7 @@ def concurvity(model: Any, full: bool = True) -> Any:
     model._check_fitted()
     if getattr(model, "_training_x", None) is None:
         raise RuntimeError("Training covariates are not available.")
-    x_arr = model._reshape_x(model._training_x)
-    Xfull = model._build_model_matrix(x_arr)
+    Xfull = np.asarray(model.model_matrix(), dtype=float)
     coef = np.asarray(model.coef_, dtype=float)
     blocks: List[np.ndarray] = []
     coef_blocks: List[np.ndarray] = []
@@ -454,20 +436,17 @@ def compare_anova(
         raise ValueError(
             f"Un-supported test '{test}'. Choose 'F', 'Chisq', or 'LRT'."
         )
+    from ._base import _validate_scale
+
     if dispersion is not None:
-        if (
-            isinstance(dispersion, bool)
-            or not np.isfinite(float(dispersion))
-            or float(dispersion) <= 0.0
-        ):
-            raise ValueError("dispersion must be finite and positive.")
-        dispersion = float(dispersion)
+        dispersion = _validate_scale(dispersion)
 
     models: Tuple[Any, ...] = (model, *others)
     n_samples_set = set()
     res_dfs: List[float] = []
     res_devs: List[float] = []
     responses = []
+    weights_list = []
     for m in models:
         m._check_fitted()
         st = m.statistics_
@@ -478,6 +457,11 @@ def compare_anova(
         res_dfs.append(float(n - edf1 - dfc))
         res_devs.append(float(st["rss"]))
         responses.append(getattr(m, "_training_y", None))
+        w_m = getattr(m, "_training_weights", None)
+        if w_m is None:
+            weights_list.append(np.ones(n, dtype=float))
+        else:
+            weights_list.append(np.asarray(w_m, dtype=float))
     if len(n_samples_set) != 1:
         raise ValueError("All models passed to anova() must be fitted on the same number of observations.")
     if all(y is not None for y in responses):
@@ -488,6 +472,12 @@ def compare_anova(
                 raise ValueError(
                     "All models passed to anova() must be fitted to the same response."
                 )
+    w0 = weights_list[0]
+    for w_o in weights_list[1:]:
+        if w_o.shape != w0.shape or not np.array_equal(w0, w_o):
+            raise ValueError(
+                "All models passed to anova() must be fitted with the same weights."
+            )
 
     big_idx = int(np.argmin(res_dfs))
     big_m = models[big_idx]
@@ -521,7 +511,7 @@ def compare_anova(
                         p_i = float(stats.f.sf(f_i, df_i, disp_df))
                     else:
                         f_i = float("nan")
-            else:
+            elif chi_scale > 0.0:
                 chi_i = float(dev_i / chi_scale)
                 p_i = float(stats.chi2.sf(chi_i, df_i))
         dfs.append(df_i)

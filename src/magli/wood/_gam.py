@@ -251,6 +251,8 @@ class GAMCore(_GAMBase):
             "Vp": fit_res["Vp"],
             "Ve": fit_res["Ve"],
             "Vc": fit_res["Vc"],
+            "Vp_unscaled": fit_res["Vp_unscaled"],
+            "Ve_unscaled": fit_res["Ve_unscaled"],
             "se": fit_res["se"],
             "rss": fit_res["rss"],
             "deviance": fit_res["deviance"],
@@ -345,8 +347,13 @@ class GAMCore(_GAMBase):
                 raise ValueError(
                     f"n_splines/k gridsearch requires at least one smooth term (got '{self.formula}')."
                 )
+            prev_gamma = self.gamma
             self.gamma = gamma
-            return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+            try:
+                return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+            except Exception:
+                self.gamma = prev_gamma
+                raise
 
         selected = self._parse_search_terms(
             search_terms,
@@ -366,8 +373,13 @@ class GAMCore(_GAMBase):
                 raise ValueError(
                     "search_terms did not select any smooth term for n_splines/k gridsearch."
                 )
+            prev_gamma = self.gamma
             self.gamma = gamma
-            return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+            try:
+                return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+            except Exception:
+                self.gamma = prev_gamma
+                raise
 
         if n_splines_grids is None:
             grids = [
@@ -474,17 +486,7 @@ class GAMCore(_GAMBase):
                 continue
 
         if best_model is not None:
-            best_model._fit_compiled(
-                x_arr,
-                y_arr,
-                w_arr,
-                compute_inference=True,
-                clear_cache=True,
-                sp_opt=best_model.statistics_.get(
-                    "full_sp", best_model.statistics_["sp"]
-                ),
-                offset=offset,
-            )
+            _finalize_gridsearch_best(best_model, x_arr, y_arr, w_arr, offset)
             self.gamma = gamma
             self._adopt_fit(best_model)
             return self
@@ -523,3 +525,40 @@ class GAMCore(_GAMBase):
             figsize=figsize,
             feature_names=feature_names,
         )
+
+
+def _finalize_gridsearch_best(
+    best_model: GAMCore,
+    x_arr: np.ndarray,
+    y_arr: np.ndarray,
+    w_arr: Optional[np.ndarray],
+    offset: Optional[ArrayLike],
+) -> None:
+    """Refit winning gridsearch candidate with full inference while preserving optimizer info."""
+    prev_opt = dict(best_model.statistics_.get("optimizer") or {})
+    best_model._fit_compiled(
+        x_arr,
+        y_arr,
+        w_arr,
+        compute_inference=True,
+        clear_cache=True,
+        sp_opt=best_model.statistics_.get(
+            "full_sp", best_model.statistics_["sp"]
+        ),
+        offset=offset,
+    )
+    if prev_opt.get("n_starts", 0) > 0:
+        opt_cur = best_model.statistics_["optimizer"]
+        for key in (
+            "success",
+            "nit",
+            "nfev",
+            "grad_norm",
+            "grad",
+            "at_lower_bound",
+            "at_upper_bound",
+            "n_starts",
+            "message",
+        ):
+            if key in prev_opt:
+                opt_cur[key] = prev_opt[key]

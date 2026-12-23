@@ -189,6 +189,12 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         return super().predict(x, type=type, se_fit=se_fit, **kwargs)
 
+    def partial_dependence(
+        self, term_idx: int, x: ArrayLike, se_fit: bool = False
+    ):
+        _check_univariate_x(x)
+        return super().partial_dependence(term_idx, x, se_fit=se_fit)
+
     def gridsearch(
         self,
         x: ArrayLike,

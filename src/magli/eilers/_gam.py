@@ -94,6 +94,42 @@ class GAMCore(_GAMBase):
             blocks.append(np.zeros((1, 1)))
         return blocks[0] if len(blocks) == 1 else block_diag(*blocks)
 
+    @staticmethod
+    def _hstack_weighted_terms(
+        terms: List[_Term],
+        x: np.ndarray,
+        weights: Optional[np.ndarray],
+        fit_intercept: bool,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Build design matrix (and weighted copy), tolerating unseen factor levels on weight-0 rows."""
+        has_zero_w = weights is not None and bool(np.any(weights == 0))
+        pos = (weights > 0) if has_zero_w else None
+        blocks: List[np.ndarray] = []
+        for t in terms:
+            if has_zero_w and isinstance(t, _FactorTerm):
+                try:
+                    blocks.append(t.build_columns(x))
+                except ValueError:
+                    B = np.zeros((len(x), t.n_coefs), dtype=float)
+                    B[pos] = t.build_columns(x[pos])
+                    blocks.append(B)
+            else:
+                blocks.append(t.build_columns(x))
+        if fit_intercept:
+            blocks.append(np.ones((len(x), 1), dtype=float))
+        X = np.hstack(blocks).astype(float) if blocks else np.zeros((len(x), 0), dtype=float)
+        if weights is not None:
+            return X, X * np.sqrt(weights)[:, None]
+        return X, X
+
+    def _build_training_model_matrix(self) -> np.ndarray:
+        return self._hstack_weighted_terms(
+            self._terms,
+            self._reshape_x(self._training_x),
+            self._training_weights,
+            self.fit_intercept,
+        )[0]
+
     def fit(
         self,
         x: ArrayLike,
@@ -121,11 +157,13 @@ class GAMCore(_GAMBase):
             Fitted model instance.
         """
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
-        self._training_weights = (
-            None if w_arr is None else np.asarray(w_arr, dtype=float).copy()
-        )
-        self._compile(_active_x(x_arr, w_arr))
-        self._fit_internal(x_arr, y_arr, weights=w_arr, offset=offset)
+        state = self._snapshot_fit_state()
+        try:
+            self._compile(_active_x(x_arr, w_arr))
+            self._fit_internal(x_arr, y_arr, weights=w_arr, offset=offset)
+        except Exception:
+            self._restore_fit_state(state)
+            raise
         return self
 
     def _fit_internal(
@@ -152,16 +190,17 @@ class GAMCore(_GAMBase):
         self._training_explicit_offset = explicit_offset
         y_work = y - offset_vec
         n = len(x)
-        X = self._build_model_matrix(x)
+        X, X_w = self._hstack_weighted_terms(self._terms, x, weights, self.fit_intercept)
         self._design_matrix_ = X if self._store_design_matrix else None
         P = self._build_penalty()
         self._compute_coef_slices()
 
         if weights is not None:
             w_sqrt = np.sqrt(weights)
-            X_w, y_w = X * w_sqrt[:, None], y_work * w_sqrt
+            y_w = y_work * w_sqrt
         else:
-            X_w, y_w = X, y_work
+            w_sqrt = None
+            y_w = y_work
 
         R, qty, _ = _qr_compress(X_w, y_w)
         if any(
@@ -192,13 +231,15 @@ class GAMCore(_GAMBase):
         df_res = max(n_obs - edof, 1.0)
 
         scale = np.sqrt(rss / df_res)
-        cov = (B_q @ B_q.T) * scale**2
+        Ve_unscaled = B_q @ B_q.T
+        cov = Ve_unscaled * scale**2
         Vp = V_inv * scale**2
         edf1_per_coef = 2.0 * edof_per_coef - np.einsum("ij,ji->i", F_mat, F_mat)
         edf_per_term: List[float] = []
         ref_df_per_term: List[float] = []
         f_stat_per_term: List[float] = []
         p_values_per_term: List[float] = []
+        term_R_blocks: List[np.ndarray] = []
         w_sum = float(np.sum(weights)) if weights is not None else float(n)
         for t, (s0, s1) in zip(self._terms, self._coef_slices):
             q = s1 - s0
@@ -218,6 +259,7 @@ class GAMCore(_GAMBase):
                 Rc = R[:, s0:s1]
                 term_edf = float(np.sum(edof_per_coef[s0:s1]))
                 rank = min(float(q), float(np.sum(edf1_per_coef[s0:s1])))
+            term_R_blocks.append(Rc)
             edf_per_term.append(term_edf)
             try:
                 if rank <= 0.0:
@@ -247,6 +289,8 @@ class GAMCore(_GAMBase):
             "Vp": Vp,
             "Ve": cov,
             "Vc": None,
+            "Vp_unscaled": V_inv,
+            "Ve_unscaled": Ve_unscaled,
             "se": np.sqrt(np.diag(cov)),
             "rss": rss,
             "null_deviance": null_deviance,
@@ -256,6 +300,8 @@ class GAMCore(_GAMBase):
             "GCV": (n_obs * rss) / (gcv_denom**2) if gcv_denom > 0.0 else float(np.inf),
             "log_weights_sum": log_w_sum,
             "offset": offset_vec.copy(),
+            "R": R,
+            "_term_R": term_R_blocks,
         }
 
     def gridsearch(
@@ -618,9 +664,7 @@ class GAMCore(_GAMBase):
             terms_copy = instantiate_terms(configs_copy, self.spline_order)
             for t in terms_copy:
                 t.compile(x_compile)
-            X_k = self._hstack_terms(terms_copy, x, self.fit_intercept)
-            if w_sqrt is not None:
-                X_k = X_k * w_sqrt[:, None]
+            _, X_k = self._hstack_weighted_terms(terms_copy, x, weights, self.fit_intercept)
             R, qty, ss_orth = _qr_compress(X_k, y_w)
             RtR = R.T @ R
             Rt_qty = R.T @ qty
@@ -699,23 +743,32 @@ class GAMCore(_GAMBase):
             k_results = [_eval_k_combo(i) for i in range(n_k)]
 
         _, best_k_idx, best_l_idx = min(k_results, key=lambda r: r[0])
-        self._terms = precomputed[best_k_idx][-1]
-        _set_lams_from_combo(self._terms, lam_combos[best_l_idx])
-        for cfg, term in zip(self._term_configs, self._terms):
-            kw = cfg["kwargs"]
-            kw.pop("sp", None)
-            if isinstance(term, _SplineTerm):
-                kw.pop("k", None)
-                kw["n_splines"] = term.n_splines
-                kw["lam"] = term.lam
-            elif isinstance(term, _TensorTerm):
-                kw.pop("k", None)
-                kw["n_splines"] = list(term.n_splines_per)
-                kw["lam"] = list(term.lam_per)
-            else:
-                kw["lam"] = term.lam
-        self.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
-        self._fit_internal(x, y, weights=weights, gamma=gamma, offset=offset)
+        state = self._snapshot_fit_state()
+        prev_configs = [
+            {**cfg, "kwargs": dict(cfg["kwargs"])} for cfg in self._term_configs
+        ]
+        try:
+            self._terms = precomputed[best_k_idx][-1]
+            _set_lams_from_combo(self._terms, lam_combos[best_l_idx])
+            for cfg, term in zip(self._term_configs, self._terms):
+                kw = cfg["kwargs"]
+                kw.pop("sp", None)
+                if isinstance(term, _SplineTerm):
+                    kw.pop("k", None)
+                    kw["n_splines"] = term.n_splines
+                    kw["lam"] = term.lam
+                elif isinstance(term, _TensorTerm):
+                    kw.pop("k", None)
+                    kw["n_splines"] = list(term.n_splines_per)
+                    kw["lam"] = list(term.lam_per)
+                else:
+                    kw["lam"] = term.lam
+            self.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
+            self._fit_internal(x, y, weights=weights, gamma=gamma, offset=offset)
+        except Exception:
+            self._term_configs = prev_configs
+            self._restore_fit_state(state)
+            raise
         return self
 
     def plot_decomposition(

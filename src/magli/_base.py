@@ -266,7 +266,9 @@ def _khatri_rao(marginals: List[np.ndarray]) -> np.ndarray:
     n = marginals[0].shape[0]
     result = marginals[0]
     for B_next in marginals[1:]:
-        result = (result[:, :, None] * B_next[:, None, :]).reshape(n, -1)
+        result = (result[:, :, None] * B_next[:, None, :]).reshape(
+            n, result.shape[1] * B_next.shape[1]
+        )
     return result
 
 
@@ -521,6 +523,8 @@ class _GAMBase:
         self._check_fitted()
         st = self.statistics_
         if sandwich:
+            if dispersion is not None:
+                raise ValueError("dispersion cannot be combined with sandwich=True.")
             Vp = np.asarray(st.get("Vp", st.get("cov")), dtype=float)
             X = self.model_matrix()
             n = X.shape[0]
@@ -529,23 +533,50 @@ class _GAMBase:
             y = np.asarray(self._training_y, dtype=float)
             mu = self.fitted()
             sig2 = self._scale_variance()
+            if sig2 <= 0.0 and (st.get("zero_scale", False) or np.all(y == mu)):
+                return np.zeros_like(Vp)
             with np.errstate(divide="ignore", invalid="ignore"):
                 # Matches mgcv's Gaussian gam.sandwich, which uses the
                 # unweighted residual score even when prior weights are present.
                 v = (y - mu) / sig2
                 Vs = (n / df) * (Vp @ (X.T @ ((v**2)[:, None] * X)) @ Vp) + B2
             return np.asarray(Vs, dtype=float)
+        vc_unscaled = None
         if freq:
             vc = st.get("Ve")
+            vc_unscaled = st.get("Ve_unscaled")
         elif unconditional and st.get("Vc") is not None:
             vc = st.get("Vc")
         else:
             vc = st.get("Vp", st.get("cov"))
-        vc = np.asarray(vc, dtype=float).copy()
+            vc_unscaled = st.get("Vp_unscaled")
         if dispersion is not None:
+            dispersion = _validate_scale(dispersion)
+            if vc_unscaled is not None:
+                return dispersion * np.asarray(vc_unscaled, dtype=float).copy()
+            vc = np.asarray(vc, dtype=float).copy()
             with np.errstate(divide="ignore", invalid="ignore"):
-                vc = float(dispersion) * vc / self._scale_variance()
-        return vc
+                vc = dispersion * vc / self._scale_variance()
+            return vc
+        return np.asarray(vc, dtype=float).copy()
+
+    def _build_training_model_matrix(self) -> np.ndarray:
+        return self._build_model_matrix(self._reshape_x(self._training_x))
+
+    def _lpmatrix_names(self, labels_all: Optional[List[str]] = None) -> List[str]:
+        if labels_all is None:
+            labels_all = [self._term_label(t) for t in self._terms]
+        coef_names: List[str] = []
+        for j, term in enumerate(self._terms):
+            lab = labels_all[j]
+            q = int(term.n_coefs)
+            if q <= 1:
+                coef_names.append(lab)
+            else:
+                coef_names.extend(f"{lab}.{k + 1}" for k in range(q))
+        if self.fit_intercept:
+            coef_names.append("(Intercept)")
+        return coef_names
 
     def model_matrix(self, x: Optional[ArrayLike] = None, **kwargs: Any) -> np.ndarray:
         """Return the model matrix (``predict(type='lpmatrix')``) in ``coef_`` order.
@@ -555,14 +586,20 @@ class _GAMBase:
         :meth:`predict`.
         """
         self._check_fitted()
+        kwargs.pop("type", None)
         if x is None:
             if self._training_x is None:
                 raise RuntimeError("Training covariates are not available.")
+            if not kwargs:
+                return _TermsPrediction(
+                    self._build_training_model_matrix(),
+                    self._lpmatrix_names(),
+                    None,
+                )
             x_arr = self._reshape_x(self._training_x)
         else:
             x_arr = self._reshape_x(x)
-        kwargs.pop("type", None)
-        return _GAMBase.predict(self, x_arr, type="lpmatrix", **kwargs)
+        return self.predict(x_arr, type="lpmatrix", **kwargs)
 
     def deviance(self) -> float:
         """Return the fitted model deviance (weighted RSS for Gaussian identity)."""
@@ -607,7 +644,7 @@ class _GAMBase:
             else np.asarray(self._training_weights, dtype=float)
         )
         with np.errstate(divide="ignore", invalid="ignore"):
-            hat = w * np.einsum("ij,jk,ik->i", X, Vp, X) / sig2
+            hat = w * np.sum((X @ Vp) * X, axis=1) / sig2
         if sig2 <= 0.0 or not np.isfinite(sig2):
             hat = np.where(np.isfinite(hat), hat, 0.0)
         return np.asarray(hat, dtype=float)
@@ -624,7 +661,7 @@ class _GAMBase:
         p = max(float(self.edf_), np.finfo(float).tiny)
         with np.errstate(divide="ignore", invalid="ignore"):
             cooks = (res / (1.0 - hat)) ** 2 * hat / (sig2 * p)
-        if np.all(res == 0.0) and sig2 <= 0.0:
+        if sig2 <= 0.0 and (self.statistics_.get("zero_scale", False) or np.all(res == 0.0)):
             cooks = np.zeros_like(res)
         return np.asarray(cooks, dtype=float)
 
@@ -632,7 +669,7 @@ class _GAMBase:
         """Compute mgcv-style concurvity measures for smooth terms."""
         return _concurvity_fn(self, full=full)
 
-    def sp_vcov(self, edge_correct: bool = True, reg: float = 0.001) -> Optional[np.ndarray]:
+    def sp_vcov(self, reg: float = 0.001) -> Optional[np.ndarray]:
         """Return the approximate smoothing-parameter covariance matrix.
 
         Mirrors mgcv 1.9.4 ``sp.vcov`` for REML Wood fits:
@@ -726,54 +763,40 @@ class _GAMBase:
         # refit corrupt the original's basis metadata while keeping old coefs.
         return copy.deepcopy(self)
 
+    _FIT_STATE_ATTRS: Tuple[str, ...] = (
+        "_terms",
+        "_coef_slices",
+        "coef_",
+        "statistics_",
+        "_design_matrix_",
+        "n_features_in_",
+        "edge_knots_",
+        "knots_",
+        "_training_weights",
+        "_training_y",
+        "_training_x",
+        "_training_fitted",
+        "_training_explicit_offset",
+    )
+
     def _snapshot_fit_state(self) -> Dict[str, Any]:
-        names = (
-            "_terms",
-            "_coef_slices",
-            "coef_",
-            "statistics_",
-            "_design_matrix_",
-            "n_features_in_",
-            "edge_knots_",
-            "knots_",
-            "_training_weights",
-            "_training_y",
-            "_training_x",
-            "_training_fitted",
-            "_training_explicit_offset",
-        )
-        present = [name for name in names if hasattr(self, name)]
+        present = [name for name in self._FIT_STATE_ATTRS if hasattr(self, name)]
         return {
             "_present": present,
             **{name: copy.deepcopy(getattr(self, name)) for name in present},
         }
 
     def _restore_fit_state(self, state: Dict[str, Any]) -> None:
-        names = (
-            "_terms",
-            "_coef_slices",
-            "coef_",
-            "statistics_",
-            "_design_matrix_",
-            "n_features_in_",
-            "edge_knots_",
-            "knots_",
-            "_training_weights",
-            "_training_y",
-            "_training_x",
-            "_training_fitted",
-            "_training_explicit_offset",
-        )
         present = set(state["_present"])
-        for name in names:
+        for name in self._FIT_STATE_ATTRS:
             if name in present:
                 setattr(self, name, state[name])
             elif hasattr(self, name):
                 delattr(self, name)
 
-    def _required_feature_count(self) -> int:
-        """Return the number of leading columns required by all model terms."""
-        req_max = 0
+    def _used_feature_indices(self) -> List[int]:
+        """Return sorted unique column indices referenced by model terms and offsets."""
+        used = set()
         for term in getattr(self, "_terms", None) or []:
             feats = list(
                 getattr(term, "features", None)
@@ -782,11 +805,16 @@ class _GAMBase:
             by = getattr(term, "by", None)
             if by is not None:
                 feats.append(by)
-            if feats:
-                req_max = max(req_max, max(int(f) for f in feats) + 1)
+            for f in feats:
+                used.add(int(f))
         for f in getattr(self, "_offset_features", None) or []:
-            req_max = max(req_max, int(f) + 1)
-        return req_max
+            used.add(int(f))
+        return sorted(used)
+
+    def _required_feature_count(self) -> int:
+        """Return the number of leading columns required by all model terms."""
+        used = self._used_feature_indices()
+        return max(used) + 1 if used else 0
 
     def _validate_feature_indices(self, n_cols: int) -> None:
         """Raise a clear ValueError when any term feature index exceeds n_cols."""
@@ -811,6 +839,33 @@ class _GAMBase:
                     f"Feature index {int(f)} in offset({int(f)}) is out of "
                     f"range for input with {n_cols} column(s)."
                 )
+
+    def _resolve_weights_and_offset(
+        self,
+        n: int,
+        weights: Optional[ArrayLike],
+        offset: Optional[ArrayLike],
+    ) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+        """Validate supplied weights/offset or fall back to matching stored training arrays."""
+        if weights is not None:
+            w_arr = _validate_weights(weights, n)
+        else:
+            stored = getattr(self, "_training_weights", None)
+            w_arr = (
+                np.asarray(stored, dtype=float)
+                if stored is not None and len(stored) == n
+                else None
+            )
+        if offset is not None:
+            off_arr = self._validate_explicit_offset(offset, n)
+        else:
+            stored_off = getattr(self, "_training_explicit_offset", None)
+            off_arr = (
+                np.asarray(stored_off, dtype=float)
+                if stored_off is not None and len(stored_off) == n
+                else None
+            )
+        return w_arr, off_arr
 
     @staticmethod
     def _validate_explicit_offset(
@@ -915,23 +970,30 @@ class _GAMBase:
             return []
         items = list(selection) if isinstance(selection, (list, tuple, set)) else [selection]
         chosen: List[int] = []
+        invalid = not exclude and not items
         for item in items:
             if isinstance(item, str):
                 if item in labels:
                     chosen.append(labels.index(item))
                 else:
-                    import warnings
-
-                    msg = (
-                        "non-existent exclude terms requested - ignoring"
-                        if exclude
-                        else "non-existent terms requested - ignoring"
-                    )
-                    warnings.warn(msg, UserWarning, stacklevel=3)
+                    invalid = True
             elif isinstance(item, (int, np.integer)) and not isinstance(item, bool):
                 idx = int(item)
                 if 0 <= idx < len(labels):
                     chosen.append(idx)
+                else:
+                    invalid = True
+            else:
+                invalid = True
+        if invalid:
+            import warnings
+
+            msg = (
+                "non-existent exclude terms requested - ignoring"
+                if exclude
+                else "non-existent terms requested - ignoring"
+            )
+            warnings.warn(msg, UserWarning, stacklevel=3)
         return sorted(set(chosen))
 
     def predict(
@@ -1065,8 +1127,9 @@ class _GAMBase:
         if na_key not in ("pass", "omit", "exclude"):
             raise ValueError("na_action must be 'pass', 'omit', or 'exclude'.")
         row_missing = np.zeros(n_orig, dtype=bool)
-        for col in range(x_arr.shape[1]):
-            row_missing |= _missing_mask(x_arr[:, col])
+        for col in self._used_feature_indices():
+            if col < x_arr.shape[1]:
+                row_missing |= _missing_mask(x_arr[:, col])
         offset_arr: Optional[np.ndarray] = None
         if offset is not None:
             offset_arr = self._validate_explicit_offset(
@@ -1100,17 +1163,7 @@ class _GAMBase:
 
         if type == "lpmatrix":
             X = self._build_model_matrix(x_arr)
-            coef_names: List[str] = []
-            for j, term in enumerate(self._terms):
-                lab = labels_all[j]
-                q = int(term.n_coefs)
-                if q <= 1:
-                    coef_names.append(lab)
-                else:
-                    coef_names.extend(f"{lab}.{k + 1}" for k in range(q))
-            if self.fit_intercept:
-                coef_names.append("(Intercept)")
-            return _TermsPrediction(X, coef_names, None)
+            return _TermsPrediction(X, self._lpmatrix_names(labels_all), None)
 
         if type in ("terms", "iterms"):
             # mgcv orders parametric terms first (formula order), then smooths
@@ -1126,15 +1179,7 @@ class _GAMBase:
             order = param_idx + smooth_idx
             if terms is not None:
                 chosen = set(self._select_term_indices(terms, labels_all))
-                if not chosen:
-                    import warnings
-
-                    warnings.warn(
-                        "non-existent terms requested - ignoring",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                else:
+                if chosen:
                     order = [j for j in order if j in chosen]
             if excluded_idx:
                 order = [j for j in order if j not in excluded_idx]
@@ -1585,22 +1630,39 @@ class _GAMBase:
         self._check_fitted()
         return float(self.statistics_["deviance_explained"])
 
-    def _term_rows(self) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    def _term_rows(
+        self,
+        *,
+        se_all: Optional[np.ndarray] = None,
+        cov_scaled: Optional[np.ndarray] = None,
+        est_disp: Optional[bool] = None,
+        recompute_param_terms: bool = False,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
         """Collect parametric coefficient rows, parametric term rows, and smooth rows."""
         st = self.statistics_
         n = int(st["n_samples"])
         residual_df = float(n - float(st["edof"]))
-        df_res = max(residual_df, 1.0)
+        if est_disp is None:
+            est_disp = bool(st.get("scale_estimated", True))
+        if se_all is None:
+            se_all = np.asarray(st["se"], dtype=float)
         p_rows: List[Dict[str, Any]] = []
         p_terms_rows: List[Dict[str, Any]] = []
         s_rows: List[Dict[str, Any]] = []
 
         def _param_row(name: str, idx: int) -> Dict[str, Any]:
             b = float(self.coef_[idx])
-            se_b = float(st["se"][idx])
+            se_b = float(se_all[idx])
             if se_b > 0.0:
                 stat_b = b / se_b
-                p_b = float(2.0 * stats.t.sf(abs(stat_b), df=df_res))
+                if est_disp:
+                    p_b = (
+                        float(2.0 * stats.t.sf(abs(stat_b), df=residual_df))
+                        if residual_df > 0.0
+                        else float("nan")
+                    )
+                else:
+                    p_b = float(2.0 * stats.norm.sf(abs(stat_b)))
             else:
                 stat_b, p_b = 0.0, 1.0
             return {
@@ -1612,185 +1674,8 @@ class _GAMBase:
                 "p_value": p_b,
             }
 
-        if getattr(self, "fit_intercept", False):
-            p_rows.append(_param_row("(Intercept)", len(self.coef_) - 1))
-        for i, t in enumerate(self._terms):
-            tname = type(t).__name__
-            start = self._coef_slices[i][0]
-            if "FactorTerm" in tname:
-                levels = (
-                    t._levels[1:]
-                    if t.coding == "dummy" and not getattr(t, "full_levels", False)
-                    else t._levels
-                )
-                for j, level in enumerate(levels):
-                    lvl_str = (
-                        f"{level:g}"
-                        if isinstance(level, (int, float, np.number))
-                        else str(level)
-                    )
-                    p_rows.append(_param_row(f"f({t.feature}){lvl_str}", start + j))
-                p_terms_rows.append(
-                    {
-                        "name": f"f({t.feature})",
-                        "df": float(st["ref_df_per_term"][i]),
-                        "f": float(st["f_stat_per_term"][i]),
-                        "chi_sq": float(st["f_stat_per_term"][i])
-                        * float(st["ref_df_per_term"][i]),
-                        "stat": float(st["f_stat_per_term"][i]),
-                        "p_value": float(st["p_values_per_term"][i]),
-                    }
-                )
-            elif "LinearTerm" in tname:
-                p_rows.append(_param_row(f"l({t.feature})", start))
-                p_terms_rows.append(
-                    {
-                        "name": f"l({t.feature})",
-                        "df": float(st["ref_df_per_term"][i]),
-                        "f": float(st["f_stat_per_term"][i]),
-                        "chi_sq": float(st["f_stat_per_term"][i])
-                        * float(st["ref_df_per_term"][i]),
-                        "stat": float(st["f_stat_per_term"][i]),
-                        "p_value": float(st["p_values_per_term"][i]),
-                    }
-                )
-            elif "SplineTerm" in tname or "TensorTerm" in tname:
-                by_str = f",by={t.by}" if getattr(t, "by", None) is not None else ""
-                if "SplineTerm" in tname:
-                    label = f"s({t.feature}{by_str})"
-                else:
-                    feats = getattr(t, "features", [])
-                    kind = getattr(t, "kind", "te")
-                    label = f"{kind}({','.join(str(f) for f in feats)}{by_str})"
-                f_val = float(st["f_stat_per_term"][i])
-                ref_val = float(st["ref_df_per_term"][i])
-                if bool(st.get("scale_estimated", True)):
-                    f_out, chi_out = f_val, f_val * ref_val
-                else:
-                    f_out, chi_out = float("nan"), f_val
-                s_rows.append(
-                    {
-                        "term": label,
-                        "edf": float(st["edf_per_term"][i]),
-                        "ref_df": ref_val,
-                        "f": f_out,
-                        "chi_sq": chi_out,
-                        "stat": f_val,
-                        "p_value": float(st["p_values_per_term"][i]),
-                    }
-                )
-        return p_rows, p_terms_rows, s_rows
-
-    def summary_dict(
-        self, freq: bool = False, dispersion: Optional[float] = None
-    ) -> Dict[str, Any]:
-        """Return structured mgcv-like summary tables and metadata."""
-        self._check_fitted()
-        st = self.statistics_
-        n = int(st["n_samples"])
-        residual_df = float(n - float(st["edof"]))
-        if dispersion is not None:
-            if (
-                isinstance(dispersion, bool)
-                or not np.isfinite(float(dispersion))
-                or float(dispersion) <= 0.0
-            ):
-                raise ValueError("dispersion must be finite and positive.")
-            dispersion = float(dispersion)
-
-        cov = st.get("Ve") if freq else st.get("Vp")
-        if cov is None:
-            cov = st.get("cov")
-        cov = (
-            np.asarray(cov, dtype=float)
-            if cov is not None
-            else np.eye(len(self.coef_), dtype=float)
-        )
-        scale_model = float(st["scale"])
-        sig2 = scale_model if self._scale_is_var else scale_model**2
-        if sig2 > 0.0:
-            cov_unscaled = cov / sig2
-        else:
-            cov_unscaled = np.full_like(cov, np.nan)
-        est_disp = dispersion is None and bool(st.get("scale_estimated", True))
-        if dispersion is not None:
-            cov_scaled = dispersion * cov_unscaled
-            disp_used = dispersion
-        else:
-            cov_scaled = cov
-            disp_used = sig2
-
-        p_rows, p_terms_rows, s_rows = self._term_rows()
-        # Default path preserves the exact existing statistics; freq/dispersion
-        # recompute tables from the requested covariance/scale.
-        if not freq and est_disp:
-            se_all = np.asarray(st["se"], dtype=float)
-        else:
-            se_all = np.sqrt(np.maximum(np.diag(cov_scaled), 0.0))
-            # Recompute parametric coefficient rows from the requested covariance.
-            p_rows = []
-            if getattr(self, "fit_intercept", False):
-                indices = [len(self.coef_) - 1]
-                names = ["(Intercept)"]
-            else:
-                indices, names = [], []
-            for i, t in enumerate(self._terms):
-                tname = type(t).__name__
-                start = self._coef_slices[i][0]
-                if "FactorTerm" in tname:
-                    levels = (
-                        t._levels[1:]
-                        if t.coding == "dummy"
-                        and not getattr(t, "full_levels", False)
-                        else t._levels
-                    )
-                    for j, level in enumerate(levels):
-                        lvl_str = (
-                            f"{level:g}"
-                            if isinstance(level, (int, float, np.number))
-                            else str(level)
-                        )
-                        indices.append(start + j)
-                        names.append(f"f({t.feature}){lvl_str}")
-                elif "LinearTerm" in tname:
-                    indices.append(start)
-                    names.append(f"l({t.feature})")
-            for name, idx in zip(names, indices):
-                b = float(self.coef_[idx])
-                se_b = float(se_all[idx])
-                if se_b > 0.0:
-                    stat_b = b / se_b
-                    if est_disp:
-                        p_b = (
-                            float(2.0 * stats.t.sf(abs(stat_b), df=residual_df))
-                            if residual_df > 0.0
-                            else float("nan")
-                        )
-                    else:
-                        p_b = float(2.0 * stats.norm.sf(abs(stat_b)))
-                else:
-                    stat_b, p_b = 0.0, 1.0
-                p_rows.append(
-                    {
-                        "name": name,
-                        "estimate": b,
-                        "se": se_b,
-                        "t": stat_b,
-                        "stat": stat_b,
-                        "p_value": p_b,
-                    }
-                )
-            # Recompute parametric term Wald tests.
-            p_terms_rows = []
-            for i, t in enumerate(self._terms):
-                tname = type(t).__name__
-                start, end = self._coef_slices[i]
-                if "FactorTerm" in tname:
-                    name = f"f({t.feature})"
-                elif "LinearTerm" in tname:
-                    name = f"l({t.feature})"
-                else:
-                    continue
+        def _param_term_row(name: str, i: int, start: int, end: int) -> Dict[str, Any]:
+            if recompute_param_terms and cov_scaled is not None:
                 b_vec = np.asarray(self.coef_[start:end], dtype=float)
                 V = cov_scaled[start:end, start:end]
                 if len(b_vec) == 1:
@@ -1824,29 +1709,138 @@ class _GAMBase:
                         if df_b > 0.0 and np.isfinite(chi_b)
                         else float("nan")
                     )
-                p_terms_rows.append(
+                return {
+                    "name": name,
+                    "df": df_b,
+                    "f": f_b,
+                    "chi_sq": chi_b,
+                    "stat": stat_b,
+                    "p_value": p_b,
+                }
+            f_val = float(st["f_stat_per_term"][i])
+            df_val = float(st["ref_df_per_term"][i])
+            return {
+                "name": name,
+                "df": df_val,
+                "f": f_val,
+                "chi_sq": f_val * df_val,
+                "stat": f_val,
+                "p_value": float(st["p_values_per_term"][i]),
+            }
+
+        if getattr(self, "fit_intercept", False):
+            p_rows.append(_param_row("(Intercept)", len(self.coef_) - 1))
+        for i, t in enumerate(self._terms):
+            tname = type(t).__name__
+            start, end = self._coef_slices[i]
+            if "FactorTerm" in tname:
+                levels = (
+                    t._levels[1:]
+                    if t.coding == "dummy" and not getattr(t, "full_levels", False)
+                    else t._levels
+                )
+                for j, level in enumerate(levels):
+                    lvl_str = (
+                        f"{level:g}"
+                        if isinstance(level, (int, float, np.number))
+                        else str(level)
+                    )
+                    p_rows.append(_param_row(f"f({t.feature}){lvl_str}", start + j))
+                p_terms_rows.append(_param_term_row(f"f({t.feature})", i, start, end))
+            elif "LinearTerm" in tname:
+                p_rows.append(_param_row(f"l({t.feature})", start))
+                p_terms_rows.append(_param_term_row(f"l({t.feature})", i, start, end))
+            elif "SplineTerm" in tname or "TensorTerm" in tname:
+                label = self._term_label(t)
+                f_val = float(st["f_stat_per_term"][i])
+                ref_val = float(st["ref_df_per_term"][i])
+                if est_disp:
+                    f_out, chi_out = f_val, f_val * ref_val
+                else:
+                    f_out, chi_out = float("nan"), f_val
+                s_rows.append(
                     {
-                        "name": name,
-                        "df": df_b,
-                        "f": f_b,
-                        "chi_sq": chi_b,
-                        "stat": stat_b,
-                        "p_value": p_b,
+                        "term": label,
+                        "edf": float(st["edf_per_term"][i]),
+                        "ref_df": ref_val,
+                        "f": f_out,
+                        "chi_sq": chi_out,
+                        "stat": f_val,
+                        "p_value": float(st["p_values_per_term"][i]),
                     }
                 )
-        if dispersion is not None and self._scale_is_var:
+        return p_rows, p_terms_rows, s_rows
+
+    def summary_dict(
+        self, freq: bool = False, dispersion: Optional[float] = None
+    ) -> Dict[str, Any]:
+        """Return structured mgcv-like summary tables and metadata."""
+        self._check_fitted()
+        st = self.statistics_
+        n = int(st["n_samples"])
+        residual_df = float(n - float(st["edof"]))
+        if dispersion is not None:
+            dispersion = _validate_scale(dispersion)
+
+        cov = st.get("Ve") if freq else st.get("cov", st.get("Vp"))
+        if cov is None:
+            cov = st.get("Vp")
+        cov = (
+            np.asarray(cov, dtype=float)
+            if cov is not None
+            else np.eye(len(self.coef_), dtype=float)
+        )
+        scale_model = float(st["scale"])
+        sig2 = scale_model if self._scale_is_var else scale_model**2
+        unsc_key = "Ve_unscaled" if (freq or not self._scale_is_var) else "Vp_unscaled"
+        cov_unscaled_stored = st.get(unsc_key)
+        if cov_unscaled_stored is not None:
+            cov_unscaled = np.asarray(cov_unscaled_stored, dtype=float)
+        elif sig2 > 0.0:
+            cov_unscaled = cov / sig2
+        else:
+            cov_unscaled = np.full_like(cov, np.nan)
+        est_disp = dispersion is None and bool(st.get("scale_estimated", True))
+        if dispersion is not None:
+            cov_scaled = dispersion * cov_unscaled
+            disp_used = dispersion
+        else:
+            cov_scaled = cov
+            disp_used = sig2
+
+        # Default path preserves the exact existing statistics; freq/dispersion
+        # recompute tables from the requested covariance/scale.
+        recompute = bool(freq or not est_disp)
+        se_all = (
+            np.sqrt(np.maximum(np.diag(cov_scaled), 0.0))
+            if recompute
+            else np.asarray(st["se"], dtype=float)
+        )
+        p_rows, p_terms_rows, s_rows = self._term_rows(
+            se_all=se_all,
+            cov_scaled=cov_scaled,
+            est_disp=est_disp,
+            recompute_param_terms=recompute,
+        )
+        if dispersion is not None:
             # Recompute smooth term tests with Vp scaled by dispersion/sig2.
             R_fit = st.get("R")
+            term_R = st.get("_term_R")
             Vp = st.get("Vp")
+            Vp_unsc_stored = st.get("Vp_unscaled")
+            if Vp_unsc_stored is not None:
+                Vp_unsc_arr: Optional[np.ndarray] = np.asarray(Vp_unsc_stored, dtype=float)
+            elif Vp is not None and np.isfinite(sig2) and sig2 > 0.0:
+                Vp_unsc_arr = np.asarray(Vp, dtype=float) / sig2
+            else:
+                Vp_unsc_arr = None
             if (
                 R_fit is not None
-                and Vp is not None
-                and np.isfinite(sig2)
-                and sig2 > 0.0
-                and np.all(np.isfinite(Vp))
+                and Vp_unsc_arr is not None
+                and np.all(np.isfinite(Vp_unsc_arr))
             ):
                 R_arr = np.asarray(R_fit, dtype=float)
-                Vp_scaled = disp_used * (np.asarray(Vp, dtype=float) / sig2)
+                Vp_scaled = disp_used * Vp_unsc_arr
                 S_final = st.get("_S_final")
                 if S_final is not None:
                     from .wood._optimizer import _compute_term_tests
@@ -1885,9 +1879,10 @@ class _GAMBase:
                             refs_all.append(float("nan"))
                             continue
                         start, end = self._coef_slices[i]
+                        X_t = term_R[i] if term_R is not None else R_arr[:, start:end]
                         stat_s, p_s, rank_s = wood_test_stat(
                             np.asarray(self.coef_[start:end], dtype=float),
-                            R_arr[:, start:end],
+                            X_t,
                             Vp_scaled[start:end, start:end],
                             float(st["ref_df_per_term"][i]),
                             -1.0,
@@ -1900,17 +1895,7 @@ class _GAMBase:
                     tname = type(t).__name__
                     if "SplineTerm" not in tname and "TensorTerm" not in tname:
                         continue
-                    by_str = (
-                        f",by={t.by}" if getattr(t, "by", None) is not None else ""
-                    )
-                    if "SplineTerm" in tname:
-                        label = f"s({t.feature}{by_str})"
-                    else:
-                        feats = getattr(t, "features", [])
-                        kind = getattr(t, "kind", "te")
-                        label = (
-                            f"{kind}({','.join(str(f) for f in feats)}{by_str})"
-                        )
+                    label = self._term_label(t)
                     new_s_rows.append(
                         {
                             "term": label,
@@ -2054,14 +2039,21 @@ class _GAMBase:
                         f"{row['stat']:6.2f} {row['p_value']:8.4g}"
                     )
             lines.append("")
+        scale_val = float(data["scale"])
         if self._scale_is_var:
             scale_lbl = "Scale est."
+            scale_disp = scale_val
         else:
             scale_lbl = "Scale est. (sd)"
+            scale_disp = (
+                float(np.sqrt(max(scale_val, 0.0)))
+                if np.isfinite(scale_val)
+                else scale_val
+            )
         lines.extend(
             [
                 f"R-sq.(adj) = {data['r_sq']:.4f}   Deviance explained = {data['dev_expl'] * 100:.1f}%",
-                f"{data['method']} = {data['sp_criterion']:10.4f}  {scale_lbl} = {data['scale']:.4f}   n = {data['n']}",
+                f"{data['method']} = {data['sp_criterion']:10.4f}  {scale_lbl} = {scale_disp:.4f}   n = {data['n']}",
             ]
         )
         if self.statistics_.get("constant_response", False):
@@ -2101,11 +2093,8 @@ class _GAMBase:
         summary_str : str or dict
             Multi-line formatted summary table string, or structured tables.
         """
-        if structured:
-            return self.summary_dict(freq=freq, dispersion=dispersion)
-        return self._render_summary(
-            self.summary_dict(freq=freq, dispersion=dispersion)
-        )
+        data = self.summary_dict(freq=freq, dispersion=dispersion)
+        return data if structured else data["summary"]
 
     def _diagnostics_title(self) -> str:
         return f"{type(self).__name__} Diagnostics: {self.formula}"

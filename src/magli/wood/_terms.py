@@ -78,6 +78,8 @@ def _dependent_smooth_columns(
     R11 = abs(float(R1[0, 0])) if R1.size else 0.0
     if R11 == 0.0:
         return np.array([], dtype=int)
+    r1 = int(np.sum(np.abs(np.diag(R1)) > R11 * tol))
+    Q1 = Q1[:, :r1]
     proj = X2 - Q1 @ (Q1.T @ X2)
     _, R2, piv = linalg.qr(proj, mode="economic", pivoting=True, check_finite=False)
     r = R2.shape[0]
@@ -185,7 +187,9 @@ def apply_side_constraints(
             drop = _dependent_smooth_columns(X1, Xa, tol)
             if drop.size:
                 _drop_smooth_columns(term, drop)
-                B = np.delete(B, drop, axis=1)
+                keep = np.ones(Xa.shape[1], dtype=bool)
+                keep[np.asarray(drop, dtype=int)] = False
+                aug_cache[idx] = Xa[:, keep]
         processed.append((idx, keys))
 
 

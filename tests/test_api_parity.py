@@ -16,7 +16,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.4.0"
+    assert magli.__version__ == "2.4.1"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -1025,4 +1025,124 @@ def test_audit12_plotting_categories_and_validation():
         m_w_g.plot_diagnostics(X_nan, y)
     with pytest.raises(ValueError, match="real-valued"):
         m_w_g.plot_diagnostics(X + 1j, y)
+
+
+def test_ponytail_audit_regression_fixes():
+    """Regression checks for all 15 audit fixes."""
+    import warnings
+    from scipy import stats
+
+    rng = np.random.default_rng(123)
+    x = np.linspace(0.0, 1.0, 50)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.2, 50)
+    X2 = np.column_stack([x, x**2])
+
+    # 1. Eilers summary() prints sd (not variance) next to "Scale est. (sd) =".
+    em = EilersLinGAM(n_splines=8, lam=1.0).fit(x, y)
+    assert f"Scale est. (sd) = {em.scale_:.4f}" in em.summary()
+
+    # 2. Eilers summary_dict(dispersion=...) recomputes smooth Chi.sq and p-value.
+    em_d1 = em.summary_dict(dispersion=0.5)["s_table"][0]
+    em_d2 = em.summary_dict(dispersion=1.0)["s_table"][0]
+    assert np.isnan(em_d1["f"]) and np.isnan(em_d2["f"])
+    assert np.isclose(em_d1["chi_sq"], 2.0 * em_d2["chi_sq"], rtol=1e-6)
+    assert 0.0 <= em_d1["p_value"] <= 1.0
+
+    # 3. LinGAM.plot_decomposition() with fit_intercept=False omits intercept bar and shift.
+    for m0 in (
+        EilersLinGAM(n_splines=6, lam=1.0, fit_intercept=False).fit(x, y),
+        WoodLinGAM(k=6, bs="cr", fit_intercept=False).fit(x, y),
+    ):
+        fig, axes = (
+            m0.plot_decomposition(x, y)
+            if isinstance(m0, EilersLinGAM)
+            else m0.plot_decomposition(x, y, show_weighted=True)
+        )
+        labels = [t.get_text() for t in axes[1].get_xticklabels()]
+        assert "intercept" not in labels
+        assert len(labels) == m0.n_coefs
+        b_lines = [ln.get_ydata() for ln in axes[2].lines[: m0.n_coefs]]
+        assert np.allclose(np.sum(b_lines, axis=0), m0.predict(np.linspace(x.min(), x.max(), 300)), atol=1e-10)
+        plt.close(fig)
+
+    # 4. Eilers fit() rolls back state when a refit fails.
+    em_rb = EilersGAMCore("s(0, n_splines=6)").fit(x, y)
+    pred_before = em_rb.predict(np.array([0.5]))[0]
+    with pytest.raises(ValueError, match="offset length"):
+        em_rb.fit(x + 10.0, y + 10.0, offset=np.array([1.0, 2.0]))
+    assert np.isclose(em_rb.predict(np.array([0.5]))[0], pred_before, atol=1e-12)
+
+    # 5. Eilers f(0) handles zero-weight rows with unseen categories in fit and gridsearch.
+    x_cat = np.array(["a", "a", "b", "b", "c"], dtype=object)
+    y_cat = np.array([1.0, 1.2, 2.0, 2.1, 9.0])
+    w_cat = np.array([1.0, 1.0, 1.0, 1.0, 0.0])
+    mc_fit = EilersGAMCore("f(0)").fit(x_cat, y_cat, weights=w_cat)
+    mc_gs = EilersGAMCore("f(0)").gridsearch(x_cat, y_cat, lam=[0.1, 1.0], weights=w_cat)
+    assert np.all(np.isfinite(mc_fit.coef_)) and np.all(np.isfinite(mc_gs.coef_))
+    assert mc_fit.model_matrix().shape == (len(x_cat), len(mc_fit.coef_))
+    assert np.all(np.isfinite(mc_fit.influence()))
+    assert np.all(np.isfinite(mc_fit.cooks_distance()))
+    assert np.all(np.isfinite(mc_fit.vcov(sandwich=True)))
+    X_sf = np.column_stack([np.linspace(0.0, 1.0, len(x_cat)), x_cat])
+    mc_sf = EilersGAMCore("s(0, n_splines=5) + f(1)").fit(X_sf, y_cat, weights=w_cat)
+    assert mc_sf.concurvity().shape == (3, 2)
+
+    # 6. anova(test='Chisq') on exact-fit (zero_scale) models returns NaN instead of ZeroDivisionError.
+    y_exact = 2.0 * x + 1.0
+    m_lin = WoodGAMCore("l(0)").fit(x, y_exact)
+    m_sm = WoodGAMCore("s(0, k=6)").fit(x, y_exact)
+    an_chi = m_lin.anova(m_sm, test="Chisq")
+    assert np.isnan(an_chi["chisq"][1]) and np.isnan(an_chi["p_value"][1])
+
+    # 7. Near-saturated Eilers summary_dict uses consistent residual_df for freq=False and freq=True.
+    xs = np.linspace(0.0, 1.0, 6)
+    ys = np.sin(2.0 * np.pi * xs) + np.array([0.1, -0.2, 0.15, -0.1, 0.05, -0.05])
+    m_sat = EilersGAMCore("s(0, n_splines=6, lam=1e-4)").fit(xs, ys)
+    res_df = m_sat.df_residual()
+    assert 0.0 < res_df < 1.0
+    for freq in (False, True):
+        sd = m_sat.summary_dict(freq=freq)
+        expected_p = 2.0 * stats.t.sf(abs(sd["p_t"][0]), df=res_df)
+        assert np.isclose(sd["p_pv"][0], expected_p, rtol=1e-12, atol=1e-12)
+
+    # 8. vcov(sandwich=True) returns zeros on exact fit and rejects dispersion=.
+    assert np.all(m_sm.vcov(sandwich=True) == 0.0)
+    wm = WoodGAMCore("s(0, k=8)").fit(x, y)
+    with pytest.raises(ValueError, match="dispersion"):
+        wm.vcov(sandwich=True, dispersion=1.0)
+
+    # 9. LinGAM.model_matrix(X2) rejects multi-column input while model_matrix() works.
+    wl = WoodLinGAM(k=6).fit(x, y)
+    assert wl.model_matrix().shape == (len(x), wl.n_coefs + 1)
+    with pytest.raises(ValueError, match="1D or single-column"):
+        wl.model_matrix(X2)
+
+    # 10. sp_vcov() no longer accepts dead edge_correct parameter.
+    with pytest.raises(TypeError, match="edge_correct"):
+        wm.sp_vcov(edge_correct=False)
+
+    # 11. predict() warns once for unknown terms and warns for out-of-range integer exclude.
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        wm.predict(x, type="terms", terms=["bogus"])
+    assert sum("non-existent terms" in str(w.message) for w in rec) == 1
+    with warnings.catch_warnings(record=True) as rec2:
+        warnings.simplefilter("always")
+        wm.predict(x, exclude=[99])
+    assert sum("non-existent exclude terms" in str(w.message) for w in rec2) == 1
+    with warnings.catch_warnings(record=True) as rec3:
+        warnings.simplefilter("always")
+        wm.predict(x, type="terms", terms=[])
+    assert sum("non-existent terms" in str(w.message) for w in rec3) == 1
+    with warnings.catch_warnings(record=True) as rec4:
+        warnings.simplefilter("always")
+        wm.predict(x, exclude=[])
+    assert not any("non-existent" in str(w.message) for w in rec4)
+
+    # 12. Wood REML optimizer diagnostics keep hess and hessian_positive_definite without hess_profile.
+    opt = wm.statistics_["optimizer"]
+    assert "hess_profile" not in opt
+    assert opt["hess"] is not None
+    assert opt["hessian_positive_definite"] is True
+
 

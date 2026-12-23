@@ -3652,3 +3652,366 @@ def test_item44_edge_cases_review_fixes_vs_mgcv():
     )
     assert m_sat_est.statistics_["saturated"]
     assert isinstance(m_sat_est.summary(dispersion=0.5), str)
+
+
+def test_ponytail_audit2_fixes_and_mgcv_parity():
+    """Verify all 16 ponytail-audit fixes with R mgcv numerical parity checks."""
+    import warnings as _warnings
+    from magli import eilers
+    from magli.wood import LinGAM as WoodLinGAM
+    from magli.wood._terms import _dependent_smooth_columns
+
+    rng = np.random.default_rng(123)
+    n = 50
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    x2 = rng.uniform(0.0, 1.0, n)
+    w_ns = np.linspace(0.5, 4.0, n)  # mean != 1 to verify w_scale unscaling
+    y = np.sin(2.0 * np.pi * x0) + 0.5 * x1 + rng.normal(0.0, 0.15, n)
+    y_exact = 2.0 * x0 + 1.0
+    y_const = np.full(n, 3.0)
+    X = np.column_stack([x0, x1, x2])
+    X2 = X[:, :2]
+    X_cat = np.column_stack([x0, rng.choice(["a", "b", "c"], n)]).astype(object)
+
+    r = run_r(
+        """
+        d <- data.frame(x0 = payload$x0, x1 = payload$x1, x2 = payload$x2,
+                        y = payload$y, y_ex = payload$y_exact, w = payload$w)
+
+        # 1. te() / ti() all-NA predict with na.omit
+        m_te <- gam(y ~ te(x0, x1, k = 4, bs = "cr"), data = d, method = "REML")
+        m_ti <- gam(y ~ s(x0, k = 4, bs = "cr") + s(x1, k = 4, bs = "cr") + ti(x0, x1, k = 4, bs = "cr"), data = d, method = "REML")
+        d_na <- data.frame(x0 = c(NA_real_, NA_real_), x1 = c(NA_real_, NA_real_))
+        te_na_len <- length(predict(m_te, newdata = d_na, na.action = na.omit))
+        ti_na_len <- length(predict(m_ti, newdata = d_na, na.action = na.omit))
+
+        # 2. Wood summary_dict(freq, dispersion=0.5)
+        m_sum <- gam(y ~ s(x0, k = 8, bs = "cr") + x1, data = d, method = "REML")
+        s_vp <- summary(m_sum, dispersion = 0.5)
+        s_ve <- summary(m_sum, freq = TRUE, dispersion = 0.5)
+
+        # 3. Exact noiseless fits (s and l, unweighted and weighted with mean(w) != 1)
+        m_ex_s <- gam(y_ex ~ s(x0, k = 6), data = d, method = "REML")
+        s_ex_s <- summary(m_ex_s, dispersion = 0.5)
+        s_ex_sf <- summary(m_ex_s, freq = TRUE, dispersion = 0.5)
+        m_ex_cr <- gam(y_ex ~ s(x0, k = 6, bs = "cr", sp = 1.5), data = d, method = "REML")
+        s_ex_cr <- summary(m_ex_cr, dispersion = 0.5)
+        m_ex_l <- gam(y_ex ~ x0, data = d, method = "REML")
+        s_ex_l <- summary(m_ex_l, dispersion = 0.5)
+        m_ex_lw <- gam(y_ex ~ x0, data = d, weights = w, method = "REML")
+        s_ex_lw <- summary(m_ex_lw, dispersion = 0.5)
+        m_ex_sw <- gam(y_ex ~ s(x0, k = 6, bs = "cr", sp = 1.5), data = d, weights = w, method = "REML")
+        s_ex_sw <- summary(m_ex_sw, dispersion = 0.5)
+
+        # 5 & 11. influence / cooks.distance on noisy fit + exact linear cooks
+        hat_sum <- as.numeric(influence(m_sum))
+        cd_sum <- as.numeric(cooks.distance(m_sum))
+        cd_ex_l <- as.numeric(cooks.distance(m_ex_l))
+
+        # 6. Overlapping smooths + te (side constraints)
+        m_ov <- gam(y ~ s(x0, bs = "cr", k = 6) + s(x0, bs = "tp", k = 6) +
+                        s(x0, bs = "ps", k = 6) + te(x0, x1, bs = "cr", k = 4),
+                    data = d, method = "REML")
+
+        # 7. Gridsearch reference (k = 6, 8; winner is k = 8)
+        m_gs_reml <- gam(y ~ s(x0, bs = "cr", k = 8), data = d, method = "REML")
+        m_gs_gcv <- gam(y ~ s(x0, bs = "cr", k = 8), data = d, method = "GCV.Cp")
+
+        # 8. Nested offset anova
+        m_off_null <- gam(y ~ x0 + offset(x1), data = d, method = "REML")
+        m_off_full <- gam(y ~ x0 + x1, data = d, method = "REML")
+        an_off <- anova(m_off_null, m_off_full, test = "F")
+
+        # 9. predict with NA in unused col
+        m_s0 <- gam(y ~ s(x0, k = 6, bs = "cr"), data = d, method = "REML")
+        d_unused <- d[1:5, ]
+        d_unused$x2[3] <- NA_real_
+        p_unused_omit <- as.numeric(predict(m_s0, newdata = d_unused, na.action = na.omit))
+
+        # 12. offset-only with intercept
+        m_off_int <- gam(y ~ 1 + offset(x0), data = d, method = "REML")
+
+        cat(toJSON(list(
+          te_na_len = te_na_len,
+          ti_na_len = ti_na_len,
+          s_vp_se = as.numeric(s_vp$se),
+          s_ve_se = as.numeric(s_ve$se),
+          s_vp_chi = as.numeric(s_vp$chi.sq),
+          s_vp_pv = as.numeric(s_vp$s.pv),
+          ex_s_p_se = as.numeric(s_ex_s$se[1]),
+          ex_s_p_pv = as.numeric(s_ex_s$p.pv[1]),
+          ex_s_chi = as.numeric(s_ex_s$chi.sq),
+          ex_s_pv = as.numeric(s_ex_s$s.pv),
+          ex_sf_p_se = as.numeric(s_ex_sf$se[1]),
+          ex_cr_vp = unname(vcov(m_ex_cr, dispersion = 0.5)),
+          ex_cr_ve = unname(vcov(m_ex_cr, freq = TRUE, dispersion = 0.5)),
+          ex_cr_p_se = as.numeric(s_ex_cr$se[1]),
+          ex_cr_chi = as.numeric(s_ex_cr$chi.sq),
+          ex_cr_pv = as.numeric(s_ex_cr$s.pv),
+          ex_l_vp = unname(vcov(m_ex_l, dispersion = 0.5)),
+          ex_l_se = as.numeric(s_ex_l$se),
+          ex_lw_vp = unname(vcov(m_ex_lw, dispersion = 0.5)),
+          ex_lw_se = as.numeric(s_ex_lw$se),
+          ex_sw_vp = unname(vcov(m_ex_sw, dispersion = 0.5)),
+          ex_sw_p_se = as.numeric(s_ex_sw$se[1]),
+          ex_sw_chi = as.numeric(s_ex_sw$chi.sq),
+          hat_sum = hat_sum,
+          cd_sum = cd_sum,
+          cd_ex_l_na = sum(is.na(cd_ex_l)),
+          ov_dims = as.numeric(sapply(m_ov$smooth, function(s) s$df)),
+          ov_edf = sum(m_ov$edf),
+          ov_fit = as.numeric(fitted(m_ov)),
+          gs_reml_fit = as.numeric(fitted(m_gs_reml)),
+          gs_reml_edf = sum(m_gs_reml$edf),
+          gs_reml_spvcov = unname(sp.vcov(m_gs_reml)),
+          gs_gcv_fit = as.numeric(fitted(m_gs_gcv)),
+          gs_gcv_edf = sum(m_gs_gcv$edf),
+          an_off_df = as.numeric(an_off$Df[2]),
+          an_off_f = as.numeric(an_off$F[2]),
+          an_off_p = as.numeric(an_off[["Pr(>F)"]][2]),
+          p_unused_omit = p_unused_omit,
+          off_int_fit = as.numeric(fitted(m_off_int)),
+          off_int_scale = as.numeric(m_off_int$sig2),
+          off_int_aic = as.numeric(AIC(m_off_int))
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={"x0": x0, "x1": x1, "x2": x2, "y": y, "y_exact": y_exact, "w": w_ns},
+    )
+
+    # 1. 0-row tensor prediction with na_action="omit" (Wood te/ti + mixed cr/re + Eilers te)
+    X_all_nan = np.full((2, 2), np.nan)
+    X_cat_nan = np.array([[np.nan, None]], dtype=object)
+    m_te_w = GAMCore("te(0, 1, k=4, bs='cr')", method="REML").fit(X2, y)
+    m_ti_w = GAMCore(
+        "s(0, k=4, bs='cr') + s(1, k=4, bs='cr') + ti(0, 1, k=4, bs='cr')",
+        method="REML",
+    ).fit(X2, y)
+    m_te_re = GAMCore("te(0, 1, bs=['cr', 're'], k=[4, 3])", method="REML").fit(X_cat, y)
+    m_te_e = eilers.GAMCore("te(0, 1, n_splines=4)").fit(X2, y)
+    assert m_te_w.predict(X_all_nan, na_action="omit").shape == (r["te_na_len"],) == (0,)
+    assert m_ti_w.predict(X_all_nan, na_action="omit").shape == (r["ti_na_len"],) == (0,)
+    assert m_te_re.predict(X_cat_nan, na_action="omit").shape == (0,)
+    assert m_te_e.predict(X_all_nan, na_action="omit").shape == (0,)
+
+    # 2. Eilers summary_dict() SE/cov_scaled consistency + Wood summary_dict(freq, dispersion) vs R
+    me = eilers.GAMCore("s(0, k=8) + l(1)").fit(X2, y)
+    de = me.summary_dict()
+    assert np.allclose(np.sqrt(np.diag(de["cov_scaled"])), de["se"], rtol=1e-12, atol=1e-12)
+    de_same = me.summary_dict(dispersion=me.scale_**2)
+    assert np.allclose(de_same["se"], de["se"], rtol=1e-12, atol=1e-12)
+    assert np.allclose(
+        de_same["p_table"][0]["se"], de["p_table"][0]["se"], rtol=1e-12, atol=1e-12
+    )
+    de_half = me.summary_dict(dispersion=0.5)
+    assert np.allclose(
+        de_half["s_table"][0]["chi_sq"],
+        2.0 * de_same["s_table"][0]["chi_sq"] * (me.scale_**2),
+        rtol=1e-6,
+    )
+
+    m_sum = GAMCore("s(0, k=8, bs='cr') + l(1)", method="REML").fit(X2, y)
+    sd_vp = m_sum.summary_dict(dispersion=0.5)
+    sd_ve = m_sum.summary_dict(freq=True, dispersion=0.5)
+    assert np.allclose(sd_vp["se"], r["s_vp_se"], rtol=1e-4, atol=1e-5)
+    assert np.allclose(sd_ve["se"], r["s_ve_se"], rtol=1e-4, atol=1e-5)
+    assert np.allclose(sd_vp["chi_sq"], np.atleast_1d(r["s_vp_chi"]), rtol=1e-4, atol=1e-4)
+    assert np.allclose(sd_vp["s_pv"], np.atleast_1d(r["s_vp_pv"]), rtol=5e-3, atol=1e-5)
+
+    # 3. Exact noiseless fits with dispersion=0.5 (unweighted & weighted mean(w) != 1)
+    m_ex_s = GAMCore("s(0, k=6)", method="REML").fit(x0[:, None], y_exact)
+    sd_ex_s = m_ex_s.summary_dict(dispersion=0.5)
+    sd_ex_sf = m_ex_s.summary_dict(freq=True, dispersion=0.5)
+    assert np.isclose(sd_ex_s["p_table"][0]["se"], r["ex_s_p_se"], rtol=1e-10)
+    assert np.isclose(sd_ex_s["p_table"][0]["p_value"], r["ex_s_p_pv"], rtol=1e-5, atol=1e-12)
+    assert np.isclose(sd_ex_s["s_table"][0]["chi_sq"], r["ex_s_chi"], rtol=1e-10, atol=1e-10)
+    assert np.isclose(sd_ex_s["s_table"][0]["p_value"], r["ex_s_pv"], atol=1e-6)
+    assert np.isclose(sd_ex_sf["p_table"][0]["se"], r["ex_sf_p_se"], rtol=1e-10)
+
+    perm_s = [5, 0, 1, 2, 3, 4]
+    m_ex_cr = GAMCore("s(0, k=6, bs='cr', sp=1.5)", method="REML").fit(x0[:, None], y_exact)
+    assert np.allclose(
+        m_ex_cr.vcov(dispersion=0.5)[np.ix_(perm_s, perm_s)],
+        np.asarray(r["ex_cr_vp"]),
+        rtol=1e-10,
+        atol=1e-10,
+    )
+    assert np.allclose(
+        m_ex_cr.vcov(freq=True, dispersion=0.5)[np.ix_(perm_s, perm_s)],
+        np.asarray(r["ex_cr_ve"]),
+        rtol=1e-10,
+        atol=1e-10,
+    )
+    sd_ex_cr = m_ex_cr.summary_dict(dispersion=0.5)
+    assert np.isclose(sd_ex_cr["p_table"][0]["se"], r["ex_cr_p_se"], rtol=1e-10)
+    assert np.isclose(sd_ex_cr["s_table"][0]["chi_sq"], r["ex_cr_chi"], rtol=1e-10)
+    assert np.isclose(sd_ex_cr["s_table"][0]["p_value"], r["ex_cr_pv"], atol=1e-6)
+
+    perm_l = [1, 0]
+    m_ex_l = GAMCore("l(0)", method="REML").fit(x0[:, None], y_exact)
+    assert np.allclose(
+        m_ex_l.vcov(dispersion=0.5)[np.ix_(perm_l, perm_l)],
+        np.asarray(r["ex_l_vp"]),
+        rtol=1e-10,
+        atol=1e-10,
+    )
+    assert np.allclose(m_ex_l.summary_dict(dispersion=0.5)["se"], r["ex_l_se"], rtol=1e-10)
+
+    m_ex_lw = GAMCore("l(0)", method="REML").fit(x0[:, None], y_exact, weights=w_ns)
+    assert np.allclose(
+        m_ex_lw.vcov(dispersion=0.5)[np.ix_(perm_l, perm_l)],
+        np.asarray(r["ex_lw_vp"]),
+        rtol=1e-10,
+        atol=1e-10,
+    )
+    assert np.allclose(m_ex_lw.summary_dict(dispersion=0.5)["se"], r["ex_lw_se"], rtol=1e-10)
+
+    m_ex_sw = GAMCore("s(0, k=6, bs='cr', sp=1.5)", method="REML").fit(
+        x0[:, None], y_exact, weights=w_ns
+    )
+    assert np.allclose(
+        m_ex_sw.vcov(dispersion=0.5)[np.ix_(perm_s, perm_s)],
+        np.asarray(r["ex_sw_vp"]),
+        rtol=1e-10,
+        atol=1e-10,
+    )
+    assert np.isclose(
+        m_ex_sw.summary_dict(dispersion=0.5)["p_table"][0]["se"],
+        r["ex_sw_p_se"],
+        rtol=1e-10,
+    )
+    assert np.isclose(
+        m_ex_sw.summary_dict(dispersion=0.5)["s_table"][0]["chi_sq"],
+        r["ex_sw_chi"],
+        rtol=1e-10,
+    )
+
+    me_ex = eilers.GAMCore("l(0)").fit(x0[:, None], y_exact)
+    assert np.all(np.isfinite(me_ex.vcov(dispersion=0.5)))
+    assert np.allclose(
+        me_ex.vcov(dispersion=0.5)[np.ix_(perm_l, perm_l)],
+        np.asarray(r["ex_l_vp"]),
+        rtol=1e-6,
+        atol=1e-6,
+    )
+
+    # 4. vcov(dispersion=...) rejects invalid values
+    for bad_disp in (-1.0, 0.0, np.nan, np.inf, True):
+        with pytest.raises(ValueError, match="dispersion|scale"):
+            m_sum.vcov(dispersion=bad_disp)
+
+    # 5 & 11. influence() and cooks_distance() vs R mgcv, plus exact/constant Wood fits
+    assert np.allclose(m_sum.influence(), r["hat_sum"], rtol=1e-4, atol=1e-6)
+    assert np.allclose(m_sum.cooks_distance(), r["cd_sum"], rtol=1e-4, atol=1e-6)
+    assert r["cd_ex_l_na"] == 0
+    for m_zero in (
+        m_ex_l,
+        m_ex_s,
+        GAMCore("s(0, k=6)", method="REML").fit(x0[:, None], y_const),
+    ):
+        cd_z = m_zero.cooks_distance()
+        assert np.all(np.isfinite(cd_z)) and np.all(cd_z == 0.0)
+
+    # 6. Rank-deficient X1 in _dependent_smooth_columns + 3 overlapping smooths + te vs mgcv
+    A_rd = rng.normal(size=(10, 3))
+    X1_rd = np.hstack([A_rd, A_rd, A_rd, A_rd[:, :1]])
+    X2_ind = rng.normal(size=(10, 2))
+    assert _dependent_smooth_columns(X1_rd, X2_ind, np.sqrt(np.finfo(float).eps)).size == 0
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m_ov = GAMCore(
+            "s(0, bs='cr', k=6) + s(0, bs='tp', k=6) + s(0, bs='ps', k=6) + te(0, 1, bs='cr', k=4)",
+            method="REML",
+        ).fit(X2, y)
+    assert [t.n_coefs for t in m_ov._terms] == [int(d) for d in r["ov_dims"]]
+    assert np.isclose(m_ov.edf_, r["ov_edf"], atol=1e-3)
+    assert np.allclose(m_ov.fitted(), r["ov_fit"], atol=1e-4)
+
+    # 7. Wood GAMCore/LinGAM gridsearch preserves optimizer info + GCV Hessian + matches R
+    m_gs_reml = GAMCore("s(0, bs='cr')", method="REML").gridsearch(
+        x0[:, None], y, n_splines=[6, 8]
+    )
+    opt_reml = m_gs_reml.statistics_["optimizer"]
+    assert opt_reml["nit"] > 0 and opt_reml["n_starts"] >= 1
+    assert opt_reml["grad"] is not None and np.all(np.isfinite(opt_reml["grad"]))
+    assert opt_reml["hess"] is not None and opt_reml["hessian_positive_definite"] is True
+    assert "Optimizer: L-BFGS-B" in m_gs_reml.check(x0[:, None], y, n_rep=5, seed=0)["summary"]
+    assert np.allclose(m_gs_reml.fitted(), r["gs_reml_fit"], atol=1e-4)
+    assert np.isclose(m_gs_reml.edf_, r["gs_reml_edf"], atol=1e-3)
+    assert np.allclose(
+        m_gs_reml.sp_vcov(), np.asarray(r["gs_reml_spvcov"]), rtol=1e-2, atol=1e-3
+    )
+
+    m_gs_gcv = WoodLinGAM(bs="cr", method="GCV.Cp").gridsearch(x0, y, n_splines=[6, 8])
+    opt_gcv = m_gs_gcv.statistics_["optimizer"]
+    assert opt_gcv["nit"] > 0 and opt_gcv["n_starts"] >= 1
+    assert opt_gcv["grad"] is not None and np.all(np.isfinite(opt_gcv["grad"]))
+    assert opt_gcv["hess"] is not None
+    assert "Optimizer: L-BFGS-B" in m_gs_gcv.check(x0, y, n_rep=5, seed=0)["summary"]
+    assert np.allclose(m_gs_gcv.fitted(), r["gs_gcv_fit"], atol=1e-4)
+    assert np.isclose(m_gs_gcv.edf_, r["gs_gcv_edf"], atol=1e-3)
+
+    # 8. anova() rejects mismatched weights; allows valid nested offset comparison vs R
+    m_w1 = GAMCore("l(0)", method="REML").fit(X2, y, weights=np.ones(n))
+    m_w2 = GAMCore("l(0) + l(1)", method="REML").fit(X2, y, weights=w_ns)
+    with pytest.raises(ValueError, match="same weights"):
+        m_w1.anova(m_w2)
+    m_off_null = GAMCore("l(0) + offset(1)", method="REML").fit(X2, y)
+    m_off_full = GAMCore("l(0) + l(1)", method="REML").fit(X2, y)
+    an_off = m_off_null.anova(m_off_full, test="F")
+    assert np.isclose(an_off["df"][1], r["an_off_df"], atol=1e-10)
+    assert np.isclose(an_off["f_stat"][1], r["an_off_f"], rtol=1e-10)
+    assert np.isclose(an_off["p_value"][1], r["an_off_p"], rtol=1e-10)
+
+    # 9. predict(..., na_action="omit") ignores NaN in unused columns
+    m_s0 = GAMCore("s(0, k=6, bs='cr')", method="REML").fit(X, y)
+    X_unused_nan = X[:5].copy()
+    X_unused_nan[2, 2] = np.nan
+    p_unused = m_s0.predict(X_unused_nan, na_action="omit")
+    assert p_unused.shape == (5,)
+    assert np.allclose(p_unused, r["p_unused_omit"], atol=1e-4)
+
+    # 10. Failed gridsearch preserves gamma (Wood) and previous fitted state (Eilers)
+    m_lin_g = GAMCore("l(0)", gamma=1.0).fit(X2, y)
+    with pytest.raises(ValueError, match="offset length"):
+        m_lin_g.gridsearch(X2, y, gamma=2.5, offset=np.array([1.0, 2.0]))
+    assert m_lin_g.gamma == 1.0
+
+    m_re_g = WoodLinGAM(bs="re", gamma=1.0).fit(X_cat[:, 1], y)
+    with pytest.raises(ValueError, match="offset length"):
+        m_re_g.gridsearch(X_cat[:, 1], y, gamma=2.5, offset=np.array([1.0, 2.0]))
+    assert m_re_g.gamma == 1.0
+
+    me_gs = eilers.GAMCore("s(0, k=6)").fit(X2, y)
+    old_k = me_gs._terms[0].n_splines
+    old_pred = me_gs.predict(X2[:4]).copy()
+    with pytest.raises(ValueError, match="offset length"):
+        me_gs.gridsearch(X2, y, n_splines=[10], lam=[0.5], offset=np.array([1.0, 2.0]))
+    assert me_gs._terms[0].n_splines == old_k
+    assert np.allclose(me_gs.predict(X2[:4]), old_pred, atol=1e-12)
+
+    # 12. offset-only no-intercept emits no false collinearity warning; with-intercept matches R
+    with _warnings.catch_warnings(record=True) as rec_off:
+        _warnings.simplefilter("always")
+        m_off0 = GAMCore("offset(0)", fit_intercept=False).fit(X2, y)
+    assert not any("Near-collinear" in str(w.message) for w in rec_off)
+    assert m_off0.statistics_["optimizer"]["ill_conditioned"] is False
+    assert m_off0.statistics_["optimizer"]["condition_number"] is None
+
+    m_off_int = GAMCore("offset(0)", fit_intercept=True, method="REML").fit(X2, y)
+    assert np.allclose(m_off_int.fitted(), r["off_int_fit"], atol=1e-10)
+    assert np.isclose(m_off_int.scale_, r["off_int_scale"], rtol=1e-10)
+    assert np.isclose(m_off_int.aic(), r["off_int_aic"], rtol=1e-10)
+
+    # 13. LinGAM.partial_dependence rejects multi-column 2D input
+    wl = WoodLinGAM(k=6).fit(x0, y)
+    el = eilers.LinGAM(n_splines=6).fit(x0, y)
+    with pytest.raises(ValueError, match="1D or single-column"):
+        wl.partial_dependence(0, X2)
+    with pytest.raises(ValueError, match="1D or single-column"):
+        el.partial_dependence(0, X2)
+
+    # 14. summary() matches summary_dict()["summary"]
+    assert m_sum.summary() == m_sum.summary_dict()["summary"]
+    assert me.summary() == me.summary_dict()["summary"]
+
