@@ -1,6 +1,14 @@
 Changelog
 =========
 
+Version 2.4.2
+-------------
+*Released 2026-12-23*
+
+* **CI & PyPI Release Stability**:
+  - Updated ``test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch`` in ``tests/test_wood_bases.py`` to guard its single-start assertion against legitimate SciPy 1.15+ C L-BFGS-B ``stuck_interior`` / ``at_lo`` restarts and added a deterministic 1D pure-noise upper-bound no-restart check.
+  - Updated ``test_audit13_wood_fixes`` in ``tests/test_wood_bases.py`` to spy on ``fit_wood_engine`` directly (asserting 0 ``optimize.minimize`` calls on the final ``compute_inference=True, sp_opt=...`` pass) instead of assuming zero multistart restarts across all Python/SciPy versions (fixes Python 3.9 Linux CI and ``v2.4.1`` PyPI publish).
+
 Version 2.4.1
 -------------
 *Released 2026-12-23*

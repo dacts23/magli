@@ -478,8 +478,36 @@ def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
         _optimizer.optimize.minimize = orig_min
     assert m_noise.statistics_["edf_per_term"][1] < 2.0
     assert m_noise.statistics_["edf_per_term"][2] < 2.0
-    if first_opt[0].success:
+    opt0 = first_opt[0]
+    if opt0.success and np.all(opt0.x > -14.9) and np.all(
+        (opt0.x >= 24.9) | (np.abs(opt0.jac) <= 1e-6)
+    ):
         assert calls[0] == 1
+
+    # Deterministic upper-bound no-restart check (independent of SciPy L-BFGS-B build)
+    from scipy.optimize import OptimizeResult
+
+    calls[0] = 0
+
+    def clean_upper_bound(*args, **kwargs):
+        calls[0] += 1
+        return OptimizeResult(
+            x=np.array([25.0]),
+            fun=0.0,
+            jac=np.array([-1e-9]),
+            success=True,
+            nit=3,
+            nfev=4,
+            message="CONVERGENCE",
+        )
+
+    _optimizer.optimize.minimize = clean_upper_bound
+    try:
+        m_pure = GAMCore("s(0, k=8, bs='cr')", method="REML").fit(X_noise[:, :1], y_noise)
+    finally:
+        _optimizer.optimize.minimize = orig_min
+    assert m_pure.statistics_["edf_per_term"][0] < 2.0
+    assert calls[0] == 1
 
 
 def test_wood_audit_reml_lam0_periodic_cp_and_gridsearch_aliases():
@@ -919,20 +947,39 @@ def test_audit13_wood_fixes(monkeypatch):
     assert m3_te._terms[0].absorb_cons is True
 
     # Fix 6: gridsearch reuses optimal sp on final inference pass (no extra minimize call)
+    from magli.wood import _gam as _wood_gam
+
     x1_g = rng.uniform(0.0, 1.0, (100, 2))
     y_g = np.sin(2.0 * np.pi * x1_g[:, 0]) + np.cos(2.0 * np.pi * x1_g[:, 1]) + rng.normal(0.0, 0.2, 100)
     orig_minimize = optimize.minimize
+    orig_engine = _wood_gam.fit_wood_engine
     calls = []
+    engine_calls = []
 
     def spy_minimize(*args, **kwargs):
         calls.append(1)
         return orig_minimize(*args, **kwargs)
 
+    def spy_engine(*args, **kwargs):
+        before = len(calls)
+        res = orig_engine(*args, **kwargs)
+        engine_calls.append(
+            (
+                kwargs.get("compute_inference", True),
+                kwargs.get("sp_opt") is not None,
+                len(calls) - before,
+            )
+        )
+        return res
+
     monkeypatch.setattr(optimize, "minimize", spy_minimize)
+    monkeypatch.setattr(_wood_gam, "fit_wood_engine", spy_engine)
     m6_gam = GAMCore("s(0, bs='cr') + s(1, bs='cr')", method="REML").gridsearch(
         x1_g, y_g, n_splines=[[6, 8], [6, 8]]
     )
-    assert len(calls) == 4
+    assert len(engine_calls) == 5
+    assert all(ci is False and not has_sp and nm >= 1 for ci, has_sp, nm in engine_calls[:4])
+    assert engine_calls[4] == (True, True, 0)
     assert all(getattr(t, "_cached_X", None) is None for t in m6_gam._terms)
     k0, k1 = m6_gam._terms[0].k, m6_gam._terms[1].k
     m6_dir = GAMCore(f"s(0, k={k0}, bs='cr') + s(1, k={k1}, bs='cr')", method="REML").fit(x1_g, y_g)
@@ -941,8 +988,11 @@ def test_audit13_wood_fixes(monkeypatch):
     assert np.allclose(m6_gam.statistics_["p_values_per_term"], m6_dir.statistics_["p_values_per_term"], atol=1e-8)
 
     calls.clear()
+    engine_calls.clear()
     m6_lin = LinGAM(bs="cr", method="REML").gridsearch(x1_g[:, 0], y_g, n_splines=[6, 8])
-    assert len(calls) == 2
+    assert len(engine_calls) == 3
+    assert all(ci is False and not has_sp and nm >= 1 for ci, has_sp, nm in engine_calls[:2])
+    assert engine_calls[2] == (True, True, 0)
     assert getattr(m6_lin._terms[0], "_cached_X", None) is None
     m6_lin_dir = LinGAM(k=m6_lin.k, bs="cr", method="REML").fit(x1_g[:, 0], y_g)
     assert np.allclose(m6_lin.predict(x1_g[:, 0]), m6_lin_dir.predict(x1_g[:, 0]), atol=1e-10)
