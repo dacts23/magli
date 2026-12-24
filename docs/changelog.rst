@@ -1,6 +1,26 @@
 Changelog
 =========
 
+Version 2.4.3
+-------------
+*Released 2026-12-24*
+
+* **Audit Fixes & R ``mgcv`` Parity**:
+  - Updated ``influence()`` to use ``Vp_unscaled`` directly so leverage values remain exact on zero-scale, constant, and saturated fits matching R ``mgcv``.
+  - Added saturated-model detection (``n_obs <= edof + 1e-5 * max(1, n_obs)``) to ``magli.eilers`` (setting ``scale``, ``cov``, ``Vp``, ``se``, ``f_stat``, and ``p_value`` to ``NaN`` and ``ref_df_per_term`` to ``0.0`` while keeping ``Vp_unscaled``/``Ve_unscaled`` finite), kept ``loglikelihood()``/``aic()``/``bic()`` finite using ``rss / n``, and stored ``_term_rank`` for known-dispersion ``summary_dict(dispersion=...)``.
+  - Fixed Wood ``summary_dict(dispersion=...)`` on saturated/constant fits to recompute ``ref_df`` instead of reusing ``0.0``, and gated all degeneracy notes (``constant_response``, ``saturated``, ``zero_scale``) in ``_render_summary()`` on ``est_disp=True`` so known-dispersion summaries never print contradictory notes.
+  - Aligned Eilers ``vcov()`` and ``vcov(sandwich=True)`` with default frequentist covariance ``Ve`` (``Ve_unscaled``) to match ``summary()`` and ``predict()`` without collinear ``Vp`` blowup.
+  - Fixed ``_select_term_indices()`` so ``predict(..., terms=...)`` and ``predict(..., exclude=...)`` match all occurrences of repeated term labels instead of only the first.
+  - Implemented ``cmX`` centering-mean uncertainty SEs for ``predict(type="iterms", se_fit=True)`` with ``iterms_type`` / ``iterms.type`` (``None``/``1`` full ``cmX``, ``2`` zeroing smooth columns, tracked via ``_has_centering_cons``) matching R ``mgcv::predict.gam``.
+  - Floored ``GCV.Cp`` ``opt_scale`` relative to response energy (``1e-12 * y_energy``) in ``_optimize_wood_rho()`` for clean convergence on noiseless linear and constant data without losing scale invariance.
+  - Updated Wood ``LinGAM.n_splines`` setter to reset ``_term.sp`` back to ``_user_sp`` (or ``None``) when changing ``k``, and fixed the dashboard ``#copy-code`` async click handler to capture ``event.currentTarget`` before ``await``.
+* **Performance & Cleanup**:
+  - Screened Wood optimizer restart candidates with ``compute_grad=False`` to skip discarded ``H_inv``/gradient evaluations.
+  - Skipped ``_build_training_model_matrix()`` in ``predict(type="iterms", se_fit=True)`` when no selected term has an absorbed centering constraint.
+  - Extracted ``_assess_fit_degeneracy()`` and keyword-only ``_compute_outer_inference()`` from ``fit_wood_engine()``.
+* **Tests**:
+  - Added ``test_ponytail_audit3_fixes_and_mgcv_parity`` in ``tests/test_wood_parity_roadmap.py`` (verified against R 4.6.2 / ``mgcv`` 1.9.4, including weighted/zero-weight ``iterms``, saturated Eilers IC, Eilers sandwich ``vcov()``, and known-dispersion summary notes) and a ``copy-code`` async handler test in ``tests/dashboard_app.test.mjs``.
+
 Version 2.4.2
 -------------
 *Released 2026-12-23*

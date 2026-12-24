@@ -514,7 +514,8 @@ class _GAMBase:
     ) -> np.ndarray:
         """Return the coefficient covariance matrix in ``coef_`` order.
 
-        Mirrors ``vcov.gam``: ``Vp`` by default, ``Ve`` when ``freq=True``,
+        Mirrors ``vcov.gam``: ``Vp`` by default for Wood (``Ve`` for Eilers,
+        matching ``summary()`` and ``predict()``), ``Ve`` when ``freq=True``,
         stored ``Vc`` when ``unconditional=True`` and available (falling back
         to ``Vp`` like mgcv), and scales by ``dispersion / sig2`` when a known
         dispersion is supplied. ``sandwich=True`` computes mgcv's Gaussian
@@ -529,7 +530,11 @@ class _GAMBase:
             X = self.model_matrix()
             n = X.shape[0]
             df = max(float(n) - self.edf_, 1e-12)
-            B2 = 0.0 if freq else Vp - np.asarray(st.get("Ve", Vp), dtype=float)
+            B2 = (
+                0.0
+                if (freq or not self._scale_is_var)
+                else Vp - np.asarray(st.get("Ve", Vp), dtype=float)
+            )
             y = np.asarray(self._training_y, dtype=float)
             mu = self.fitted()
             sig2 = self._scale_variance()
@@ -547,6 +552,9 @@ class _GAMBase:
             vc_unscaled = st.get("Ve_unscaled")
         elif unconditional and st.get("Vc") is not None:
             vc = st.get("Vc")
+        elif not self._scale_is_var:
+            vc = st.get("cov", st.get("Ve", st.get("Vp")))
+            vc_unscaled = st.get("Ve_unscaled")
         else:
             vc = st.get("Vp", st.get("cov"))
             vc_unscaled = st.get("Vp_unscaled")
@@ -636,17 +644,22 @@ class _GAMBase:
         """Return hat-matrix diagonal (leverage) values at the training data."""
         self._check_fitted()
         X = self.model_matrix()
-        Vp = np.asarray(self.statistics_.get("Vp", self.statistics_["cov"]), dtype=float)
-        sig2 = self._scale_variance()
         w = (
             np.ones(X.shape[0], dtype=float)
             if self._training_weights is None
             else np.asarray(self._training_weights, dtype=float)
         )
-        with np.errstate(divide="ignore", invalid="ignore"):
-            hat = w * np.sum((X @ Vp) * X, axis=1) / sig2
-        if sig2 <= 0.0 or not np.isfinite(sig2):
-            hat = np.where(np.isfinite(hat), hat, 0.0)
+        Vp_unsc = self.statistics_.get("Vp_unscaled")
+        if Vp_unsc is not None:
+            Vp_u = np.asarray(Vp_unsc, dtype=float)
+            hat = w * np.sum((X @ Vp_u) * X, axis=1)
+        else:
+            Vp = np.asarray(self.statistics_.get("Vp", self.statistics_["cov"]), dtype=float)
+            sig2 = self._scale_variance()
+            with np.errstate(divide="ignore", invalid="ignore"):
+                hat = w * np.sum((X @ Vp) * X, axis=1) / sig2
+            if sig2 <= 0.0 or not np.isfinite(sig2):
+                hat = np.where(np.isfinite(hat), hat, 0.0)
         return np.asarray(hat, dtype=float)
 
     hat_values = influence
@@ -973,8 +986,9 @@ class _GAMBase:
         invalid = not exclude and not items
         for item in items:
             if isinstance(item, str):
-                if item in labels:
-                    chosen.append(labels.index(item))
+                matches = [idx for idx, lab in enumerate(labels) if lab == item]
+                if matches:
+                    chosen.extend(matches)
                 else:
                     invalid = True
             elif isinstance(item, (int, np.integer)) and not isinstance(item, bool):
@@ -1008,6 +1022,7 @@ class _GAMBase:
         se_with_mean: bool = False,
         na_action: str = "pass",
         offset: Optional[ArrayLike] = None,
+        iterms_type: Optional[int] = None,
         **kwargs: Any,
     ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
         r"""Predict target values or individual additive term contributions for feature data.
@@ -1027,7 +1042,10 @@ class _GAMBase:
             - 'terms' / 'iterms' : Per-term contributions ordered like R mgcv:
               parametric terms first (formula order), then smooth terms (formula
               order). The returned array carries ``.names``, ``.columns``, and
-              ``.constant`` (intercept, or ``None`` without an intercept).
+              ``.constant`` (intercept, or ``None`` without an intercept). For
+              ``type='iterms'`` with ``se_fit=True``, smooths with absorbed
+              sum-to-zero constraints include the uncertainty of the centering
+              mean (matching R ``mgcv::predict.gam``).
             - 'lpmatrix' : Model matrix in ``coef_`` order, carrying ``.names``.
               Note ``coef_`` itself remains in formula-term order with the
               intercept last.
@@ -1054,6 +1072,12 @@ class _GAMBase:
             (length ``len(x)``). Formula ``offset(j)`` columns are evaluated
             automatically for response/link predictions; offsets are excluded
             from ``type='terms'``/``'iterms'``/``'lpmatrix'`` like R ``mgcv``.
+        iterms_type : {None, 1, 2}, optional
+            Controls centering-mean uncertainty for ``type='iterms'`` with
+            ``se_fit=True`` (alias ``iterms.type`` is also accepted). ``None``
+            or ``1`` includes full ``cmX`` uncertainty; ``2`` zeros out smooth
+            columns of ``cmX`` (keeping parametric and intercept means), as in
+            R ``mgcv``.
 
         Returns
         -------
@@ -1110,7 +1134,15 @@ class _GAMBase:
         if "na.action" in kwargs:
             na_action = kwargs.pop("na.action")
         if "iterms.type" in kwargs:
-            kwargs.pop("iterms.type")
+            if iterms_type is not None:
+                raise ValueError(
+                    "Specify only one of 'iterms_type' or 'iterms.type', not both."
+                )
+            iterms_type = kwargs.pop("iterms.type")
+        if iterms_type is not None and (
+            isinstance(iterms_type, bool) or iterms_type not in (1, 2)
+        ):
+            raise ValueError("iterms_type must be None, 1, or 2.")
         if kwargs:
             raise TypeError(
                 f"predict() got unexpected keyword argument(s): {', '.join(kwargs)}"
@@ -1190,6 +1222,26 @@ class _GAMBase:
                 np.zeros((n, len(order)), dtype=float) if se_fit else None
             )
             intercept_idx = len(self.coef_) - 1 if self.fit_intercept else None
+            cmX: Optional[np.ndarray] = None
+            if (
+                type == "iterms"
+                and se_fit
+                and not se_with_mean
+                and cov is not None
+                and self._training_x is not None
+                and any(
+                    getattr(self._terms[j], "_has_centering_cons", False)
+                    for j in order
+                )
+            ):
+                X_train = self._build_training_model_matrix()
+                cmX = np.mean(X_train, axis=0) if X_train.shape[0] > 0 else np.zeros(len(self.coef_), dtype=float)
+                if iterms_type == 2:
+                    for j_s, t_s in enumerate(self._terms):
+                        tn_s = t_s.__class__.__name__
+                        if "SplineTerm" in tn_s or "TensorTerm" in tn_s:
+                            s0_s, s1_s = self._coef_slices[j_s]
+                            cmX[s0_s:s1_s] = 0.0
             for col, j in enumerate(order):
                 term = self._terms[j]
                 B_j = term.build_columns(x_arr)
@@ -1210,6 +1262,16 @@ class _GAMBase:
                             np.maximum(
                                 np.sum((B_aug @ cov_sub) * B_aug, axis=1), 0.0
                             )
+                        )
+                    elif (
+                        type == "iterms"
+                        and cmX is not None
+                        and getattr(term, "_has_centering_cons", False)
+                    ):
+                        X1 = np.broadcast_to(cmX, (n, len(self.coef_))).copy()
+                        X1[:, start:end] = B_j
+                        terms_se[:, col] = np.sqrt(
+                            np.maximum(np.sum((X1 @ cov) * X1, axis=1), 0.0)
                         )
                     else:
                         cov_j = (
@@ -1555,7 +1617,7 @@ class _GAMBase:
                     ),
                 )
         else:
-            s2 = s**2
+            s2 = s**2 if np.isfinite(s) else rss / n
         s2 = max(s2, np.finfo(float).tiny)
         return float(
             -0.5 * n * np.log(2.0 * np.pi * s2) - 0.5 * rss / s2 + 0.5 * log_w
@@ -1865,12 +1927,17 @@ class _GAMBase:
                         edf1_c,
                         -1.0,
                         S_unit=st.get("_S_unit"),
-                        ref_df_override=st.get("ref_df_per_term"),
+                        ref_df_override=(
+                            None
+                            if (st.get("saturated") or st.get("constant_response"))
+                            else st.get("ref_df_per_term")
+                        ),
                     )
                 else:
                     from .wood._tests import wood_test_stat
 
                     stats_all, pvals_all, refs_all = [], [], []
+                    fallback_ranks = st.get("_term_rank", st["ref_df_per_term"])
                     for i, t in enumerate(self._terms):
                         tname = type(t).__name__
                         if "SplineTerm" not in tname and "TensorTerm" not in tname:
@@ -1880,11 +1947,14 @@ class _GAMBase:
                             continue
                         start, end = self._coef_slices[i]
                         X_t = term_R[i] if term_R is not None else R_arr[:, start:end]
+                        rank_in = float(st["ref_df_per_term"][i])
+                        if rank_in <= 0.0:
+                            rank_in = float(fallback_ranks[i])
                         stat_s, p_s, rank_s = wood_test_stat(
                             np.asarray(self.coef_[start:end], dtype=float),
                             X_t,
                             Vp_scaled[start:end, start:end],
-                            float(st["ref_df_per_term"][i]),
+                            rank_in,
                             -1.0,
                         )
                         stats_all.append(float(stat_s))
@@ -2056,18 +2126,19 @@ class _GAMBase:
                 f"{data['method']} = {data['sp_criterion']:10.4f}  {scale_lbl} = {scale_disp:.4f}   n = {data['n']}",
             ]
         )
-        if self.statistics_.get("constant_response", False):
-            lines.append(
-                "Note: constant response; smooth term tests are undefined (F=0, p=1)."
-            )
-        elif self.statistics_.get("saturated", False):
-            lines.append(
-                "Note: saturated model (n <= edof); term tests and scale are undefined."
-            )
-        elif self.statistics_.get("zero_scale", False):
-            lines.append(
-                "Note: exact fit (zero residual scale); scale reported as 0."
-            )
+        if data.get("est_disp", True):
+            if self.statistics_.get("constant_response", False):
+                lines.append(
+                    "Note: constant response; smooth term tests are undefined (F=0, p=1)."
+                )
+            elif self.statistics_.get("saturated", False):
+                lines.append(
+                    "Note: saturated model (n <= edof); term tests and scale are undefined."
+                )
+            elif self.statistics_.get("zero_scale", False):
+                lines.append(
+                    "Note: exact fit (zero residual scale); scale reported as 0."
+                )
         lines.append("")
         return "\n".join(lines)
 

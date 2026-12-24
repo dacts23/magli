@@ -4015,3 +4015,342 @@ def test_ponytail_audit2_fixes_and_mgcv_parity():
     assert m_sum.summary() == m_sum.summary_dict()["summary"]
     assert me.summary() == me.summary_dict()["summary"]
 
+
+def test_ponytail_audit3_fixes_and_mgcv_parity():
+    """Verify all ponytail-audit fixes against R mgcv 1.9.4 numerical parity."""
+    import warnings as _warnings
+    from magli import eilers
+    from magli.wood import LinGAM as WoodLinGAM
+
+    rng = np.random.default_rng(2026)
+    n = 50
+    x0 = np.linspace(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    z = rng.normal(0.0, 1.0, n)
+    g = np.tile(["a", "b", "c"], 17)[:n]
+    gi = np.unique(g, return_inverse=True)[1]
+    y_noisy = (
+        np.sin(2.0 * np.pi * x0)
+        + 0.6 * np.cos(2.0 * np.pi * x1)
+        + 0.5 * z
+        + np.array([0.0, 0.7, -0.4])[gi]
+        + rng.normal(0.0, 0.2, n)
+    )
+    y_exact = 2.0 * x0 + 1.0
+    y_const = np.full(n, 3.0)
+    w_ns = np.linspace(0.5, 4.0, n)
+    w_zero = w_ns.copy()
+    w_zero[:5] = 0.0
+    x_sat = np.linspace(0.0, 1.0, 6)
+    y_sat = np.sin(5.0 * x_sat) + np.array([0.1, -0.2, 0.3, -0.1, 0.2, -0.3])
+    x_sat8 = x0[:8]
+    y_sat8 = y_noisy[:8]
+
+    X_it = np.empty((n, 4), dtype=object)
+    X_it[:, 0] = x0
+    X_it[:, 1] = x1
+    X_it[:, 2] = z
+    X_it[:, 3] = g
+    X_nd = X_it[:5].copy()
+    X_dup = np.column_stack([x0, z])
+    X_ti = np.column_stack([x0, x1])
+    X_by = np.column_stack([x0, x1, z])
+
+    r = run_r(
+        """
+        d <- data.frame(x0=payload$x0, x1=payload$x1, z=payload$z, g=factor(payload$g),
+                        y=payload$y_noisy, y_ex=payload$y_exact, y_c=payload$y_const,
+                        w=payload$w_ns, wz=payload$w_zero)
+        nd <- d[1:5, ]
+        ds <- data.frame(x=payload$x_sat, y=payload$y_sat)
+        ds8 <- data.frame(x=payload$x_sat8, y=payload$y_sat8)
+
+        # 1. influence (hat) on exact linear and saturated GCV fits
+        m_ex_sp <- gam(y_ex ~ s(x0, k=6, bs="cr", sp=1), data=d, method="REML")
+        m_ex_w <- gam(y_ex ~ s(x0, k=6, bs="cr", sp=1), data=d, weights=w, method="REML")
+        m_ex_wz <- gam(y_ex ~ s(x0, k=6, bs="cr", sp=1), data=d, weights=wz, method="REML")
+        m_ex_free <- gam(y_ex ~ s(x0, k=6, bs="cr"), data=d, method="REML")
+        m_ex_free_ref <- gam(y_ex ~ s(x0, k=6, bs="cr", sp=m_ex_free$sp), data=d, method="REML")
+        m_sat_gcv <- gam(y ~ s(x, k=6, bs="cr", fx=TRUE), data=ds, method="GCV.Cp")
+
+        # 2 & 3. saturated summary(dispersion=...) vs scale=
+        m_sat_sc <- gam(y ~ s(x, k=6, bs="cr", fx=TRUE), data=ds, method="REML", scale=1.0)
+        s_sat_sc <- summary(m_sat_sc)
+        m_sat8_sc <- gam(y ~ s(x, k=10, bs="ps", fx=TRUE), data=ds8, method="REML", scale=0.5)
+        s_sat8_sc <- summary(m_sat8_sc)
+
+        # 4. Eilers l(0) vcov vs mgcv
+        m_lin <- gam(y ~ x0, data=d, method="REML")
+
+        # 5. Duplicate term labels in predict(exclude=...)
+        m_dup <- gam(y ~ s(x0, k=5, bs="cr") + s(x0, k=7, bs="tp") + z, data=d, method="REML")
+        pex_dup <- predict(m_dup, newdata=d[1:8, ], exclude="s(x0)")
+
+        # 7. predict(type="iterms", se.fit=TRUE) with iterms.type=1/2, by=, ti(), no-intercept, unconditional=TRUE
+        m_it <- gam(y ~ s(x0, k=6, bs="cr") + s(x1, k=6, bs="cr") + z + g, data=d, method="REML")
+        p_it1 <- predict(m_it, newdata=nd, type="iterms", se.fit=TRUE)
+        p_it2 <- predict(m_it, newdata=nd, type="iterms", se.fit=TRUE, iterms.type=2)
+        p_it1_u <- predict(m_it, newdata=nd, type="iterms", se.fit=TRUE, unconditional=TRUE)
+
+        m_by <- gam(y ~ s(x0, k=6, bs="cr", by=z) + s(x1, k=6, bs="cr"), data=d, method="REML")
+        p_by_it1 <- predict(m_by, newdata=nd, type="iterms", se.fit=TRUE)
+
+        m_ti <- gam(y ~ s(x0, k=5, bs="cr") + s(x1, k=5, bs="cr") + ti(x0, x1, k=4, bs="cr"), data=d, method="REML")
+        p_ti_it1 <- predict(m_ti, newdata=nd, type="iterms", se.fit=TRUE)
+        p_ti_it2 <- predict(m_ti, newdata=nd, type="iterms", se.fit=TRUE, iterms.type=2)
+
+        m_noint <- gam(y ~ -1 + s(x0, k=6, bs="cr") + z, data=d, method="REML")
+        p_noint_it1 <- predict(m_noint, newdata=nd, type="iterms", se.fit=TRUE)
+
+        m_it_w <- gam(y ~ s(x0, k=6, bs="cr", sp=1) + z, data=d, weights=w, method="REML")
+        p_it_w <- predict(m_it_w, newdata=nd, type="iterms", se.fit=TRUE)
+        m_it_wz <- gam(y ~ s(x0, k=6, bs="cr", sp=1) + z, data=d, weights=wz, method="REML")
+        p_it_wz <- predict(m_it_wz, newdata=nd, type="iterms", se.fit=TRUE)
+
+        # 8. GCV.Cp on noiseless linear and constant data
+        m_gcv_ex <- gam(y_ex ~ s(x0, k=10, bs="cr"), data=d, method="GCV.Cp")
+        m_gcv_c <- gam(y_c ~ s(x0, k=10, bs="cr"), data=d, method="GCV.Cp")
+
+        cat(toJSON(list(
+          hat_ex_sp = as.numeric(m_ex_sp$hat),
+          hat_ex_w = as.numeric(m_ex_w$hat),
+          hat_ex_wz = as.numeric(m_ex_wz$hat),
+          hat_ex_free_sp = as.numeric(m_ex_free$sp),
+          hat_ex_free = as.numeric(m_ex_free_ref$hat),
+          hat_sat_gcv = as.numeric(m_sat_gcv$hat),
+          sat_sc_p_t = as.numeric(s_sat_sc$p.t),
+          sat_sc_p_pv = as.numeric(s_sat_sc$p.pv),
+          sat_sc_s_ref = as.numeric(s_sat_sc$s.table[, 2]),
+          sat_sc_s_chi = as.numeric(s_sat_sc$s.table[, 3]),
+          sat_sc_s_pv = as.numeric(s_sat_sc$s.table[, 4]),
+          sat8_sc_p_t = as.numeric(s_sat8_sc$p.t),
+          sat8_sc_p_pv = as.numeric(s_sat8_sc$p.pv),
+          sat8_sc_s_ref = as.numeric(s_sat8_sc$s.table[, 2]),
+          sat8_sc_s_chi = as.numeric(s_sat8_sc$s.table[, 3]),
+          sat8_sc_s_pv = as.numeric(s_sat8_sc$s.table[, 4]),
+          lin_vcov = unname(vcov(m_lin)),
+          dup_pex = as.numeric(pex_dup),
+          it_sp = as.numeric(m_it$sp),
+          it_fit = unname(as.matrix(p_it1$fit)),
+          it1_se = unname(as.matrix(p_it1$se.fit)),
+          it2_se = unname(as.matrix(p_it2$se.fit)),
+          it1_u_se = unname(as.matrix(p_it1_u$se.fit)),
+          by_sp = as.numeric(m_by$sp),
+          by_it1_se = unname(as.matrix(p_by_it1$se.fit)),
+          ti_sp = as.numeric(m_ti$sp),
+          ti_it1_se = unname(as.matrix(p_ti_it1$se.fit)),
+          ti_it2_se = unname(as.matrix(p_ti_it2$se.fit)),
+          noint_sp = as.numeric(m_noint$sp),
+          noint_it1_se = unname(as.matrix(p_noint_it1$se.fit)),
+          it_w_se = unname(as.matrix(p_it_w$se.fit)),
+          it_wz_se = unname(as.matrix(p_it_wz$se.fit)),
+          gcv_ex_fit = as.numeric(fitted(m_gcv_ex)),
+          gcv_c_fit = as.numeric(fitted(m_gcv_c))
+        ), digits=15, auto_unbox=TRUE))
+        """,
+        payload={
+            "x0": x0, "x1": x1, "z": z, "g": g, "y_noisy": y_noisy,
+            "y_exact": y_exact, "y_const": y_const, "w_ns": w_ns, "w_zero": w_zero,
+            "x_sat": x_sat, "y_sat": y_sat, "x_sat8": x_sat8, "y_sat8": y_sat8,
+        },
+    )
+
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+
+        # 1. influence() on exact linear, weighted, zero-weight, constant, saturated, and Eilers y=0
+        m_ex_sp = WoodLinGAM(k=6, bs="cr", sp=1.0, method="REML").fit(x0, y_exact)
+        assert np.allclose(m_ex_sp.influence(), r["hat_ex_sp"], rtol=1e-6, atol=1e-8)
+        assert np.isclose(np.sum(m_ex_sp.influence()), m_ex_sp.edf_, rtol=1e-10)
+
+        m_ex_w = WoodLinGAM(k=6, bs="cr", sp=1.0, method="REML").fit(x0, y_exact, weights=w_ns)
+        assert np.allclose(m_ex_w.influence(), r["hat_ex_w"], rtol=1e-6, atol=1e-8)
+        assert np.isclose(np.sum(m_ex_w.influence()), m_ex_w.edf_, rtol=1e-10)
+
+        m_ex_wz = WoodLinGAM(k=6, bs="cr", sp=1.0, method="REML").fit(x0, y_exact, weights=w_zero)
+        assert np.all(m_ex_wz.influence()[:5] == 0.0)
+        assert np.allclose(m_ex_wz.influence(), r["hat_ex_wz"], rtol=1e-6, atol=1e-8)
+        assert np.isclose(np.sum(m_ex_wz.influence()), m_ex_wz.edf_, rtol=1e-10)
+
+        m_ex_free = WoodLinGAM(k=6, bs="cr", sp=float(r["hat_ex_free_sp"]), method="REML").fit(x0, y_exact)
+        assert np.allclose(m_ex_free.influence(), r["hat_ex_free"], rtol=1e-6, atol=1e-8)
+        m_ex_auto = WoodLinGAM(k=6, bs="cr", method="REML").fit(x0, y_exact)
+        assert np.isclose(np.sum(m_ex_auto.influence()), m_ex_auto.edf_, rtol=1e-10)
+
+        m_sat_gcv = WoodLinGAM(k=6, bs="cr", sp=0.0, method="GCV.Cp").fit(x_sat, y_sat)
+        assert np.allclose(m_sat_gcv.influence(), r["hat_sat_gcv"], rtol=1e-6, atol=1e-8)
+
+        m_c = WoodLinGAM(k=6, bs="cr", method="REML").fit(x0, y_const)
+        assert np.isclose(np.sum(m_c.influence()), m_c.edf_, rtol=1e-10)
+
+        me_zero = eilers.LinGAM(n_splines=6, lam=1.0).fit(x0, np.zeros(n))
+        assert np.isclose(np.sum(me_zero.influence()), me_zero.edf_, rtol=1e-6)
+
+        # 2. Eilers saturated detection + known-dispersion summary parity with R
+        me_sat8 = eilers.LinGAM(n_splines=8, lam=0.0).fit(x_sat, y_sat)
+        assert me_sat8.statistics_["saturated"] is True
+        assert np.isnan(me_sat8.scale_)
+        assert np.all(np.isnan(me_sat8.statistics_["f_stat_per_term"]))
+        assert np.all(np.isnan(me_sat8.statistics_["p_values_per_term"]))
+        assert np.isclose(np.sum(me_sat8.influence()), me_sat8.edf_, rtol=1e-6)
+        assert "saturated model" in me_sat8.summary()
+        assert np.isfinite(me_sat8.loglikelihood())
+        assert np.isfinite(me_sat8.aic())
+        assert np.isfinite(me_sat8.bic())
+
+        me_sat6 = eilers.LinGAM(n_splines=6, lam=0.0).fit(x_sat, y_sat)
+        assert me_sat6.statistics_["saturated"] is True
+        sd_e6 = me_sat6.summary_dict(dispersion=1.0)
+        assert np.isclose(sd_e6["s_table"][0]["chi_sq"], r["sat_sc_s_chi"], rtol=1e-4, atol=1e-5)
+        assert np.isclose(sd_e6["s_table"][0]["p_value"], r["sat_sc_s_pv"], rtol=1e-4, atol=1e-5)
+        assert "saturated model" not in sd_e6["summary"]
+
+        # 3. Wood saturated summary(dispersion=...) matches scale= and R mgcv
+        m_sat_est = WoodLinGAM(k=6, bs="cr", sp=0.0, method="REML").fit(x_sat, y_sat)
+        assert m_sat_est.statistics_["saturated"] is True
+        sd_sat = m_sat_est.summary_dict(dispersion=1.0)
+        m_sat_sc = WoodLinGAM(k=6, bs="cr", sp=0.0, method="REML", scale=1.0).fit(x_sat, y_sat)
+        sd_sat_sc = m_sat_sc.summary_dict()
+        assert np.isclose(sd_sat["s_table"][0]["chi_sq"], r["sat_sc_s_chi"], rtol=1e-5, atol=1e-6)
+        assert np.isclose(sd_sat["s_table"][0]["p_value"], r["sat_sc_s_pv"], rtol=1e-5, atol=1e-6)
+        assert np.isclose(sd_sat["s_table"][0]["ref_df"], r["sat_sc_s_ref"], atol=1e-6)
+        assert np.allclose(sd_sat["p_t"], np.atleast_1d(r["sat_sc_p_t"]), rtol=1e-5, atol=1e-6)
+        assert np.allclose(sd_sat["p_pv"], np.atleast_1d(r["sat_sc_p_pv"]), rtol=1e-5, atol=1e-6)
+        assert np.isclose(sd_sat["s_table"][0]["chi_sq"], sd_sat_sc["s_table"][0]["chi_sq"], rtol=1e-6)
+        assert "saturated model" not in sd_sat["summary"]
+
+        m_sat8_est = GAMCore("s(0, k=10, bs='ps', fx=True)", method="REML").fit(x_sat8[:, None], y_sat8)
+        assert m_sat8_est.statistics_["saturated"] is True
+        sd_sat8 = m_sat8_est.summary_dict(dispersion=0.5)
+        assert np.isclose(sd_sat8["s_table"][0]["chi_sq"], r["sat8_sc_s_chi"], rtol=1e-3, atol=1e-4)
+        assert np.isclose(sd_sat8["s_table"][0]["p_value"], r["sat8_sc_s_pv"], rtol=1e-3, atol=1e-5)
+        assert np.isclose(sd_sat8["s_table"][0]["ref_df"], r["sat8_sc_s_ref"], atol=1e-6)
+        assert np.allclose(sd_sat8["p_t"], np.atleast_1d(r["sat8_sc_p_t"]), rtol=1e-4, atol=1e-5)
+        assert np.allclose(sd_sat8["p_pv"], np.atleast_1d(r["sat8_sc_p_pv"]), rtol=1e-4, atol=1e-5)
+        assert "saturated model" not in sd_sat8["summary"]
+
+        # 4. Eilers vcov() matches summary()/predict() SEs and Ve_unscaled
+        me_sp = eilers.LinGAM(n_splines=8, lam=0.5).fit(x0, y_noisy)
+        assert np.allclose(np.sqrt(np.diag(me_sp.vcov())), me_sp.statistics_["se"], rtol=1e-12, atol=1e-12)
+        assert np.allclose(me_sp.vcov(), me_sp.statistics_["Ve"], rtol=1e-12, atol=1e-12)
+        assert np.allclose(
+            me_sp.vcov(dispersion=2.0), 2.0 * me_sp.statistics_["Ve_unscaled"], rtol=1e-12, atol=1e-12
+        )
+        assert np.allclose(
+            me_sp.vcov(sandwich=True), me_sp.vcov(sandwich=True, freq=True), rtol=1e-12, atol=1e-12
+        )
+        assert "scale reported as 0" not in m_ex_sp.summary(dispersion=1.0)
+        assert "constant response" not in m_c.summary(dispersion=1.0)
+        me_lin = eilers.GAMCore("l(0)").fit(x0[:, None], y_noisy)
+        perm_lin = [1, 0]
+        assert np.allclose(
+            me_lin.vcov()[np.ix_(perm_lin, perm_lin)],
+            np.asarray(r["lin_vcov"]),
+            rtol=1e-5,
+            atol=1e-6,
+        )
+
+        # 5. Duplicate term labels in predict(exclude=...) and predict(terms=...)
+        m_dup = GAMCore("s(0, k=5, bs='cr') + s(0, k=7, bs='tp') + l(1)", method="REML").fit(X_dup, y_noisy)
+        assert np.allclose(m_dup.predict(X_dup[:8], exclude="s(0)"), r["dup_pex"], rtol=1e-3, atol=1e-4)
+        p_dup_terms = m_dup.predict(X_dup[:8], type="terms", terms="s(0)")
+        assert p_dup_terms.shape == (8, 2)
+        assert list(p_dup_terms.names) == ["s(0)", "s(0)"]
+
+        # 7. predict(type="iterms", se_fit=True) & iterms.type=1/2 parity with R mgcv
+        it_sp = [float(v) for v in np.atleast_1d(r["it_sp"])]
+        m_it = GAMCore(
+            f"s(0, k=6, bs='cr', sp={it_sp[0]!r}) + s(1, k=6, bs='cr', sp={it_sp[1]!r}) "
+            "+ l(2) + f(3, coding='dummy')",
+            method="REML",
+        ).fit(X_it, y_noisy)
+        fit_it1, se_it1 = m_it.predict(X_nd, type="iterms", se_fit=True)
+        _, se_it2 = m_it.predict(X_nd, type="iterms", se_fit=True, iterms_type=2)
+        _, se_it2_alias = m_it.predict(X_nd, type="iterms", se_fit=True, **{"iterms.type": 2})
+        assert np.allclose(fit_it1, np.asarray(r["it_fit"]), atol=1e-6)
+        assert np.allclose(se_it1, np.asarray(r["it1_se"]), rtol=1e-5, atol=1e-6)
+        assert np.allclose(se_it2, np.asarray(r["it2_se"]), rtol=1e-5, atol=1e-6)
+        assert np.allclose(se_it2_alias, se_it2, atol=1e-12)
+
+        # Free REML fit verifies unconditional=True with type="iterms"
+        m_it_free = GAMCore(
+            "s(0, k=6, bs='cr') + s(1, k=6, bs='cr') + l(2) + f(3, coding='dummy')",
+            method="REML",
+        ).fit(X_it, y_noisy)
+        _, se_it1_u = m_it_free.predict(X_nd, type="iterms", se_fit=True, unconditional=True)
+        assert np.allclose(se_it1_u, np.asarray(r["it1_u_se"]), rtol=1e-3, atol=1e-4)
+
+        # Unabsorbed by= term vs absorbed smooth in iterms
+        by_sp = [float(v) for v in np.atleast_1d(r["by_sp"])]
+        m_by = GAMCore(
+            f"s(0, k=6, bs='cr', by=2, sp={by_sp[0]!r}) + s(1, k=6, bs='cr', sp={by_sp[1]!r})",
+            method="REML",
+        ).fit(X_by, y_noisy)
+        _, se_by_it1 = m_by.predict(X_by[:5], type="iterms", se_fit=True)
+        assert np.allclose(se_by_it1, np.asarray(r["by_it1_se"]), rtol=1e-5, atol=1e-6)
+
+        # ti() model distinguishes iterms.type=1 from iterms.type=2
+        ti_sp = [float(v) for v in np.atleast_1d(r["ti_sp"])]
+        m_ti = GAMCore(
+            f"s(0, k=5, bs='cr', sp={ti_sp[0]!r}) + s(1, k=5, bs='cr', sp={ti_sp[1]!r}) "
+            f"+ ti(0, 1, k=4, bs='cr', sp=[{ti_sp[2]!r}, {ti_sp[3]!r}])",
+            method="REML",
+        ).fit(X_ti, y_noisy)
+        _, se_ti_it1 = m_ti.predict(X_ti[:5], type="iterms", se_fit=True)
+        _, se_ti_it2 = m_ti.predict(X_ti[:5], type="iterms", se_fit=True, iterms_type=2)
+        assert np.allclose(se_ti_it1, np.asarray(r["ti_it1_se"]), rtol=1e-5, atol=1e-6)
+        assert np.allclose(se_ti_it2, np.asarray(r["ti_it2_se"]), rtol=1e-5, atol=1e-6)
+        assert np.max(np.abs(se_ti_it1 - se_ti_it2)) > 1e-4
+
+        # No-intercept model with iterms
+        noint_sp = float(np.atleast_1d(r["noint_sp"])[0])
+        m_noint = GAMCore(
+            f"s(0, k=6, bs='cr', sp={noint_sp!r}) + l(1)",
+            fit_intercept=False,
+            method="REML",
+        ).fit(X_dup, y_noisy)
+        _, se_noint_it1 = m_noint.predict(X_dup[:5], type="iterms", se_fit=True)
+        assert np.allclose(se_noint_it1, np.asarray(r["noint_it1_se"]), rtol=1e-5, atol=1e-6)
+
+        # Weighted and zero-weight iterms SE parity with R mgcv
+        m_it_w = GAMCore("s(0, k=6, bs='cr', sp=1.0) + l(1)", method="REML").fit(
+            X_dup, y_noisy, weights=w_ns
+        )
+        _, se_it_w = m_it_w.predict(X_dup[:5], type="iterms", se_fit=True)
+        assert np.allclose(se_it_w, np.asarray(r["it_w_se"]), rtol=1e-5, atol=1e-6)
+        m_it_wz = GAMCore("s(0, k=6, bs='cr', sp=1.0) + l(1)", method="REML").fit(
+            X_dup, y_noisy, weights=w_zero
+        )
+        _, se_it_wz = m_it_wz.predict(X_dup[:5], type="iterms", se_fit=True)
+        assert np.allclose(se_it_wz, np.asarray(r["it_wz_se"]), rtol=1e-5, atol=1e-6)
+
+        with pytest.raises(ValueError, match="iterms_type"):
+            m_it.predict(X_nd, type="iterms", se_fit=True, iterms_type=3)
+        with pytest.raises(ValueError, match="iterms_type"):
+            m_it.predict(X_nd, type="iterms", se_fit=True, iterms_type=True)
+
+        # 8. GCV.Cp noiseless linear & constant convergence + extreme scale invariance
+        m_gcv_ex = WoodLinGAM(k=10, bs="cr", method="GCV.Cp").fit(x0, y_exact)
+        assert m_gcv_ex.statistics_["optimizer"]["success"] is True
+        assert np.allclose(m_gcv_ex.fitted(), r["gcv_ex_fit"], atol=1e-10)
+        m_gcv_c = WoodLinGAM(k=10, bs="cr", method="GCV.Cp").fit(x0, y_const)
+        assert m_gcv_c.statistics_["optimizer"]["success"] is True
+        assert np.allclose(m_gcv_c.fitted(), r["gcv_c_fit"], atol=1e-10)
+        for sc in (1e-100, 1e100):
+            m_sc = WoodLinGAM(k=8, bs="cr", method="GCV.Cp").fit(x0, y_noisy * sc)
+            assert np.all(np.isfinite(m_sc.fitted()))
+            assert np.allclose(m_sc.fitted() / sc, WoodLinGAM(k=8, bs="cr", method="GCV.Cp").fit(x0, y_noisy).fitted(), rtol=1e-5, atol=1e-5)
+
+        # 12. Wood LinGAM.n_splines setter clears stale auto sp but keeps user-fixed sp
+        m_auto = WoodLinGAM(k=6, bs="cr").fit(x0, y_noisy)
+        assert m_auto.lam is not None
+        m_auto.n_splines = 8
+        assert not m_auto.is_fitted
+        assert m_auto.lam is None
+
+        m_fixed = WoodLinGAM(k=6, bs="cr", sp=2.0).fit(x0, y_noisy)
+        m_fixed.n_splines = 8
+        assert not m_fixed.is_fitted
+        assert m_fixed.lam == 2.0
+
+

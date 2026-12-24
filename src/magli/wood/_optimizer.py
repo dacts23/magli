@@ -829,6 +829,7 @@ def _optimize_wood_rho(
     p: int,
     method: str,
     _eval: Any,
+    y_energy: float = 0.0,
 ) -> Tuple[np.ndarray, float, np.ndarray, Optional[np.ndarray], float, float, float, List[float], Dict[str, Any], bool]:
     """Run L-BFGS-B multistart smoothing-parameter optimization with dynamic bound expansion."""
     sp_vals = pen["sp_vals"]
@@ -850,7 +851,7 @@ def _optimize_wood_rho(
             return _eval(r, compute_grad=True)
     else:
         _, _, _, _, init_scale_est, _ = _eval(rho_init, compute_details=True)
-        opt_scale = max(float(init_scale_est), np.finfo(float).tiny)
+        opt_scale = max(float(init_scale_est), 1e-12 * y_energy, np.finfo(float).tiny)
 
         def _eval_opt(r: np.ndarray) -> Any:
             score, grad = _eval(r, compute_grad=True)
@@ -888,7 +889,7 @@ def _optimize_wood_rho(
         candidates.extend([lo.copy(), hi.copy()])
         if np.any(hit_lo_descending):
             candidates.append(np.clip(opt.x, lo, hi))
-        r_grid = min(candidates, key=lambda r: _eval_opt(r)[0])
+        r_grid = min(candidates, key=lambda r: _eval(r, compute_grad=False)[0])
         opt2 = optimize.minimize(
             _eval_opt,
             r_grid,
@@ -952,6 +953,199 @@ def _optimize_wood_rho(
         opt_x, best_score, best_coef, best_H_inv, best_rss,
         best_scale, best_edf, best_sp, opt_updates, warn_outward,
     )
+
+
+def _assess_fit_degeneracy(
+    y_work: np.ndarray,
+    weights: Optional[np.ndarray],
+    n: int,
+    n_obs: int,
+    best_rss_out: float,
+    total_edf: float,
+    known_scale: Optional[float],
+    R: np.ndarray,
+    H_final: np.ndarray,
+    p: int,
+    compute_inference: bool,
+    optimizer_info: Dict[str, Any],
+) -> Tuple[bool, bool, bool, float]:
+    """Detect constant response, zero scale, saturation, and rank/collinearity issues."""
+    eps = np.finfo(float).eps
+    active_mask = weights > 0 if weights is not None else np.ones(n, dtype=bool)
+    y_active = y_work[active_mask]
+    if y_active.size:
+        y_max = float(np.max(np.abs(y_active)))
+        constant_response = bool(
+            np.ptp(y_active) <= eps * max(y_max, np.finfo(float).tiny)
+        )
+    else:
+        constant_response = False
+    w_ref = weights if weights is not None else np.ones_like(y_work)
+    y_scale_sum = float(np.sum(w_ref * y_work**2))
+    zero_scale_floor = 100.0 * eps**2
+    zero_scale = bool(
+        known_scale is None
+        and (
+            constant_response
+            or best_rss_out <= 0.0
+            or best_rss_out <= zero_scale_floor * max(y_scale_sum, 0.0)
+        )
+    )
+    is_saturated = bool(
+        known_scale is None
+        and n_obs <= total_edf + 1e-5 * max(1.0, float(n_obs))
+    )
+
+    if p > 0:
+        ev_H = linalg.eigvalsh(H_final, check_finite=False)
+        max_ev = float(ev_H[-1]) if ev_H.size else 0.0
+        rank_H = (
+            int(np.sum(ev_H > max(max_ev * 1e-12, np.finfo(float).tiny)))
+            if max_ev > 0.0
+            else 0
+        )
+    else:
+        rank_H = 0
+    if p == 0:
+        condition_number = None
+    elif compute_inference:
+        col_norms = np.linalg.norm(R, axis=0)
+        if col_norms.size and np.all(col_norms > np.finfo(float).tiny):
+            svals = linalg.svdvals(R / col_norms[None, :])
+            condition_number = (
+                float(svals[0] / svals[-1])
+                if svals[-1] > np.finfo(float).tiny
+                else float("inf")
+            )
+        else:
+            condition_number = float("inf")
+    else:
+        condition_number = None
+    ill_conditioned = bool(
+        rank_H < p or (condition_number is not None and condition_number > 1e4)
+    )
+    optimizer_info["rank"] = rank_H
+    optimizer_info["rank_deficient"] = bool(rank_H < p)
+    optimizer_info["condition_number"] = condition_number
+    optimizer_info["ill_conditioned"] = ill_conditioned
+    if compute_inference:
+        if optimizer_info["rank_deficient"]:
+            warnings.warn(
+                "Rank-deficient model matrix/penalty: coefficients, REML score, "
+                "and edf2 may be parameterization-dependent.",
+                UserWarning,
+                stacklevel=3,
+            )
+        elif ill_conditioned:
+            warnings.warn(
+                "Near-collinear model matrix/penalty: coefficients and standard "
+                "errors may be numerically unstable.",
+                UserWarning,
+                stacklevel=3,
+            )
+    return constant_response, zero_scale, is_saturated, zero_scale_floor
+
+
+def _compute_outer_inference(
+    *,
+    method: str,
+    n_obs: int,
+    gamma: float,
+    M_p: int,
+    known_scale: Optional[float],
+    free_indices: List[int],
+    opt_x: Optional[np.ndarray],
+    scale_val: float,
+    best_scale: float,
+    zero_scale: bool,
+    best_coef: np.ndarray,
+    best_H_inv: np.ndarray,
+    best_sp: List[float],
+    pen: Dict[str, Any],
+    RtR: np.ndarray,
+    Vp: np.ndarray,
+    S_final: np.ndarray,
+    edf1_per_coef: np.ndarray,
+    _eval: Any,
+    optimizer_info: Dict[str, Any],
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
+    """Compute edf2/Vc and the outer criterion Hessian (stored in optimizer_info)."""
+    edf2_per_coef = None
+    vc_cov = None
+    hess_aug = None
+    if (
+        method in ("REML", "ML")
+        and free_indices
+        and scale_val > 0.0
+        and not zero_scale
+    ):
+        # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
+        try:
+            df_outer = (
+                max(n_obs / gamma - M_p, 1.0)
+                if method == "REML"
+                else max(n_obs / gamma, 1.0)
+            )
+            H_logdet_inv = (
+                _ml_range_logdet_and_inv(RtR + S_final, pen["U_range"], need_inv=True)[1]
+                if method == "ML"
+                else None
+            )
+            edf2_per_coef, vc_cov, hess_aug = _edf2_per_coef(
+                best_H_inv, best_coef, best_sp, pen, RtR, Vp,
+                scale_val, df_outer, S_final,
+                hess_scale=best_scale, gamma=gamma, return_vc=True,
+                return_hess=True, scale_known=(known_scale is not None),
+                H_logdet_inv=H_logdet_inv,
+            )
+            if edf2_per_coef.sum() > edf1_per_coef.sum():
+                edf2_per_coef = edf1_per_coef
+        except (linalg.LinAlgError, ValueError):
+            edf2_per_coef = None
+            vc_cov = None
+            hess_aug = None
+    if (
+        method in ("REML", "ML")
+        and known_scale is None
+        and not free_indices
+        and not zero_scale
+        and np.isfinite(scale_val)
+        and scale_val > 0.0
+    ):
+        # mgcv 1.9.4's outer Hessian also carries the log-scale parameter, so
+        # with fixed smoothing parameters it is the 1x1 scale block.
+        c_fixed = (
+            max(n_obs / gamma - M_p, 1.0) / 2.0
+            if method == "REML"
+            else max(n_obs / gamma, 1.0) / 2.0
+        )
+        hess_aug = np.array([[c_fixed]], dtype=float)
+    if hess_aug is not None:
+        hess_arr = np.asarray(hess_aug, dtype=float).copy()
+        optimizer_info["hess"] = hess_arr
+        if free_indices and np.all(np.isfinite(hess_arr)):
+            optimizer_info["hessian_positive_definite"] = bool(
+                np.all(np.linalg.eigvalsh(hess_arr) > 0.0)
+            )
+    elif opt_x is not None and free_indices:
+        n_free = len(free_indices)
+        hess = np.zeros((n_free, n_free), dtype=float)
+        step = 1e-5 * np.maximum(1.0, np.abs(opt_x))
+        for i in range(n_free):
+            xp = opt_x.copy()
+            xm = opt_x.copy()
+            xp[i] += step[i]
+            xm[i] -= step[i]
+            gp = _eval(xp, compute_grad=True)[1]
+            gm = _eval(xm, compute_grad=True)[1]
+            hess[:, i] = (gp - gm) / (2.0 * step[i])
+        hess = 0.5 * (hess + hess.T)
+        if np.all(np.isfinite(hess)):
+            optimizer_info["hessian_positive_definite"] = bool(
+                np.all(np.linalg.eigvalsh(hess) > 0.0)
+            )
+            optimizer_info["hess"] = hess.copy()
+    return edf2_per_coef, vc_cov
 
 
 def fit_wood_engine(
@@ -1079,10 +1273,13 @@ def fit_wood_engine(
             best_sp[idx] = float(sp_opt[idx] / w_scale)
         optimizer_info["message"] = "smoothing parameters supplied"
     else:
+        y_energy = float(np.dot(qty, qty) + ss_orth) / max(n_obs, 1)
         (
             opt_x, best_score, best_coef, best_H_inv, best_rss,
             best_scale, best_edf, best_sp, opt_updates, warn_outward,
-        ) = _optimize_wood_rho(RtR, pen, free_indices, p, method, _eval)
+        ) = _optimize_wood_rho(
+            RtR, pen, free_indices, p, method, _eval, y_energy=y_energy
+        )
         optimizer_info.update(opt_updates)
         if warn_outward:
             warnings.warn(
@@ -1109,37 +1306,7 @@ def fit_wood_engine(
     edf_per_coef = np.diag(H_inv_RtR)
     total_edf = float(np.sum(edf_per_coef))
 
-    eps = np.finfo(float).eps
-    if weights is not None:
-        active_mask = weights > 0
-    else:
-        active_mask = np.ones(n, dtype=bool)
-    y_active = y_work[active_mask]
-    if y_active.size:
-        y_max = float(np.max(np.abs(y_active)))
-        constant_response = bool(
-            np.ptp(y_active)
-            <= eps * max(y_max, np.finfo(float).tiny)
-        )
-    else:
-        constant_response = False
     best_rss_out = best_rss * w_scale
-    w_ref = weights if weights is not None else np.ones_like(y_raw)
-    y_scale_sum = float(np.sum(w_ref * y_work**2))
-    zero_scale = bool(
-        known_scale is None
-        and (
-            constant_response
-            or best_rss_out <= 0.0
-            or best_rss_out <= 100.0 * eps**2 * max(y_scale_sum, 0.0)
-        )
-    )
-    is_saturated = bool(
-        known_scale is None
-        and n_obs <= total_edf + 1e-5 * max(1.0, float(n_obs))
-    )
-    zero_scale_floor = 100.0 * eps**2
-
     F_mat = H_inv_RtR
     edf1_per_coef = 2.0 * edf_per_coef - np.einsum("ij,ji->i", F_mat, F_mat)
     S_final = np.zeros((p, p), dtype=float)
@@ -1152,152 +1319,56 @@ def fit_wood_engine(
                 if s_norm > 0.0:
                     S_unit[s0:s1, s0:s1] += sub / s_norm
 
-    H_final = RtR + S_final
-    if p > 0:
-        ev_H = linalg.eigvalsh(H_final, check_finite=False)
-        max_ev = float(ev_H[-1]) if ev_H.size else 0.0
-        rank_H = (
-            int(np.sum(ev_H > max(max_ev * 1e-12, np.finfo(float).tiny)))
-            if max_ev > 0.0
-            else 0
-        )
-    else:
-        rank_H = 0
-    if p == 0:
-        condition_number = None
-    elif compute_inference:
-        col_norms = np.linalg.norm(R, axis=0)
-        if col_norms.size and np.all(col_norms > np.finfo(float).tiny):
-            svals = linalg.svdvals(R / col_norms[None, :])
-            condition_number = (
-                float(svals[0] / svals[-1])
-                if svals[-1] > np.finfo(float).tiny
-                else float("inf")
-            )
-        else:
-            condition_number = float("inf")
-    else:
-        condition_number = None
-    ill_conditioned = bool(
-        rank_H < p
-        or (condition_number is not None and condition_number > 1e4)
+    constant_response, zero_scale, is_saturated, zero_scale_floor = _assess_fit_degeneracy(
+        y_work, weights, n, n_obs, best_rss_out, total_edf,
+        known_scale, R, RtR + S_final, p, compute_inference, optimizer_info,
     )
-    optimizer_info["rank"] = rank_H
-    optimizer_info["rank_deficient"] = bool(rank_H < p)
-    optimizer_info["condition_number"] = condition_number
-    optimizer_info["ill_conditioned"] = ill_conditioned
-    if compute_inference:
-        if optimizer_info["rank_deficient"]:
-            warnings.warn(
-                "Rank-deficient model matrix/penalty: coefficients, REML score, "
-                "and edf2 may be parameterization-dependent.",
-                UserWarning,
-                stacklevel=2,
-            )
-        elif ill_conditioned:
-            warnings.warn(
-                "Near-collinear model matrix/penalty: coefficients and standard "
-                "errors may be numerically unstable.",
-                UserWarning,
-                stacklevel=2,
-            )
 
-    edf2_per_coef = None
-    vc_cov = None
-    hess_aug = None
-    if (
-        compute_inference
-        and method in ("REML", "ML")
-        and free_indices
-        and scale_val > 0.0
-        and not zero_scale
-    ):
-        # Wood et al. (2016) smoothing-parameter-uncertainty correction, as in mgcv's edf2.
-        try:
-            df_outer = (
-                max(n_obs / gamma - M_p, 1.0)
-                if method == "REML"
-                else max(n_obs / gamma, 1.0)
-            )
-            H_logdet_inv = (
-                _ml_range_logdet_and_inv(RtR + S_final, pen["U_range"], need_inv=True)[1]
-                if method == "ML"
-                else None
-            )
-            edf2_per_coef, vc_cov, hess_aug = _edf2_per_coef(
-                best_H_inv, best_coef, best_sp, pen, RtR, Vp,
-                scale_val, df_outer, S_final,
-                hess_scale=best_scale, gamma=gamma, return_vc=True,
-                return_hess=True, scale_known=(known_scale is not None),
-                H_logdet_inv=H_logdet_inv,
-            )
-            if edf2_per_coef.sum() > edf1_per_coef.sum():
-                edf2_per_coef = edf1_per_coef
-        except (linalg.LinAlgError, ValueError):
-            edf2_per_coef = None
-            vc_cov = None
-            hess_aug = None
-    if (
-        compute_inference
-        and method in ("REML", "ML")
-        and known_scale is None
-        and not free_indices
-        and not zero_scale
-        and np.isfinite(scale_val)
-        and scale_val > 0.0
-    ):
-        # mgcv 1.9.4's outer Hessian also carries the log-scale parameter, so
-        # with fixed smoothing parameters it is the 1x1 scale block.
-        c_fixed = (
-            max(n_obs / gamma - M_p, 1.0) / 2.0
-            if method == "REML"
-            else max(n_obs / gamma, 1.0) / 2.0
+    if compute_inference:
+        edf2_per_coef, vc_cov = _compute_outer_inference(
+            method=method,
+            n_obs=n_obs,
+            gamma=gamma,
+            M_p=M_p,
+            known_scale=known_scale,
+            free_indices=free_indices,
+            opt_x=opt_x,
+            scale_val=scale_val,
+            best_scale=best_scale,
+            zero_scale=zero_scale,
+            best_coef=best_coef,
+            best_H_inv=best_H_inv,
+            best_sp=best_sp,
+            pen=pen,
+            RtR=RtR,
+            Vp=Vp,
+            S_final=S_final,
+            edf1_per_coef=edf1_per_coef,
+            _eval=_eval,
+            optimizer_info=optimizer_info,
         )
-        hess_aug = np.array([[c_fixed]], dtype=float)
-    if hess_aug is not None:
-        hess_arr = np.asarray(hess_aug, dtype=float).copy()
-        optimizer_info["hess"] = hess_arr
-        if free_indices and np.all(np.isfinite(hess_arr)):
-            optimizer_info["hessian_positive_definite"] = bool(
-                np.all(np.linalg.eigvalsh(hess_arr) > 0.0)
-            )
-    elif compute_inference and opt_x is not None and free_indices:
-        n_free = len(free_indices)
-        hess = np.zeros((n_free, n_free), dtype=float)
-        step = 1e-5 * np.maximum(1.0, np.abs(opt_x))
-        for i in range(n_free):
-            xp = opt_x.copy()
-            xm = opt_x.copy()
-            xp[i] += step[i]
-            xm[i] -= step[i]
-            gp = _eval(xp, compute_grad=True)[1]
-            gm = _eval(xm, compute_grad=True)[1]
-            hess[:, i] = (gp - gm) / (2.0 * step[i])
-        hess = 0.5 * (hess + hess.T)
-        if np.all(np.isfinite(hess)):
-            optimizer_info["hessian_positive_definite"] = bool(
-                np.all(np.linalg.eigvalsh(hess) > 0.0)
-            )
-            optimizer_info["hess"] = hess.copy()
-    if compute_inference and coef_slices is not None:
-        if constant_response or is_saturated:
-            edf_per_term = [
-                float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices
-            ]
-            if constant_response:
-                f_stat_per_term = [0.0] * len(coef_slices)
-                p_values_per_term = [1.0] * len(coef_slices)
+        if coef_slices is not None:
+            if constant_response or is_saturated:
+                edf_per_term = [
+                    float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices
+                ]
+                if constant_response:
+                    f_stat_per_term = [0.0] * len(coef_slices)
+                    p_values_per_term = [1.0] * len(coef_slices)
+                else:
+                    f_stat_per_term = [float("nan")] * len(coef_slices)
+                    p_values_per_term = [float("nan")] * len(coef_slices)
+                ref_df_per_term = [0.0] * len(coef_slices)
             else:
-                f_stat_per_term = [float("nan")] * len(coef_slices)
-                p_values_per_term = [float("nan")] * len(coef_slices)
-            ref_df_per_term = [0.0] * len(coef_slices)
+                df2_test = -1.0 if known_scale is not None else max(n_obs - total_edf, 1.0)
+                edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
+                    best_coef, R, S_final, Vp, scale_val, coef_slices, pen_bounds,
+                    edf_per_coef, edf1_per_coef, df2_test, S_unit=S_unit,
+                )
         else:
-            df2_test = -1.0 if known_scale is not None else max(n_obs - total_edf, 1.0)
-            edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(
-                best_coef, R, S_final, Vp, scale_val, coef_slices, pen_bounds,
-                edf_per_coef, edf1_per_coef, df2_test, S_unit=S_unit,
-            )
+            edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = [], [], [], []
     else:
+        edf2_per_coef, vc_cov = None, None
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = [], [], [], []
     rss_report = 0.0 if zero_scale else best_rss_out
     null_deviance, dev_explained, r_sq_adj, orig_log_w_sum, n_samples = _fit_summary_stats(

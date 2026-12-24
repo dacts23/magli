@@ -308,3 +308,36 @@ test("basisModel preserves exact coefficients on initial render, dropdown switch
   assert.equal(Number(elements["#basis-coefficient"].value), -0.371);
   assert.equal(elements["#basis-coefficient-output"].value, "-0.37");
 });
+
+test("copy-code click handler captures button before await", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(
+    new URL("../docs/_extra/dashboard/app.mjs", import.meta.url),
+    "utf8",
+  );
+  const match = source.match(
+    /getElementById\("copy-code"\)\?\.addEventListener\("click",\s*(async\s*\(event\)\s*=>\s*\{[\s\S]*?\n\s*\})\);/,
+  );
+  assert.ok(match, "Could not locate copy-code click listener in app.mjs");
+  assert.ok(
+    !match[1].slice(match[1].indexOf("await")).includes("event.currentTarget"),
+    "copy-code handler must not read event.currentTarget after await",
+  );
+
+  const runWith = async (writeText) => {
+    const button = { textContent: "Copy" };
+    const event = { currentTarget: button };
+    const fn = new Function(
+      "lesson",
+      "navigator",
+      `return (${match[1]});`,
+    )({ code: "print(1)" }, { clipboard: { writeText } });
+    const promise = fn(event);
+    event.currentTarget = null;
+    await promise;
+    return button.textContent;
+  };
+
+  assert.equal(await runWith(() => Promise.resolve()), "Copied");
+  assert.equal(await runWith(() => Promise.reject(new Error("denied"))), "Select code above");
+});

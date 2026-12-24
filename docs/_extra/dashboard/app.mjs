@@ -328,11 +328,12 @@ function bindLesson(guide, lessons, lesson, data) {
   mountVisual(visualContainer, lesson.visual, data);
 
   document.getElementById("copy-code")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
     try {
       await navigator.clipboard.writeText(lesson.code);
-      event.currentTarget.textContent = "Copied";
+      button.textContent = "Copied";
     } catch {
-      event.currentTarget.textContent = "Select code above";
+      button.textContent = "Select code above";
     }
   });
 

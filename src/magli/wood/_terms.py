@@ -274,6 +274,7 @@ class _WoodSplineTerm(_WoodTerm):
         self._meta: Dict[str, Any] = {}
         self._cached_cols: Optional[np.ndarray] = None
         self._cached_X: Optional[np.ndarray] = None
+        self._has_centering_cons: bool = False
         self.n_coefs = 0
 
     def _extract_cols(self, x: np.ndarray) -> np.ndarray:
@@ -308,10 +309,12 @@ class _WoodSplineTerm(_WoodTerm):
             X_abs = X_raw
             self._penalties = S_scaled
             self._Z = np.eye(X_raw.shape[1])
+            self._has_centering_cons = False
         else:
             X_abs, self._penalties, self._Z = absorb_sum_to_zero_constraint(
                 X_raw, S_scaled
             )
+            self._has_centering_cons = True
         if self.select and not (
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):
@@ -455,6 +458,7 @@ class _WoodTensorTerm(_WoodTerm):
         self._marginal_Xp_inv: List[Optional[np.ndarray]] = []
         self._cached_cols: Optional[np.ndarray] = None
         self._cached_X: Optional[np.ndarray] = None
+        self._has_centering_cons: bool = False
         self.n_coefs = 0
 
     def _extract_cols(self, x: np.ndarray) -> np.ndarray:
@@ -538,10 +542,12 @@ class _WoodTensorTerm(_WoodTerm):
         ):
             X_abs, self._penalties = X_te, S_scaled
             self._Z = np.eye(X_te.shape[1])
+            self._has_centering_cons = False
         else:
             X_abs, self._penalties, self._Z = absorb_sum_to_zero_constraint(
                 X_te, S_scaled
             )
+            self._has_centering_cons = True
         if self.select and not (
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):

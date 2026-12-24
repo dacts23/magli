@@ -144,6 +144,9 @@ class LinGAM(GAMCore):
             self.coef_ = None
             self._term._Z = None
             self._term.n_coefs = 0
+            self._term.sp = (
+                list(self._term._user_sp) if self._term._user_sp is not None else None
+            )
         self._term.k = val
         self._term_configs[0]["kwargs"]["k"] = val
 

@@ -229,14 +229,23 @@ class GAMCore(_GAMBase):
             y_work, X @ coef, weights, rss, edof, y_rsq=y
         )
         df_res = max(n_obs - edof, 1.0)
+        is_saturated = bool(n_obs <= edof + 1e-5 * max(1.0, float(n_obs)))
 
-        scale = np.sqrt(rss / df_res)
         Ve_unscaled = B_q @ B_q.T
-        cov = Ve_unscaled * scale**2
-        Vp = V_inv * scale**2
+        if is_saturated:
+            scale = float("nan")
+            cov = np.full_like(Ve_unscaled, np.nan)
+            Vp = np.full_like(V_inv, np.nan)
+            se = np.full(len(coef), np.nan)
+        else:
+            scale = np.sqrt(rss / df_res)
+            cov = Ve_unscaled * scale**2
+            Vp = V_inv * scale**2
+            se = np.sqrt(np.diag(cov))
         edf1_per_coef = 2.0 * edof_per_coef - np.einsum("ij,ji->i", F_mat, F_mat)
         edf_per_term: List[float] = []
         ref_df_per_term: List[float] = []
+        term_ranks: List[float] = []
         f_stat_per_term: List[float] = []
         p_values_per_term: List[float] = []
         term_R_blocks: List[np.ndarray] = []
@@ -261,6 +270,12 @@ class GAMCore(_GAMBase):
                 rank = min(float(q), float(np.sum(edf1_per_coef[s0:s1])))
             term_R_blocks.append(Rc)
             edf_per_term.append(term_edf)
+            term_ranks.append(float(rank))
+            if is_saturated:
+                f_stat_per_term.append(float("nan"))
+                p_values_per_term.append(float("nan"))
+                ref_df_per_term.append(0.0)
+                continue
             try:
                 if rank <= 0.0:
                     stat, pval, rank = 0.0, 1.0, float(q)
@@ -291,7 +306,7 @@ class GAMCore(_GAMBase):
             "Vc": None,
             "Vp_unscaled": V_inv,
             "Ve_unscaled": Ve_unscaled,
-            "se": np.sqrt(np.diag(cov)),
+            "se": se,
             "rss": rss,
             "null_deviance": null_deviance,
             "deviance_explained": dev_explained,
@@ -300,8 +315,10 @@ class GAMCore(_GAMBase):
             "GCV": (n_obs * rss) / (gcv_denom**2) if gcv_denom > 0.0 else float(np.inf),
             "log_weights_sum": log_w_sum,
             "offset": offset_vec.copy(),
+            "saturated": is_saturated,
             "R": R,
             "_term_R": term_R_blocks,
+            "_term_rank": term_ranks,
         }
 
     def gridsearch(
