@@ -169,6 +169,7 @@ class GAMCore(_GAMBase):
         clear_cache: bool = True,
         sp_opt: Optional[List[float]] = None,
         offset: Optional[ArrayLike] = None,
+        _qr_cache: Optional[Tuple[np.ndarray, np.ndarray, float]] = None,
     ) -> "GAMCore":
         self._compute_coef_slices()
         X = self._build_model_matrix(x_arr)
@@ -227,6 +228,7 @@ class GAMCore(_GAMBase):
             sp_opt=sp_opt,
             offset=offset_vec,
             scale=self.scale,
+            _qr_cache=_qr_cache,
         )
 
         self.coef_ = fit_res["coef"]
@@ -242,49 +244,11 @@ class GAMCore(_GAMBase):
                 term.sp = fit_res["sp"][sp_idx : sp_idx + n_pens]
                 sp_idx += n_pens
 
-        self.statistics_ = {
-            "edof": fit_res["edof"],
-            "edof1": fit_res["edof1"],
-            "edof_per_coef": fit_res["edof_per_coef"],
-            "scale": fit_res["scale"],
-            "cov": fit_res["Vp"],
-            "Vp": fit_res["Vp"],
-            "Ve": fit_res["Ve"],
-            "Vc": fit_res["Vc"],
-            "Vp_unscaled": fit_res["Vp_unscaled"],
-            "Ve_unscaled": fit_res["Ve_unscaled"],
-            "se": fit_res["se"],
-            "rss": fit_res["rss"],
-            "deviance": fit_res["deviance"],
-            "null_deviance": fit_res["null_deviance"],
-            "deviance_explained": fit_res["deviance_explained"],
-            "r_sq_adj": fit_res["r_sq_adj"],
-            "n_samples": fit_res["n_samples"],
-            "GCV": fit_res["GCV"],
-            "score": fit_res["score"],
-            "method": fit_res["method"],
-            "scale_estimated": fit_res.get("scale_estimated", True),
-            "sp": fit_res["free_sp"],
-            "free_sp": fit_res["free_sp"],
-            "full_sp": fit_res["full_sp"],
-            "edf_per_term": fit_res["edf_per_term"],
-            "f_stat_per_term": fit_res["f_stat_per_term"],
-            "p_values_per_term": fit_res["p_values_per_term"],
-            "ref_df_per_term": fit_res["ref_df_per_term"],
-            "edof_aic": fit_res["edof_aic"],
-            "log_weights_sum": fit_res["log_weights_sum"],
-            "optimizer": fit_res["optimizer"],
-            "zero_scale": fit_res["zero_scale"],
-            "zero_scale_floor": fit_res["zero_scale_floor"],
-            "constant_response": fit_res["constant_response"],
-            "saturated": fit_res["saturated"],
-            "R": fit_res["R"],
-            "_S_final": fit_res["_S_final"],
-            "_S_unit": fit_res["_S_unit"],
-            "_pen_bounds": fit_res["_pen_bounds"],
-            "_edof1_per_coef": fit_res["_edof1_per_coef"],
-            "offset": offset_vec.copy(),
-        }
+        stats = {k: v for k, v in fit_res.items() if k != "coef"}
+        stats["cov"] = fit_res["Vp"]
+        stats["sp"] = fit_res["free_sp"]
+        stats["offset"] = offset_vec.copy()
+        self.statistics_ = stats
         self._training_weights = (
             None if w_arr is None else np.asarray(w_arr, dtype=float).copy()
         )
@@ -332,6 +296,7 @@ class GAMCore(_GAMBase):
             raise ValueError("gamma must be finite and positive.")
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
         self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
+        self._evaluate_offset(x_arr, offset)
 
         if n_splines_grids is None:
             n_splines_grids = n_splines if n_splines is not None else k_kw

@@ -4354,3 +4354,382 @@ def test_ponytail_audit3_fixes_and_mgcv_parity():
         assert m_fixed.lam == 2.0
 
 
+def test_ponytail_audit2_fixes_vs_mgcv():
+    """Verify all 11 audit fixes against R mgcv on exact edge-case configs."""
+    import warnings as _warnings
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from magli import eilers
+    from magli.wood import LinGAM as WoodLinGAM
+
+    rng = np.random.default_rng(42)
+
+    # Fix #1: zero-weight factor level (noisy and exact) + all-zero linear column
+    g_zw = np.array(["a", "a", "a", "b", "b", "b", "c"], dtype=object)
+    x_zw = np.array([0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7])
+    y_zw = np.array([1.0, 1.3, 1.1, 2.2, 2.0, 2.4, 99.0])
+    y_zw_ex = np.array([1.0, 1.1, 1.2, 2.0, 2.1, 2.2, 99.0])
+    w_zw = np.array([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0])
+    X_zw = np.column_stack([g_zw, x_zw]).astype(object)
+
+    # Fix #2: overlapping smooths with fx=True (all 3 combos)
+    X_ov = rng.uniform(0.0, 1.0, (100, 2))
+    y_ov = np.sin(2.0 * np.pi * X_ov[:, 0]) + X_ov[:, 0] * X_ov[:, 1] + rng.normal(0.0, 0.1, 100)
+
+    # Fix #3 & #4: exact linear, constant response, and saturated parametric tables
+    x30 = np.linspace(0.0, 1.0, 30)
+    y_lin = 2.0 * x30 + 1.0
+    y_const = np.full(30, 5.0)
+    xs5 = np.linspace(0.0, 1.0, 5)
+    ys5 = np.array([1.0, 2.0, 1.5, 3.0, 2.5])
+
+    # Fix #5: factor + smooth on same discrete numeric column
+    x_fs = np.tile(np.array([0.0, 1.0, 2.0, 3.0]), 5)
+    y_fs = x_fs**2 + 0.1 * rng.normal(size=20)
+
+    # Fix #6 & #11: Wood LinGAM setter refit and weighted/offset multi-lam gridsearch
+    x_gs = np.linspace(0.0, 1.0, 60)
+    w_gs = np.linspace(0.5, 2.0, 60)
+    off_gs = 0.3 * np.cos(2.0 * np.pi * x_gs)
+    y_gs = np.sin(2.0 * np.pi * x_gs) + off_gs + rng.normal(0.0, 0.15, 60)
+    lam_grid = [0.001, 0.01, 0.1, 1.0, 10.0, 100.0]
+
+    # Fix #1: all-zero linear column
+    x_zcol = np.column_stack([np.zeros(30), x30])
+    y_zcol = np.sin(2.0 * np.pi * x30) + 1.0 + rng.normal(0.0, 0.1, 30)
+
+    r = run_r(
+        """
+        # 1. Zero-weight factor (noisy & exact)
+        d_zw <- data.frame(g = factor(payload$g_zw), x = payload$x_zw, y = payload$y_zw)
+        m_zw <- gam(y ~ g + x, data = d_zw, weights = payload$w_zw, method = "REML")
+        s_zw <- summary(m_zw)$p.table
+        nd_c <- data.frame(g = factor("c", levels = levels(d_zw$g)), x = 0.5)
+        nd_a <- data.frame(g = factor("a", levels = levels(d_zw$g)), x = 0.1)
+        p_zw_c <- predict(m_zw, newdata = nd_c, se.fit = TRUE)
+        p_zw_a <- predict(m_zw, newdata = nd_a, se.fit = TRUE)
+
+        d_zwe <- data.frame(g = factor(payload$g_zw), x = payload$x_zw, y = payload$y_zw_ex)
+        m_zwe <- suppressWarnings(gam(y ~ g + x, data = d_zwe, weights = payload$w_zw, method = "REML"))
+        s_zwe <- summary(m_zwe)$p.table
+
+        # 1b. All-zero linear column
+        d_zc <- data.frame(z = payload$z_col, x = payload$x30, y = payload$y_zcol)
+        m_zc <- gam(y ~ z + s(x, bs = "cr", k = 6), data = d_zc, method = "REML")
+
+        # 2. Overlapping fx=TRUE smooths
+        d_ov <- data.frame(x0 = payload$x0, x1 = payload$x1, y = payload$y_ov)
+        pack_ov <- function(m) list(
+          dims = as.numeric(sapply(m$smooth, function(s) s$df)),
+          rank = m$rank,
+          np = length(coef(m)),
+          edf = as.numeric(summary(m)$s.table[, 1]),
+          fitted = as.numeric(fitted(m)),
+          rss = sum(residuals(m)^2)
+        )
+        m_ff <- gam(y ~ s(x0, bs = "cr", k = 5, fx = TRUE) + te(x0, x1, bs = "cr", k = 5, fx = TRUE), data = d_ov, method = "REML")
+        m_fp <- gam(y ~ s(x0, bs = "cr", k = 5, fx = TRUE) + te(x0, x1, bs = "cr", k = 5), data = d_ov, method = "REML")
+        m_pf <- gam(y ~ s(x0, bs = "cr", k = 5) + te(x0, x1, bs = "cr", k = 5, fx = TRUE), data = d_ov, method = "REML")
+
+        # 3 & 4. Exact linear, constant response, saturated
+        d30 <- data.frame(x = payload$x30, y_lin = payload$y_lin, y_const = payload$y_const)
+        m_lin <- suppressWarnings(gam(y_lin ~ x, data = d30, method = "REML"))
+        s_lin <- summary(m_lin)$p.table
+        m_const <- suppressWarnings(gam(y_const ~ s(x, bs = "ps", k = 10), sp = 1.0, data = d30, method = "GCV.Cp"))
+        ds5 <- data.frame(x = payload$xs5, y = payload$ys5)
+        m_sat <- suppressWarnings(gam(y ~ s(x, bs = "cr", k = 5, fx = TRUE), data = ds5, method = "GCV.Cp"))
+
+        # 5. Factor + smooth on same discrete column
+        d_fs <- data.frame(x = payload$x_fs, f = factor(payload$x_fs), y = payload$y_fs)
+        m_fs <- gam(y ~ f + s(x, bs = "cr", k = 4), data = d_fs, method = "REML")
+        nd_fs <- data.frame(x = c(0, 1, 2, 3), f = factor(c(0, 1, 2, 3)))
+
+        # 11. Weighted + offset multi-lam gridsearch
+        d_gs <- data.frame(x = payload$x_gs, y = payload$y_gs, off = payload$off_gs)
+        gs_fits <- lapply(payload$lam_grid, function(l) {
+          m <- gam(y ~ s(x, bs = "cr", k = 8), data = d_gs, weights = payload$w_gs, offset = off, sp = l, method = "REML")
+          list(lam = l, score = as.numeric(m$gcv.ubre), edf = sum(m$edf), fitted = as.numeric(fitted(m)), coef = as.numeric(coef(m)))
+        })
+        scores <- sapply(gs_fits, function(z) z$score)
+        best_i <- which.min(scores)
+
+        cat(toJSON(list(
+          zw_coef = as.numeric(coef(m_zw)),
+          zw_se = as.numeric(s_zw[, 2]),
+          zw_p = as.numeric(s_zw[, 4]),
+          zw_vp_diag = as.numeric(diag(m_zw$Vp)),
+          zw_pred_c = as.numeric(p_zw_c$fit),
+          zw_se_c = as.numeric(p_zw_c$se.fit),
+          zw_pred_a = as.numeric(p_zw_a$fit),
+          zw_se_a = as.numeric(p_zw_a$se.fit),
+          zw_rank = m_zw$rank,
+          zwe_coef = as.numeric(coef(m_zwe)),
+          zwe_p = as.numeric(s_zwe[, 4]),
+          zc_coef0 = as.numeric(coef(m_zc)["z"]),
+          zc_pred1 = as.numeric(predict(m_zc, newdata = data.frame(z = 1.0, x = 0.5))),
+          ov_ff = pack_ov(m_ff),
+          ov_fp = pack_ov(m_fp),
+          ov_pf = pack_ov(m_pf),
+          lin_p = as.numeric(s_lin[, 4]),
+          const_s_p = as.numeric(summary(m_const)$s.table[, 4]),
+          const_p_p = as.numeric(summary(m_const)$p.table[, 4]),
+          sat_p_t = as.numeric(summary(m_sat)$p.table[, 3]),
+          sat_p_p = as.numeric(summary(m_sat)$p.table[, 4]),
+          fs_pred = as.numeric(predict(m_fs, newdata = nd_fs)),
+          gs_best = gs_fits[[best_i]]
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={
+            "g_zw": g_zw.tolist(),
+            "x_zw": x_zw,
+            "y_zw": y_zw,
+            "y_zw_ex": y_zw_ex,
+            "w_zw": w_zw,
+            "z_col": x_zcol[:, 0],
+            "x30": x30,
+            "y_zcol": y_zcol,
+            "x0": X_ov[:, 0],
+            "x1": X_ov[:, 1],
+            "y_ov": y_ov,
+            "y_lin": y_lin,
+            "y_const": y_const,
+            "xs5": xs5,
+            "ys5": ys5,
+            "x_fs": x_fs,
+            "y_fs": y_fs,
+            "x_gs": x_gs,
+            "w_gs": w_gs,
+            "off_gs": off_gs,
+            "y_gs": y_gs,
+            "lam_grid": lam_grid,
+        },
+    )
+
+    def _is_nan(v):
+        return v == "NaN" or (isinstance(v, float) and np.isnan(v))
+
+    # --- Fix #1: zero-weight factor level (noisy & exact) + all-zero linear col ---
+    perm_zw = [3, 0, 1, 2]  # mgcv: [intercept, gb, gc, x] vs magli: [gb, gc, x, intercept]
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m_zw = GAMCore("f(0) + l(1)", method="REML").fit(X_zw, y_zw, weights=w_zw)
+        m_zwe = GAMCore("f(0) + l(1)", method="REML").fit(X_zw, y_zw_ex, weights=w_zw)
+        m_zc = GAMCore("l(0) + s(1, bs='cr', k=6)", method="REML").fit(x_zcol, y_zcol)
+    assert np.all(np.isfinite(m_zw.coef_))
+    assert np.allclose(m_zw.coef_[perm_zw], r["zw_coef"], rtol=1e-10, atol=1e-10)
+    assert np.allclose(m_zw.statistics_["se"][perm_zw], r["zw_se"], rtol=1e-10, atol=1e-10)
+    assert np.allclose(np.diag(m_zw.statistics_["Vp"])[perm_zw], r["zw_vp_diag"], rtol=1e-10, atol=1e-10)
+    assert m_zw.statistics_["optimizer"]["rank"] == r["zw_rank"]
+    sd_zw = m_zw.summary_dict()
+    assert _is_nan(r["zw_p"][2]) and np.isnan(sd_zw["p_table"][2]["p_value"])
+    assert np.allclose(sd_zw["p_pv"][[0, 1, 3]], [r["zw_p"][0], r["zw_p"][1], r["zw_p"][3]], rtol=1e-8, atol=1e-10)
+    pred_c, se_c = m_zw.predict(np.array([["c", 0.5]], dtype=object), se_fit=True)
+    pred_a, se_a = m_zw.predict(np.array([["a", 0.1]], dtype=object), se_fit=True)
+    assert np.isclose(pred_c[0], r["zw_pred_c"], rtol=1e-10, atol=1e-10)
+    assert np.isclose(se_c[0], r["zw_se_c"], rtol=1e-10, atol=1e-10)
+    assert np.isclose(pred_a[0], r["zw_pred_a"], rtol=1e-10, atol=1e-10)
+    assert np.isclose(se_a[0], r["zw_se_a"], rtol=1e-10, atol=1e-10)
+    assert np.allclose(m_zwe.coef_[perm_zw], r["zwe_coef"], rtol=1e-10, atol=1e-10)
+    sd_zwe = m_zwe.summary_dict()
+    assert np.isnan(sd_zwe["p_table"][2]["p_value"])
+    assert m_zc.coef_[0] == 0.0 and r["zc_coef0"] == 0.0
+    assert np.isclose(m_zc.predict(np.array([[1.0, 0.5]]))[0], r["zc_pred1"], rtol=1e-4, atol=1e-4)
+
+    # --- Fix #2: overlapping smooths with fx=True ---
+    for key, formula in (
+        ("ov_ff", "s(0, bs='cr', k=5, fx=True) + te(0, 1, bs='cr', k=5, fx=True)"),
+        ("ov_fp", "s(0, bs='cr', k=5, fx=True) + te(0, 1, bs='cr', k=5)"),
+        ("ov_pf", "s(0, bs='cr', k=5) + te(0, 1, bs='cr', k=5, fx=True)"),
+    ):
+        rr = r[key]
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore")
+            m_ov = GAMCore(formula, method="REML").fit(X_ov, y_ov)
+        assert [t.n_coefs for t in m_ov._terms] == rr["dims"]
+        assert m_ov.statistics_["optimizer"]["rank"] == rr["rank"]
+        assert len(m_ov.coef_) == rr["np"]
+        assert np.allclose(m_ov.statistics_["edf_per_term"], rr["edf"], rtol=1e-3, atol=1e-3)
+        assert np.allclose(m_ov.fitted(), rr["fitted"], rtol=1e-3, atol=1e-3)
+        assert np.isclose(m_ov.statistics_["rss"], rr["rss"], rtol=1e-3, atol=1e-4)
+
+    # --- Fix #3 & #4: exact linear, constant response, and saturated parametric tables ---
+    m_lin = GAMCore("l(0)", method="REML").fit(x30[:, None], y_lin)
+    sd_lin = m_lin.summary_dict()
+    assert np.allclose([row["p_value"] for row in sd_lin["p_table"]], r["lin_p"], atol=1e-12)
+    assert all(np.isinf(row["t"]) and row["t"] > 0 for row in sd_lin["p_table"])
+
+    m_const_e = eilers.GAMCore("s(0, n_splines=10, lam=1.0)").fit(x30[:, None], y_const)
+    sd_const_e = m_const_e.summary_dict()
+    assert m_const_e.statistics_["constant_response"] is True
+    assert sd_const_e["s_table"][0]["f"] == 0.0
+    assert sd_const_e["s_table"][0]["p_value"] == 1.0
+    assert r["const_s_p"] == 1.0
+    assert r["const_p_p"] == 0.0 or r["const_p_p"] < 1e-100
+    assert sd_const_e["p_table"][0]["p_value"] < 1e-100
+
+    m_sat_w = GAMCore("s(0, bs='cr', k=5, fx=True)", method="GCV.Cp").fit(xs5[:, None], ys5)
+    sd_sat_w = m_sat_w.summary_dict()
+    assert _is_nan(r["sat_p_p"])
+    assert np.isnan(sd_sat_w["p_table"][0]["p_value"])
+    assert np.isnan(sd_sat_w["p_table"][0]["t"])
+
+    m_sat_e = eilers.GAMCore("s(0, n_splines=5, lam=0.0)").fit(xs5[:, None], ys5)
+    sd_sat_e = m_sat_e.summary_dict()
+    assert m_sat_e.statistics_["saturated"] is True
+    assert np.isnan(sd_sat_e["p_table"][0]["p_value"])
+    assert np.isnan(sd_sat_e["p_table"][0]["t"])
+
+    # --- Fix #5: factor + smooth on same discrete numeric column ---
+    for GamCls, formula in (
+        (GAMCore, "f(0, coding='dummy') + s(0, bs='cr', k=4)"),
+        (eilers.GAMCore, "f(0, coding='dummy') + s(0, n_splines=4)"),
+    ):
+        with _warnings.catch_warnings():
+            _warnings.simplefilter("ignore")
+            m_fs = GamCls(formula).fit(x_fs[:, None], y_fs)
+        fig, _ = m_fs.plot_decomposition(x_fs[:, None], y_fs)
+        plt.close(fig)
+        if GamCls is GAMCore:
+            preds_fs = m_fs.predict(np.array([0.0, 1.0, 2.0, 3.0])[:, None])
+            assert np.allclose(preds_fs, r["fs_pred"], rtol=1e-4, atol=1e-4)
+
+    # --- Fix #6: LinGAM setters clear all stale fit state ---
+    for Cls, kw in (
+        (WoodLinGAM, {"k": 8, "bs": "cr"}),
+        (eilers.LinGAM, {"n_splines": 8}),
+    ):
+        m_st = Cls(**kw).fit(x30, y_zcol)
+        assert m_st.statistics_ is not None and m_st.design_matrix_ is not None
+        m_st.lam = 2.0
+        assert not m_st.is_fitted
+        assert m_st.statistics_ is None
+        assert m_st.design_matrix_ is None
+        assert m_st._training_x is None
+        assert m_st._training_y is None
+        assert m_st.knots_ is None and m_st.edge_knots_ is None
+        m_st.fit(x30, y_zcol)
+        m_st.n_splines = 10
+        assert not m_st.is_fitted
+        assert m_st.statistics_ is None and m_st.design_matrix_ is None
+        assert m_st.knots_ is None and m_st.edge_knots_ is None
+
+    # --- Fix #7: _parse_wood_sp validation on both s() and te() ---
+    with pytest.raises(ValueError, match="Specify only one of 'fx=True' or 'sp'"):
+        GAMCore("s(0, fx=True, sp=1.0)")
+    with pytest.raises(ValueError, match="Specify only one of 'fx=True' or 'sp'"):
+        GAMCore("te(0, 1, fx=True, sp=1.0)")
+    with pytest.raises(ValueError, match="select=True"):
+        GAMCore("s(0, sp=1.0)", select=True)
+    with pytest.raises(ValueError, match="select=True"):
+        GAMCore("te(0, 1, sp=1.0)", select=True)
+
+    # --- Fix #10: invalid offset fails fast with actual offset ValueError ---
+    with pytest.raises(ValueError, match="offset length"):
+        GAMCore("s(0, k=6)").gridsearch(x30[:, None], y_zcol, n_splines=[6, 8], offset=np.ones(5))
+    with pytest.raises(ValueError, match="offset must be finite"):
+        WoodLinGAM(k=6).gridsearch(x30, y_zcol, lam=[0.1, 1.0], offset=np.r_[np.nan, np.zeros(29)])
+
+    # --- Fix #11: Wood LinGAM.gridsearch qr_cache matches R mgcv with weights & offset ---
+    m_gs = WoodLinGAM(k=8, bs="cr", method="REML").gridsearch(
+        x_gs, y_gs, lam=lam_grid, weights=w_gs, offset=off_gs
+    )
+    rr_gs = r["gs_best"]
+    assert np.isclose(m_gs.lam, rr_gs["lam"], rtol=1e-12)
+    assert np.isclose(m_gs.statistics_["score"], rr_gs["score"], rtol=1e-6, atol=1e-6)
+    assert np.isclose(m_gs.edf_, rr_gs["edf"], rtol=1e-6, atol=1e-6)
+    assert np.allclose(m_gs.fitted(), rr_gs["fitted"], rtol=1e-6, atol=1e-6)
+    # Also confirm exact agreement with uncached single-sp fit
+    m_gs_ref = WoodLinGAM(k=8, bs="cr", sp=rr_gs["lam"], method="REML").fit(
+        x_gs, y_gs, weights=w_gs, offset=off_gs
+    )
+    assert np.allclose(m_gs.coef_, m_gs_ref.coef_, rtol=1e-12, atol=1e-12)
+    assert np.isclose(m_gs.statistics_["score"], m_gs_ref.statistics_["score"], rtol=1e-12, atol=1e-12)
+    assert "scale_estimated" in m_lin.statistics_
+
+    # --- Review fixes #1-#3 vs R mgcv ---
+    x_t0 = rng.uniform(0.0, 1.0, 40)
+    x_t1 = rng.uniform(0.0, 1.0, 40)
+    y_t = 2.0 * x_t0 + 3.0 * x_t1 + 1.0 + rng.normal(0.0, 0.05, 40)
+    w_gz = w_gs.copy()
+    w_gz[:3] = 0.0
+    r_rev = run_r(
+        """
+        # Review #1: unscaled reference for tiny-scale x0 * 1e-17 + collinear l(1) + l(2)
+        dt <- data.frame(x0 = payload$x_t0, x1 = payload$x_t1, x2 = payload$x_t1, y = payload$y_t)
+        mt <- gam(y ~ x0 + x1 + x2, data = dt, method = "REML")
+
+        # Review #2: exact linear freq=TRUE pTerms.table and saturated linear pTerms.table
+        d30 <- data.frame(x = payload$x30, y = 2 * payload$x30 + 1)
+        m_lin <- suppressWarnings(gam(y ~ x, data = d30, method = "REML"))
+        s_lin_f <- summary(m_lin, freq = TRUE)$pTerms.table
+        ds2 <- data.frame(x = c(0, 1), y = c(1, 3))
+        m_sat_l <- suppressWarnings(gam(y ~ x, data = ds2, method = "GCV.Cp"))
+        s_sat_l <- summary(m_sat_l, freq = TRUE)$pTerms.table
+
+        # Review #3: weighted + zero-weight + offset multi-lam gridsearch
+        d_gz <- data.frame(x = payload$x_gs, y = payload$y_gs, off = payload$off_gs)
+        gz_fits <- lapply(payload$lam_grid, function(l) {
+          m <- gam(y ~ s(x, bs = "cr", k = 8), data = d_gz, weights = payload$w_gz, offset = off, sp = l, method = "REML")
+          list(lam = l, score = as.numeric(m$gcv.ubre), edf = sum(m$edf), fitted = as.numeric(fitted(m)))
+        })
+        gz_best <- gz_fits[[which.min(sapply(gz_fits, function(z) z$score))]]
+
+        cat(toJSON(list(
+          t_coef0 = as.numeric(coef(mt)["x0"]),
+          t_fitted = as.numeric(fitted(mt)),
+          t_rss = sum(residuals(mt)^2),
+          lin_f_p = as.numeric(s_lin_f[, 3]),
+          sat_l_p = as.numeric(s_sat_l[, 3]),
+          gz_best = gz_best
+        ), digits = 15, auto_unbox = TRUE))
+        """,
+        payload={
+            "x_t0": x_t0,
+            "x_t1": x_t1,
+            "y_t": y_t,
+            "x30": x30,
+            "x_gs": x_gs,
+            "y_gs": y_gs,
+            "off_gs": off_gs,
+            "w_gz": w_gz,
+            "lam_grid": lam_grid,
+        },
+    )
+
+    X_tiny = np.column_stack([x_t0 * 1e-17, x_t1, x_t1])
+    with _warnings.catch_warnings():
+        _warnings.simplefilter("ignore")
+        m_tiny = GAMCore("l(0) + l(1) + l(2)", method="REML").fit(X_tiny, y_t)
+    assert np.isclose(m_tiny.coef_[0] * 1e-17, r_rev["t_coef0"], rtol=1e-10, atol=1e-10)
+    assert np.allclose(m_tiny.fitted(), r_rev["t_fitted"], rtol=1e-10, atol=1e-10)
+    assert np.isclose(m_tiny.statistics_["rss"], r_rev["t_rss"], rtol=1e-10, atol=1e-10)
+
+    pt_lin_f = m_lin.summary_dict(freq=True)["p_terms_table"][0]
+    pt_lin_af = m_lin.anova(freq=True)["p_terms_table"][0]
+    assert np.isinf(pt_lin_f["stat"]) and pt_lin_f["stat"] > 0.0
+    assert pt_lin_f["p_value"] == 0.0 and r_rev["lin_f_p"] == 0.0
+    assert pt_lin_af["p_value"] == 0.0 and np.isinf(pt_lin_af["f"])
+    m_sat_l = GAMCore("l(0)", method="GCV.Cp").fit(np.array([[0.0], [1.0]]), np.array([1.0, 3.0]))
+    pt_sat_l = m_sat_l.summary_dict(freq=True)["p_terms_table"][0]
+    assert _is_nan(r_rev["sat_l_p"])
+    assert np.isnan(pt_sat_l["p_value"]) and np.isnan(pt_sat_l["f"])
+
+    m_gz = WoodLinGAM(k=8, bs="cr", method="REML").gridsearch(
+        x_gs, y_gs, lam=lam_grid, weights=w_gz, offset=off_gs
+    )
+    rr_gz = r_rev["gz_best"]
+    assert np.isclose(m_gz.lam, rr_gz["lam"], rtol=1e-12)
+    assert np.isclose(m_gz.statistics_["score"], rr_gz["score"], rtol=1e-6, atol=1e-6)
+    assert np.isclose(m_gz.edf_, rr_gz["edf"], rtol=1e-6, atol=1e-6)
+    assert np.allclose(m_gz.fitted(), rr_gz["fitted"], rtol=1e-6, atol=1e-6)
+    m_gz_ref = WoodLinGAM(k=8, bs="cr", sp=rr_gz["lam"], method="REML").fit(
+        x_gs, y_gs, weights=w_gz, offset=off_gs
+    )
+    assert np.allclose(m_gz.coef_, m_gz_ref.coef_, rtol=1e-12, atol=1e-12)
+    assert np.isclose(m_gz.statistics_["score"], m_gz_ref.statistics_["score"], rtol=1e-12, atol=1e-12)
+
+
+
+

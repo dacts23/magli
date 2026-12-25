@@ -230,6 +230,16 @@ class GAMCore(_GAMBase):
         )
         df_res = max(n_obs - edof, 1.0)
         is_saturated = bool(n_obs <= edof + 1e-5 * max(1.0, float(n_obs)))
+        eps = np.finfo(float).eps
+        active_mask = weights > 0 if weights is not None else np.ones(n, dtype=bool)
+        y_active = y_work[active_mask]
+        if y_active.size:
+            y_max = float(np.max(np.abs(y_active)))
+            constant_response = bool(
+                np.ptp(y_active) <= eps * max(y_max, np.finfo(float).tiny)
+            )
+        else:
+            constant_response = False
 
         Ve_unscaled = B_q @ B_q.T
         if is_saturated:
@@ -276,6 +286,11 @@ class GAMCore(_GAMBase):
                 p_values_per_term.append(float("nan"))
                 ref_df_per_term.append(0.0)
                 continue
+            elif constant_response and isinstance(t, (_SplineTerm, _TensorTerm)):
+                f_stat_per_term.append(0.0)
+                p_values_per_term.append(1.0)
+                ref_df_per_term.append(0.0)
+                continue
             try:
                 if rank <= 0.0:
                     stat, pval, rank = 0.0, 1.0, float(q)
@@ -315,6 +330,7 @@ class GAMCore(_GAMBase):
             "GCV": (n_obs * rss) / (gcv_denom**2) if gcv_denom > 0.0 else float(np.inf),
             "log_weights_sum": log_w_sum,
             "offset": offset_vec.copy(),
+            "constant_response": constant_response,
             "saturated": is_saturated,
             "R": R,
             "_term_R": term_R_blocks,

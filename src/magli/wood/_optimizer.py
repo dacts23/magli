@@ -395,26 +395,51 @@ def _compute_term_tests(
     return edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term
 
 
+def _weighted_qr(
+    X: np.ndarray,
+    y_work: np.ndarray,
+    weights: Optional[np.ndarray],
+) -> Tuple[np.ndarray, np.ndarray, float]:
+    """Compress (optionally weighted) design matrix and working response via QR."""
+    if weights is not None:
+        w_scale = float(np.mean(weights[weights > 0]))
+        w_sqrt = np.sqrt(weights / w_scale)
+        return _qr_compress(X * w_sqrt[:, None], y_work * w_sqrt)
+    return _qr_compress(X, y_work)
+
+
 def _eigh_pinv_solve(
     H: np.ndarray, Xty: np.ndarray
 ) -> Tuple[np.ndarray, float, np.ndarray]:
     """Pseudoinverse solve, log-determinant, and inverse via diagonally balanced eigendecomposition."""
     H_sym = 0.5 * (H + H.T)
-    d = np.sqrt(np.maximum(np.diag(H_sym), np.finfo(float).tiny))
-    H_bal = H_sym / (d[:, None] * d[None, :])
+    p = H_sym.shape[0]
+    if p == 0:
+        return np.zeros(0, dtype=float), 0.0, np.zeros((0, 0), dtype=float)
+    diag_H = np.diag(H_sym)
+    nz = diag_H > np.finfo(float).tiny
+    if not np.any(nz):
+        return np.zeros(p, dtype=float), 0.0, np.zeros_like(H_sym)
+    H_sub = H_sym[np.ix_(nz, nz)]
+    d = np.sqrt(np.diag(H_sub))
+    H_bal = H_sub / (d[:, None] * d[None, :])
     ev_b, U_b = linalg.eigh(H_bal, check_finite=False)
     if ev_b.size > 0 and ev_b[-1] > 0.0:
         pos = ev_b > max(float(ev_b[-1]) * 1e-12, np.finfo(float).tiny)
         U_pos = U_b[:, pos]
         ev_pos = ev_b[pos]
-        coef = (U_pos @ ((U_pos.T @ (Xty / d)) / ev_pos)) / d
+        coef_sub = (U_pos @ ((U_pos.T @ (Xty[nz] / d)) / ev_pos)) / d
         R_d = linalg.qr(d[:, None] * U_pos, mode="r", check_finite=False)[0]
         log_det_H = float(
             np.sum(np.log(ev_pos)) + 2.0 * np.sum(np.log(np.maximum(np.abs(np.diag(R_d)), np.finfo(float).tiny)))
         )
-        H_inv = ((U_pos / ev_pos) @ U_pos.T) / (d[:, None] * d[None, :])
+        H_inv_sub = ((U_pos / ev_pos) @ U_pos.T) / (d[:, None] * d[None, :])
+        coef = np.zeros(p, dtype=float)
+        coef[nz] = coef_sub
+        H_inv = np.zeros_like(H_sym)
+        H_inv[np.ix_(nz, nz)] = H_inv_sub
         return coef, log_det_H, H_inv
-    return np.zeros(H.shape[0], dtype=float), 0.0, np.zeros_like(H)
+    return np.zeros(p, dtype=float), 0.0, np.zeros_like(H_sym)
 
 
 def _solve_penalized_system(
@@ -1161,6 +1186,7 @@ def fit_wood_engine(
     sp_opt: Optional[List[float]] = None,
     offset: Optional[np.ndarray] = None,
     scale: Optional[float] = None,
+    _qr_cache: Optional[Tuple[np.ndarray, np.ndarray, float]] = None,
 ) -> Dict[str, Any]:
     """Fit GAM using Wood (2011) REML or GCV criteria and compute full statistics.
 
@@ -1212,7 +1238,10 @@ def fit_wood_engine(
     )
     criterion_method = "UBRE" if reported_method == "UBRE" else method
 
-    R, qty, ss_orth = _qr_compress(X_w, y_w)
+    if _qr_cache is not None:
+        R, qty, ss_orth = _qr_cache
+    else:
+        R, qty, ss_orth = _qr_compress(X_w, y_w)
     RtR = R.T @ R
     Xty = R.T @ qty
 

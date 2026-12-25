@@ -19,6 +19,7 @@ from .._base import (
 )
 from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
 from ._gam import GAMCore, _finalize_gridsearch_best
+from ._optimizer import _weighted_qr
 from ._terms import _WoodSplineTerm, _default_spline_m_1d
 
 
@@ -141,7 +142,7 @@ class LinGAM(GAMCore):
         if val < min_k:
             raise ValueError(f"n_splines (k) must be at least {min_k}.")
         if val != self._term.k:
-            self.coef_ = None
+            self._clear_fit_state()
             self._term._Z = None
             self._term.n_coefs = 0
             self._term.sp = (
@@ -161,7 +162,7 @@ class LinGAM(GAMCore):
     def lam(self, val: Optional[float]) -> None:
         new_val = _require_nonneg_float(val, "lam' / 'sp") if val is not None else None
         if new_val != self.lam:
-            self.coef_ = None
+            self._clear_fit_state()
         self._term.sp = [new_val] if new_val is not None else None
         self._term._user_sp = (
             list(self._term.sp) if self._term.sp is not None else None
@@ -322,6 +323,7 @@ class LinGAM(GAMCore):
             raise ValueError("gamma must be finite and positive.")
         _check_univariate_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        offset_vec = self._evaluate_offset(x_arr, offset)
         x_compile = x_arr
         if self.bs == "re":
             if lam is None:
@@ -374,13 +376,30 @@ class LinGAM(GAMCore):
                 last_err = exc
                 continue
 
+            qr_cache = None
+            if len(lam_list) > 1:
+                cand_base._compute_coef_slices()
+                qr_cache = _weighted_qr(
+                    cand_base._build_model_matrix(x_arr), y_arr - offset_vec, w_arr
+                )
+
             for l_cand in lam_list:
                 try:
-                    cand = copy.copy(cand_base)
+                    # Lightweight clone avoids deepcopying cached basis arrays across lam candidates.
+                    cand = LinGAM.__new__(LinGAM)
+                    cand.__dict__.update(cand_base.__dict__)
+                    term_clone = copy.copy(cand_base._terms[0])
+                    cand._terms = [term_clone]
+                    cand._term_configs = [
+                        {
+                            **cand_base._term_configs[0],
+                            "kwargs": dict(cand_base._term_configs[0]["kwargs"]),
+                        }
+                    ]
                     cand.lam = l_cand
                     cand._fit_compiled(
                         x_arr, y_arr, w_arr, compute_inference=False,
-                        clear_cache=False, offset=offset,
+                        clear_cache=False, offset=offset, _qr_cache=qr_cache,
                     )
                     if best_cand is None or cand.statistics_[crit_key] < best_score:
                         best_score = cand.statistics_[crit_key]

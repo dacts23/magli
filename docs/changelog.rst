@@ -1,6 +1,24 @@
 Changelog
 =========
 
+Version 2.4.4
+-------------
+*Released 2026-12-25*
+
+* **Audit Fixes & R ``mgcv`` Parity**:
+  - Fixed ``_eigh_pinv_solve()`` to restrict balanced eigendecomposition to active positive-diagonal indices (``diag_H > tiny``), preventing ``1e138`` coefficient/SE/prediction blowups on zero-weight factor levels and all-zero columns while preserving diagonal balancing for small-scale predictors.
+  - Fixed ``apply_side_constraints()`` to exclude unpenalized (``fx=True`` / ``sp=0``) penalties when augmenting smooth matrices, matching R ``mgcv::gam.side`` on overlapping ``fx=True`` smooth/tensor models.
+  - Fixed ``_param_row()`` and ``_param_term_row()`` in ``_base.py`` to return ``NaN`` on saturated models (``est_disp=True``) and zero-coef/zero-SE columns, and ``±inf`` / ``p=0`` on noiseless exact fits (including ``freq=True`` ``p_terms_table``).
+  - Added constant-response detection to ``magli.eilers.GAMCore._fit_internal()`` (``F=0``, ``p=1``, ``ref_df=0`` for smooths and ``constant_response`` in ``statistics_``), preventing spurious smooth significance on flat targets.
+  - Fixed ``_categorical_only_cols()`` and ``_profile_predictors()`` in ``_plotting.py`` so ``plot_decomposition()`` handles factors and smooths sharing the same discrete numeric column without passing unseen levels to ``FactorTerm``.
+  - Added ``_GAMBase._clear_fit_state()`` and updated ``LinGAM.lam`` / ``LinGAM.n_splines`` setters on both backends to clear all stale fit outputs (``statistics_``, ``design_matrix_``, ``knots_``, ``edge_knots_``, ``_training_*``).
+  - Validated ``offset`` upfront in ``wood.GAMCore.gridsearch()`` and ``wood.LinGAM.gridsearch()`` so invalid offsets fail fast with their real ``ValueError``.
+* **Performance & Cleanup**:
+  - Extracted ``_weighted_qr()`` and private ``_qr_cache`` + lightweight per-``lam`` clones in ``wood.LinGAM.gridsearch()`` to avoid deep-copying cached basis arrays and repeating QR across ``lam`` candidates.
+  - Extracted ``_parse_wood_sp()`` in ``wood/_terms.py``, split ``_predict_terms()`` and ``_recompute_smooth_tests_for_dispersion()`` in ``_base.py``, and simplified ``statistics_`` assembly in ``wood.GAMCore._fit_compiled()``.
+* **Tests**:
+  - Added ``test_ponytail_audit2_fixes_vs_mgcv`` in ``tests/test_wood_parity_roadmap.py`` verifying all fixes against R ``mgcv``.
+
 Version 2.4.3
 -------------
 *Released 2026-12-24*

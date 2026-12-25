@@ -101,7 +101,8 @@ class LinGAM(GAMCore):
                 f"for spline_order ({self.spline_order})."
             )
         if val != self._term.n_splines:
-            self.coef_ = None
+            self._clear_fit_state()
+            self._term._edge_knots = None
         self._term.n_splines = val
         self._term.n_coefs = (
             val - self.spline_order
@@ -121,7 +122,8 @@ class LinGAM(GAMCore):
     def lam(self, val: float) -> None:
         val = _require_nonneg_float(val, "lam")
         if val != self._term.lam:
-            self.coef_ = None
+            self._clear_fit_state()
+            self._term._edge_knots = None
         self._term.lam = val
         self._term_configs[0]["kwargs"]["lam"] = val
 

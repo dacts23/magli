@@ -807,6 +807,27 @@ class _GAMBase:
             elif hasattr(self, name):
                 delattr(self, name)
 
+    def _clear_fit_state(self) -> None:
+        """Reset all fitted outputs and cached training arrays to unfitted state."""
+        for name in (
+            "coef_",
+            "statistics_",
+            "_design_matrix_",
+            "_training_x",
+            "_training_y",
+            "_training_weights",
+            "_training_fitted",
+            "_training_explicit_offset",
+        ):
+            setattr(self, name, None)
+        self._coef_slices = []
+        for name in ("edge_knots_", "knots_"):
+            prop = getattr(type(self), name, None)
+            if isinstance(prop, property) and prop.fset is None:
+                continue
+            if hasattr(self, name):
+                setattr(self, name, None)
+
     def _used_feature_indices(self) -> List[int]:
         """Return sorted unique column indices referenced by model terms and offsets."""
         used = set()
@@ -1010,6 +1031,109 @@ class _GAMBase:
             warnings.warn(msg, UserWarning, stacklevel=3)
         return sorted(set(chosen))
 
+    def _predict_terms(
+        self,
+        x_arr: np.ndarray,
+        type: str,
+        se_fit: bool,
+        labels_all: List[str],
+        excluded_idx: set,
+        terms: Optional[Any],
+        cov: Optional[np.ndarray],
+        se_with_mean: bool,
+        iterms_type: Optional[int],
+    ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
+        """Evaluate per-term predictions (and optional SEs) in mgcv order."""
+        n = len(x_arr)
+        # mgcv orders parametric terms first (formula order), then smooths
+        # (formula order); coefficient order in coef_ stays formula order.
+        param_idx = []
+        smooth_idx = []
+        for j, term in enumerate(self._terms):
+            tname = term.__class__.__name__
+            if "SplineTerm" in tname or "TensorTerm" in tname:
+                smooth_idx.append(j)
+            else:
+                param_idx.append(j)
+        order = param_idx + smooth_idx
+        if terms is not None:
+            chosen = set(self._select_term_indices(terms, labels_all))
+            if chosen:
+                order = [j for j in order if j in chosen]
+        if excluded_idx:
+            order = [j for j in order if j not in excluded_idx]
+        names = [labels_all[j] for j in order]
+        constant = float(self.coef_[-1]) if self.fit_intercept else None
+        terms_fit = np.zeros((n, len(order)), dtype=float)
+        terms_se = np.zeros((n, len(order)), dtype=float) if se_fit else None
+        intercept_idx = len(self.coef_) - 1 if self.fit_intercept else None
+        cmX: Optional[np.ndarray] = None
+        if (
+            type == "iterms"
+            and se_fit
+            and not se_with_mean
+            and cov is not None
+            and self._training_x is not None
+            and any(
+                getattr(self._terms[j], "_has_centering_cons", False)
+                for j in order
+            )
+        ):
+            X_train = self._build_training_model_matrix()
+            cmX = (
+                np.mean(X_train, axis=0)
+                if X_train.shape[0] > 0
+                else np.zeros(len(self.coef_), dtype=float)
+            )
+            if iterms_type == 2:
+                for j_s, t_s in enumerate(self._terms):
+                    tn_s = t_s.__class__.__name__
+                    if "SplineTerm" in tn_s or "TensorTerm" in tn_s:
+                        s0_s, s1_s = self._coef_slices[j_s]
+                        cmX[s0_s:s1_s] = 0.0
+        for col, j in enumerate(order):
+            term = self._terms[j]
+            B_j = term.build_columns(x_arr)
+            start, end = self._coef_slices[j]
+            terms_fit[:, col] = B_j @ self.coef_[start:end]
+            if se_fit:
+                if se_with_mean and intercept_idx is not None:
+                    idx = list(range(start, end)) + [intercept_idx]
+                    B_aug = np.column_stack([B_j, np.ones((n, 1), dtype=float)])
+                    cov_sub = (
+                        cov[np.ix_(idx, idx)]
+                        if cov is not None
+                        else np.zeros((len(idx), len(idx)))
+                    )
+                    terms_se[:, col] = np.sqrt(
+                        np.maximum(
+                            np.sum((B_aug @ cov_sub) * B_aug, axis=1), 0.0
+                        )
+                    )
+                elif (
+                    type == "iterms"
+                    and cmX is not None
+                    and getattr(term, "_has_centering_cons", False)
+                ):
+                    X1 = np.broadcast_to(cmX, (n, len(self.coef_))).copy()
+                    X1[:, start:end] = B_j
+                    terms_se[:, col] = np.sqrt(
+                        np.maximum(np.sum((X1 @ cov) * X1, axis=1), 0.0)
+                    )
+                else:
+                    cov_j = (
+                        cov[start:end, start:end]
+                        if cov is not None
+                        else np.zeros((end - start, end - start))
+                    )
+                    terms_se[:, col] = np.sqrt(
+                        np.maximum(np.sum((B_j @ cov_j) * B_j, axis=1), 0.0)
+                    )
+        fit_out = _TermsPrediction(terms_fit, names, constant)
+        if se_fit:
+            return fit_out, _TermsPrediction(terms_se, names, None)
+        return fit_out
+
     def predict(
         self,
         x: ArrayLike,
@@ -1198,94 +1322,17 @@ class _GAMBase:
             return _TermsPrediction(X, self._lpmatrix_names(labels_all), None)
 
         if type in ("terms", "iterms"):
-            # mgcv orders parametric terms first (formula order), then smooths
-            # (formula order); coefficient order in coef_ stays formula order.
-            param_idx = []
-            smooth_idx = []
-            for j, term in enumerate(self._terms):
-                tname = term.__class__.__name__
-                if "SplineTerm" in tname or "TensorTerm" in tname:
-                    smooth_idx.append(j)
-                else:
-                    param_idx.append(j)
-            order = param_idx + smooth_idx
-            if terms is not None:
-                chosen = set(self._select_term_indices(terms, labels_all))
-                if chosen:
-                    order = [j for j in order if j in chosen]
-            if excluded_idx:
-                order = [j for j in order if j not in excluded_idx]
-            names = [labels_all[j] for j in order]
-            constant = float(self.coef_[-1]) if self.fit_intercept else None
-            terms_fit = np.zeros((n, len(order)), dtype=float)
-            terms_se = (
-                np.zeros((n, len(order)), dtype=float) if se_fit else None
+            return self._predict_terms(
+                x_arr,
+                type,
+                se_fit,
+                labels_all,
+                excluded_idx,
+                terms,
+                cov,
+                se_with_mean,
+                iterms_type,
             )
-            intercept_idx = len(self.coef_) - 1 if self.fit_intercept else None
-            cmX: Optional[np.ndarray] = None
-            if (
-                type == "iterms"
-                and se_fit
-                and not se_with_mean
-                and cov is not None
-                and self._training_x is not None
-                and any(
-                    getattr(self._terms[j], "_has_centering_cons", False)
-                    for j in order
-                )
-            ):
-                X_train = self._build_training_model_matrix()
-                cmX = np.mean(X_train, axis=0) if X_train.shape[0] > 0 else np.zeros(len(self.coef_), dtype=float)
-                if iterms_type == 2:
-                    for j_s, t_s in enumerate(self._terms):
-                        tn_s = t_s.__class__.__name__
-                        if "SplineTerm" in tn_s or "TensorTerm" in tn_s:
-                            s0_s, s1_s = self._coef_slices[j_s]
-                            cmX[s0_s:s1_s] = 0.0
-            for col, j in enumerate(order):
-                term = self._terms[j]
-                B_j = term.build_columns(x_arr)
-                start, end = self._coef_slices[j]
-                terms_fit[:, col] = B_j @ self.coef_[start:end]
-                if se_fit:
-                    if se_with_mean and intercept_idx is not None:
-                        idx = list(range(start, end)) + [intercept_idx]
-                        B_aug = np.column_stack(
-                            [B_j, np.ones((n, 1), dtype=float)]
-                        )
-                        cov_sub = (
-                            cov[np.ix_(idx, idx)]
-                            if cov is not None
-                            else np.zeros((len(idx), len(idx)))
-                        )
-                        terms_se[:, col] = np.sqrt(
-                            np.maximum(
-                                np.sum((B_aug @ cov_sub) * B_aug, axis=1), 0.0
-                            )
-                        )
-                    elif (
-                        type == "iterms"
-                        and cmX is not None
-                        and getattr(term, "_has_centering_cons", False)
-                    ):
-                        X1 = np.broadcast_to(cmX, (n, len(self.coef_))).copy()
-                        X1[:, start:end] = B_j
-                        terms_se[:, col] = np.sqrt(
-                            np.maximum(np.sum((X1 @ cov) * X1, axis=1), 0.0)
-                        )
-                    else:
-                        cov_j = (
-                            cov[start:end, start:end]
-                            if cov is not None
-                            else np.zeros((end - start, end - start))
-                        )
-                        terms_se[:, col] = np.sqrt(
-                            np.maximum(np.sum((B_j @ cov_j) * B_j, axis=1), 0.0)
-                        )
-            fit_out = _TermsPrediction(terms_fit, names, constant)
-            if se_fit:
-                return fit_out, _TermsPrediction(terms_se, names, None)
-            return fit_out
 
         X = self._build_model_matrix(x_arr)
         if excluded_idx:
@@ -1715,7 +1762,11 @@ class _GAMBase:
         def _param_row(name: str, idx: int) -> Dict[str, Any]:
             b = float(self.coef_[idx])
             se_b = float(se_all[idx])
-            if se_b > 0.0:
+            if not np.isfinite(se_b) or (
+                est_disp and bool(st.get("saturated", False))
+            ):
+                stat_b, p_b = float("nan"), float("nan")
+            elif se_b > 0.0:
                 stat_b = b / se_b
                 if est_disp:
                     p_b = (
@@ -1725,8 +1776,11 @@ class _GAMBase:
                     )
                 else:
                     p_b = float(2.0 * stats.norm.sf(abs(stat_b)))
+            elif b != 0.0:
+                stat_b = float(np.copysign(np.inf, b))
+                p_b = 0.0 if (not est_disp or residual_df > 0.0) else float("nan")
             else:
-                stat_b, p_b = 0.0, 1.0
+                stat_b, p_b = float("nan"), float("nan")
             return {
                 "name": name,
                 "estimate": b,
@@ -1739,10 +1793,31 @@ class _GAMBase:
         def _param_term_row(name: str, i: int, start: int, end: int) -> Dict[str, Any]:
             if recompute_param_terms and cov_scaled is not None:
                 b_vec = np.asarray(self.coef_[start:end], dtype=float)
+                if est_disp and bool(st.get("saturated", False)):
+                    return {
+                        "name": name,
+                        "df": float(len(b_vec)),
+                        "f": float("nan"),
+                        "chi_sq": float("nan"),
+                        "stat": float("nan"),
+                        "p_value": float("nan"),
+                    }
                 V = cov_scaled[start:end, start:end]
                 if len(b_vec) == 1:
                     var_b = float(V[0, 0])
-                    chi_b = float(b_vec[0] * b_vec[0] / var_b) if var_b > 0.0 else float("nan")
+                    if var_b > 0.0:
+                        chi_b = float(b_vec[0] * b_vec[0] / var_b)
+                    elif b_vec[0] != 0.0:
+                        return {
+                            "name": name,
+                            "df": 1.0,
+                            "f": float("inf") if est_disp else float("nan"),
+                            "chi_sq": float("inf"),
+                            "stat": float("inf"),
+                            "p_value": 0.0 if (not est_disp or residual_df > 0.0) else float("nan"),
+                        }
+                    else:
+                        chi_b = float("nan")
                     df_b = 1.0
                 else:
                     ev, vec = np.linalg.eigh(0.5 * (V + V.T))
@@ -1833,6 +1908,108 @@ class _GAMBase:
                 )
         return p_rows, p_terms_rows, s_rows
 
+    def _recompute_smooth_tests_for_dispersion(
+        self,
+        st: Dict[str, Any],
+        disp_used: float,
+        sig2: float,
+        s_rows: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Recompute smooth term chi-square tests with Vp scaled by known dispersion."""
+        R_fit = st.get("R")
+        term_R = st.get("_term_R")
+        Vp = st.get("Vp")
+        Vp_unsc_stored = st.get("Vp_unscaled")
+        if Vp_unsc_stored is not None:
+            Vp_unsc_arr: Optional[np.ndarray] = np.asarray(Vp_unsc_stored, dtype=float)
+        elif Vp is not None and np.isfinite(sig2) and sig2 > 0.0:
+            Vp_unsc_arr = np.asarray(Vp, dtype=float) / sig2
+        else:
+            Vp_unsc_arr = None
+        if not (
+            R_fit is not None
+            and Vp_unsc_arr is not None
+            and np.all(np.isfinite(Vp_unsc_arr))
+        ):
+            return s_rows
+        R_arr = np.asarray(R_fit, dtype=float)
+        Vp_scaled = disp_used * Vp_unsc_arr
+        S_final = st.get("_S_final")
+        if S_final is not None:
+            from .wood._optimizer import _compute_term_tests
+
+            if self._training_weights is not None:
+                w_pos = np.asarray(self._training_weights, dtype=float)
+                w_pos = w_pos[w_pos > 0.0]
+                w_scale = float(np.mean(w_pos)) if w_pos.size else 1.0
+            else:
+                w_scale = 1.0
+            edf_c = np.asarray(st["edof_per_coef"], dtype=float)
+            edf1_c = np.asarray(st.get("_edof1_per_coef", edf_c), dtype=float)
+            _, stats_all, pvals_all, refs_all = _compute_term_tests(
+                np.asarray(self.coef_, dtype=float),
+                R_arr,
+                np.asarray(S_final, dtype=float),
+                Vp_scaled,
+                disp_used / w_scale,
+                self._coef_slices,
+                st.get("_pen_bounds", []),
+                edf_c,
+                edf1_c,
+                -1.0,
+                S_unit=st.get("_S_unit"),
+                ref_df_override=(
+                    None
+                    if (st.get("saturated") or st.get("constant_response"))
+                    else st.get("ref_df_per_term")
+                ),
+            )
+        else:
+            from .wood._tests import wood_test_stat
+
+            stats_all, pvals_all, refs_all = [], [], []
+            fallback_ranks = st.get("_term_rank", st["ref_df_per_term"])
+            for i, t in enumerate(self._terms):
+                tname = type(t).__name__
+                if "SplineTerm" not in tname and "TensorTerm" not in tname:
+                    stats_all.append(float("nan"))
+                    pvals_all.append(float("nan"))
+                    refs_all.append(float("nan"))
+                    continue
+                start, end = self._coef_slices[i]
+                X_t = term_R[i] if term_R is not None else R_arr[:, start:end]
+                rank_in = float(st["ref_df_per_term"][i])
+                if rank_in <= 0.0:
+                    rank_in = float(fallback_ranks[i])
+                stat_s, p_s, rank_s = wood_test_stat(
+                    np.asarray(self.coef_[start:end], dtype=float),
+                    X_t,
+                    Vp_scaled[start:end, start:end],
+                    rank_in,
+                    -1.0,
+                )
+                stats_all.append(float(stat_s))
+                pvals_all.append(float(p_s))
+                refs_all.append(float(rank_s))
+        new_s_rows = []
+        for i, t in enumerate(self._terms):
+            tname = type(t).__name__
+            if "SplineTerm" not in tname and "TensorTerm" not in tname:
+                continue
+            label = self._term_label(t)
+            new_s_rows.append(
+                {
+                    "term": label,
+                    "edf": float(st["edf_per_term"][i]),
+                    "ref_df": float(refs_all[i]),
+                    "f": float("nan"),
+                    "chi_sq": float(stats_all[i]),
+                    "stat": float(stats_all[i]),
+                    "p_value": float(pvals_all[i]),
+                }
+            )
+        return new_s_rows
+
     def summary_dict(
         self, freq: bool = False, dispersion: Optional[float] = None
     ) -> Dict[str, Any]:
@@ -1885,99 +2062,9 @@ class _GAMBase:
             recompute_param_terms=recompute,
         )
         if dispersion is not None:
-            # Recompute smooth term tests with Vp scaled by dispersion/sig2.
-            R_fit = st.get("R")
-            term_R = st.get("_term_R")
-            Vp = st.get("Vp")
-            Vp_unsc_stored = st.get("Vp_unscaled")
-            if Vp_unsc_stored is not None:
-                Vp_unsc_arr: Optional[np.ndarray] = np.asarray(Vp_unsc_stored, dtype=float)
-            elif Vp is not None and np.isfinite(sig2) and sig2 > 0.0:
-                Vp_unsc_arr = np.asarray(Vp, dtype=float) / sig2
-            else:
-                Vp_unsc_arr = None
-            if (
-                R_fit is not None
-                and Vp_unsc_arr is not None
-                and np.all(np.isfinite(Vp_unsc_arr))
-            ):
-                R_arr = np.asarray(R_fit, dtype=float)
-                Vp_scaled = disp_used * Vp_unsc_arr
-                S_final = st.get("_S_final")
-                if S_final is not None:
-                    from .wood._optimizer import _compute_term_tests
-
-                    if self._training_weights is not None:
-                        w_pos = np.asarray(self._training_weights, dtype=float)
-                        w_pos = w_pos[w_pos > 0.0]
-                        w_scale = float(np.mean(w_pos)) if w_pos.size else 1.0
-                    else:
-                        w_scale = 1.0
-                    edf_c = np.asarray(st["edof_per_coef"], dtype=float)
-                    edf1_c = np.asarray(st.get("_edof1_per_coef", edf_c), dtype=float)
-                    _, stats_all, pvals_all, refs_all = _compute_term_tests(
-                        np.asarray(self.coef_, dtype=float),
-                        R_arr,
-                        np.asarray(S_final, dtype=float),
-                        Vp_scaled,
-                        disp_used / w_scale,
-                        self._coef_slices,
-                        st.get("_pen_bounds", []),
-                        edf_c,
-                        edf1_c,
-                        -1.0,
-                        S_unit=st.get("_S_unit"),
-                        ref_df_override=(
-                            None
-                            if (st.get("saturated") or st.get("constant_response"))
-                            else st.get("ref_df_per_term")
-                        ),
-                    )
-                else:
-                    from .wood._tests import wood_test_stat
-
-                    stats_all, pvals_all, refs_all = [], [], []
-                    fallback_ranks = st.get("_term_rank", st["ref_df_per_term"])
-                    for i, t in enumerate(self._terms):
-                        tname = type(t).__name__
-                        if "SplineTerm" not in tname and "TensorTerm" not in tname:
-                            stats_all.append(float("nan"))
-                            pvals_all.append(float("nan"))
-                            refs_all.append(float("nan"))
-                            continue
-                        start, end = self._coef_slices[i]
-                        X_t = term_R[i] if term_R is not None else R_arr[:, start:end]
-                        rank_in = float(st["ref_df_per_term"][i])
-                        if rank_in <= 0.0:
-                            rank_in = float(fallback_ranks[i])
-                        stat_s, p_s, rank_s = wood_test_stat(
-                            np.asarray(self.coef_[start:end], dtype=float),
-                            X_t,
-                            Vp_scaled[start:end, start:end],
-                            rank_in,
-                            -1.0,
-                        )
-                        stats_all.append(float(stat_s))
-                        pvals_all.append(float(p_s))
-                        refs_all.append(float(rank_s))
-                new_s_rows = []
-                for i, t in enumerate(self._terms):
-                    tname = type(t).__name__
-                    if "SplineTerm" not in tname and "TensorTerm" not in tname:
-                        continue
-                    label = self._term_label(t)
-                    new_s_rows.append(
-                        {
-                            "term": label,
-                            "edf": float(st["edf_per_term"][i]),
-                            "ref_df": float(refs_all[i]),
-                            "f": float("nan"),
-                            "chi_sq": float(stats_all[i]),
-                            "stat": float(stats_all[i]),
-                            "p_value": float(pvals_all[i]),
-                        }
-                    )
-                s_rows = new_s_rows
+            s_rows = self._recompute_smooth_tests_for_dispersion(
+                st, disp_used, sig2, s_rows
+            )
 
         score_val = float(st.get("score", st["GCV"]))
         method = str(st.get("method", getattr(self, "method", "GCV"))).upper()

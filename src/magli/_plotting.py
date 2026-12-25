@@ -41,9 +41,15 @@ def _profile_predictors(
             grid = np.linspace(c_min - extrap_frac * c_rng, c_max + extrap_frac * c_rng, n_grid)
             is_numeric.append(True)
         else:
-            c_med = col[int(np.argmin(np.abs(col_f - float(np.median(col_f)))))] if col_f is not None else col[0]
-            c_min, c_max = 0.0, 1.0
-            grid = np.linspace(0.0, 1.0, n_grid)
+            if col_f is not None:
+                c_min, c_max = float(np.min(col_f)), float(np.max(col_f))
+                c_rng = (c_max - c_min) or 1.0
+                grid = np.linspace(c_min - extrap_frac * c_rng, c_max + extrap_frac * c_rng, n_grid)
+                c_med = col[int(np.argmin(np.abs(col_f - float(np.median(col_f)))))]
+            else:
+                c_med = col[0]
+                c_min, c_max = 0.0, 1.0
+                grid = np.linspace(0.0, 1.0, n_grid)
             is_numeric.append(False)
         feat_mins.append(c_min)
         feat_maxs.append(c_max)
@@ -53,25 +59,28 @@ def _profile_predictors(
 
 
 def _categorical_only_cols(terms: List[Any]) -> set[int]:
-    """Return feature indices used exclusively by FactorTerm or bs='re' terms."""
-    cat_raw: set[int] = set()
+    """Return feature indices treated as discrete in overall profiling."""
+    factor_cols: set[int] = set()
+    re_cols: set[int] = set()
     cont_raw: set[int] = set()
     for term in terms:
         tname = type(term).__name__
-        if "FactorTerm" in tname or getattr(term, "bs", None) == "re":
-            cat_raw.add(term.feature)
+        if "FactorTerm" in tname:
+            factor_cols.add(term.feature)
+        elif getattr(term, "bs", None) == "re":
+            re_cols.add(term.feature)
         elif "TensorTerm" in tname:
             bs_per = getattr(term, "bs_per", None)
             for k, f in enumerate(term.features):
                 if bs_per and bs_per[k] == "re":
-                    cat_raw.add(f)
+                    re_cols.add(f)
                 else:
                     cont_raw.add(f)
         elif "SplineTerm" in tname or "LinearTerm" in tname:
             cont_raw.add(term.feature)
         if getattr(term, "by", None) is not None:
             cont_raw.add(term.by)
-    return cat_raw - cont_raw
+    return factor_cols | (re_cols - cont_raw)
 
 
 def _plot_category_bars(

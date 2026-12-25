@@ -171,9 +171,17 @@ def apply_side_constraints(
     aug_cache = {}
     for dim, idx, term, keys in infos:
         B = term.build_columns(x)
-        Xa = _augment_smooth_matrix(
-            B, term.build_penalties(), n, np_total, offsets[idx]
-        )
+        pens = term.build_penalties()
+        user_sp = getattr(term, "_penalty_user_sp", None)
+        if user_sp is None:
+            user_sp = getattr(term, "_user_sp", None)
+        if user_sp is not None:
+            pens = [
+                P
+                for idx_p, P in enumerate(pens)
+                if not (idx_p < len(user_sp) and user_sp[idx_p] == 0.0)
+            ]
+        Xa = _augment_smooth_matrix(B, pens, n, np_total, offsets[idx])
         aug_cache[idx] = Xa
         prev = [aug_cache[p_idx] for (p_idx, pkeys) in processed if pkeys & keys]
         if prev:
@@ -191,6 +199,62 @@ def apply_side_constraints(
                 keep[np.asarray(drop, dtype=int)] = False
                 aug_cache[idx] = Xa[:, keep]
         processed.append((idx, keys))
+
+
+def _parse_wood_sp(
+    sp: Optional[Union[float, List[Optional[float]]]],
+    fx: bool,
+    select: bool,
+    d: int,
+) -> Optional[List[Optional[float]]]:
+    """Validate fx, scalar/sequence sp, and select=True penalty lengths for Wood terms."""
+    fx = _require_bool(fx, "fx")
+    if fx and sp is not None:
+        raise ValueError("Specify only one of 'fx=True' or 'sp'.")
+    if fx:
+        sp = 0.0
+    is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
+        isinstance(sp, np.ndarray) and sp.ndim == 0
+    )
+    if sp is None:
+        return None
+    if is_seq:
+        vals = [
+            None if v is None else _require_nonneg_float(v, "lam' / 'sp")
+            for v in sp
+        ]
+        if select:
+            if len(vals) == d and any(v is not None and v != 0.0 for v in vals):
+                raise ValueError(
+                    "select=True adds a null-space penalty; specify sp as "
+                    "(main, null_space) or use sp=0 for fx=TRUE."
+                    if d == 1
+                    else "select=True adds a null-space penalty; specify sp of "
+                    "length d+1 or use sp=0 for fx=TRUE."
+                )
+            if len(vals) not in (d, d + 1):
+                raise ValueError(
+                    "select=True requires sp of length 2 (main, null_space)."
+                    if d == 1
+                    else f"sp length ({len(vals)}) must be {d} or {d + 1}."
+                )
+        elif len(vals) != d:
+            raise ValueError(
+                "sp sequence must have length 1 for this smooth."
+                if d == 1
+                else f"sp length ({len(vals)}) must match number of features ({d})."
+            )
+        return vals
+    val = _require_nonneg_float(sp, "lam' / 'sp")
+    if select and val != 0.0:
+        raise ValueError(
+            "select=True adds a null-space penalty; specify sp as "
+            "(main, null_space) or use sp=0 for fx=TRUE."
+            if d == 1
+            else "select=True adds a null-space penalty; specify sp of "
+            "length d+1 or use sp=0 for fx=TRUE."
+        )
+    return [val] * d
 
 
 class _WoodSplineTerm(_WoodTerm):
@@ -226,42 +290,7 @@ class _WoodSplineTerm(_WoodTerm):
         min_k = 1 if self.bs == "re" else 3
         if self.k < min_k:
             raise ValueError(f"n_splines (k) must be at least {min_k}.")
-        fx = _require_bool(fx, "fx")
-        if fx and sp is not None:
-            raise ValueError("Specify only one of 'fx=True' or 'sp'.")
-        if fx:
-            sp = 0.0
-        is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
-            isinstance(sp, np.ndarray) and sp.ndim == 0
-        )
-        if sp is None:
-            self.sp = None
-        elif is_seq:
-            vals = [
-                None if v is None else _require_nonneg_float(v, "lam' / 'sp")
-                for v in sp
-            ]
-            if select:
-                if len(vals) == 1 and vals[0] not in (0.0, None):
-                    raise ValueError(
-                        "select=True adds a null-space penalty; specify sp as "
-                        "(main, null_space) or use sp=0 for fx=TRUE."
-                    )
-                if len(vals) not in (1, 2):
-                    raise ValueError(
-                        "select=True requires sp of length 2 (main, null_space)."
-                    )
-            elif len(vals) != 1:
-                raise ValueError("sp sequence must have length 1 for this smooth.")
-            self.sp = vals
-        else:
-            val = _require_nonneg_float(sp, "lam' / 'sp")
-            if select and val != 0.0:
-                raise ValueError(
-                    "select=True adds a null-space penalty; specify sp as "
-                    "(main, null_space) or use sp=0 for fx=TRUE."
-                )
-            self.sp = [val]
+        self.sp = _parse_wood_sp(sp, fx, select, d=1)
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
@@ -396,46 +425,7 @@ class _WoodTensorTerm(_WoodTerm):
             if kv < min_k:
                 raise ValueError(f"n_splines (k) must be at least {min_k}.")
 
-        fx = _require_bool(fx, "fx")
-        if fx and sp is not None:
-            raise ValueError("Specify only one of 'fx=True' or 'sp'.")
-        if fx:
-            sp = 0.0
-        is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
-            isinstance(sp, np.ndarray) and sp.ndim == 0
-        )
-        if sp is None:
-            self.sp = None
-        elif is_seq:
-            vals = [
-                None if v is None else _require_nonneg_float(v, "lam' / 'sp")
-                for v in sp
-            ]
-            if select:
-                if len(vals) == self.d and any(
-                    v is not None and v != 0.0 for v in vals
-                ):
-                    raise ValueError(
-                        "select=True adds a null-space penalty; specify sp of "
-                        "length d+1 or use sp=0 for fx=TRUE."
-                    )
-                if len(vals) not in (self.d, self.d + 1):
-                    raise ValueError(
-                        f"sp length ({len(vals)}) must be {self.d} or {self.d + 1}."
-                    )
-            elif len(vals) != self.d:
-                raise ValueError(
-                    f"sp length ({len(vals)}) must match number of features ({self.d})."
-                )
-            self.sp = vals
-        else:
-            val = _require_nonneg_float(sp, "lam' / 'sp")
-            if select and val != 0.0:
-                raise ValueError(
-                    "select=True adds a null-space penalty; specify sp of "
-                    "length d+1 or use sp=0 for fx=TRUE."
-                )
-            self.sp = [val] * self.d
+        self.sp = _parse_wood_sp(sp, fx, select, d=self.d)
         self._user_sp: Optional[List[Optional[float]]] = (
             list(self.sp) if self.sp is not None else None
         )
