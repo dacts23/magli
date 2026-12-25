@@ -1,12 +1,11 @@
 """Single-term penalised B-spline GAM (Eilers & Marx backend)."""
 
-from __future__ import annotations
+from typing import Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._plotting import plot_lingam_decomposition
-from .._validation import (
+from .._base import (
     _check_univariate_x,
     _iter_1d,
     _require_bool,
@@ -14,6 +13,7 @@ from .._validation import (
     _require_nonneg_float,
     _resolve_lingam_params,
 )
+from .._plotting import plot_lingam_decomposition
 from ._gam import GAMCore
 from ._terms import _SplineTerm
 
@@ -39,10 +39,6 @@ class LinGAM(GAMCore):
         Shape constraint enforced via active-set asymmetric difference penalties.
     fit_intercept : bool, default=True
         Whether to fit an unpenalized intercept.
-    family : {'gaussian', 'binomial'}, default='gaussian'
-        Response family.
-    link : {'identity', 'logit'}, optional
-        Response link; defaults to the family's canonical link.
 
     Notes
     -----
@@ -54,15 +50,15 @@ class LinGAM(GAMCore):
 
     def __init__(
         self,
-        n_splines: int | None = None,
-        lam: float | None = None,
+        n_splines: Optional[int] = None,
+        lam: Optional[float] = None,
         spline_order: int = 3,
-        constraint: str | None = None,
-        k: int | None = None,
-        sp: float | None = None,
+        constraint: Optional[str] = None,
+        k: Optional[int] = None,
+        sp: Optional[float] = None,
         fit_intercept: bool = True,
         family: str = "gaussian",
-        link: str | None = None,
+        link: Optional[str] = None,
     ) -> None:
         n_splines_val, lam_f, spline_order_val = _resolve_lingam_params(
             n_splines, k, lam, sp, spline_order, default_lam=1.0
@@ -155,7 +151,7 @@ class LinGAM(GAMCore):
     sp = lam
 
     @property
-    def constraint(self) -> str | None:
+    def constraint(self) -> Optional[str]:
         return self._term.constraint
 
     @property
@@ -164,15 +160,15 @@ class LinGAM(GAMCore):
         return self._term.n_coefs
 
     @property
-    def edge_knots_(self) -> np.ndarray | None:
+    def edge_knots_(self) -> Optional[np.ndarray]:
         return self._term._edge_knots
 
     @property
-    def design_matrix_(self) -> np.ndarray | None:
+    def design_matrix_(self) -> Optional[np.ndarray]:
         return self._design_matrix_
 
     @property
-    def knots_(self) -> np.ndarray | None:
+    def knots_(self) -> Optional[np.ndarray]:
         ek = self.edge_knots_
         if ek is None:
             return None
@@ -199,10 +195,10 @@ class LinGAM(GAMCore):
         self,
         x: ArrayLike,
         y: ArrayLike,
-        weights: ArrayLike | None = None,
-        offset: ArrayLike | None = None,
-        sample_weight: ArrayLike | None = None,
-    ) -> LinGAM:
+        weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
+    ) -> "LinGAM":
         _check_univariate_x(x)
         super().fit(x, y, weights=weights, offset=offset, sample_weight=sample_weight)
         return self
@@ -223,18 +219,18 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         return super().partial_dependence(term_idx, x, se_fit=se_fit)
 
-    def gridsearch(  # type: ignore[override]  # univariate LinGAM narrows GAMCore signature
+    def gridsearch(
         self,
         x: ArrayLike,
         y: ArrayLike,
-        lam: ArrayLike | None = None,
-        n_splines: ArrayLike | None = None,
+        lam: Optional[ArrayLike] = None,
+        n_splines: Optional[ArrayLike] = None,
         gamma: float = 1.4,
         n_jobs: int = 1,
-        weights: ArrayLike | None = None,
-        offset: ArrayLike | None = None,
-        sample_weight: ArrayLike | None = None,
-    ) -> LinGAM:
+        weights: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
+    ) -> "LinGAM":
         r"""Tune smoothing parameter `lam` and basis count `n_splines` via GCV grid search.
 
         The Eilers-Marx backend always ranks candidates by GCV.
@@ -279,13 +275,13 @@ class LinGAM(GAMCore):
         )
         return self
 
-    def plot_decomposition(  # type: ignore[override]  # univariate LinGAM narrows GAMCore signature
+    def plot_decomposition(
         self,
         x: ArrayLike,
         y: ArrayLike,
         n_grid: int = 300,
-        figsize: tuple[int, int] = (16, 5),
-    ) -> tuple:
+        figsize: Tuple[int, int] = (16, 5),
+    ) -> Tuple:
         cons_str = f", constraint='{self.constraint}'" if self.constraint else ""
         return plot_lingam_decomposition(
             self,

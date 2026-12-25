@@ -16,15 +16,15 @@ GAM = LinGAM
 
 __all__ = [
     "GAM",
-    "GAMCore",
     "LinGAM",
     "LogisticGAM",
-    "_FactorTerm",
-    "_LinearTerm",
+    "GAMCore",
+    "solve_pirls",
+    "instantiate_terms",
+    "_Term",
     "_SplineTerm",
     "_TensorTerm",
-    "_Term",
-    "instantiate_terms",
-    "solve_pirls",
+    "_FactorTerm",
+    "_LinearTerm",
 ]
 
