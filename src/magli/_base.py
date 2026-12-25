@@ -10,6 +10,7 @@ from numpy.typing import ArrayLike
 from scipy import linalg, stats
 from ._diagnostics import check_basis_dim, compare_anova, concurvity as _concurvity_fn
 from ._plotting import plot_diagnostics as _plot_diagnostics_fn
+from ._summary import build_summary_dict as _build_summary_dict_fn
 
 
 def _pop_alias(kw: Dict[str, Any], primary: str, alias: str, default: Any = None) -> Any:
@@ -47,19 +48,26 @@ def _active_x(x: np.ndarray, weights: Optional[np.ndarray]) -> np.ndarray:
     return x[weights > 0] if (weights is not None and np.any(weights == 0)) else x
 
 
+def _is_na_sentinel(v: Any) -> bool:
+    """Return True for pandas NAType/NaTType sentinels without importing pandas."""
+    return type(v).__name__ in ("NAType", "NaTType")
+
+
+def _is_missing_scalar(v: Any) -> bool:
+    """Return True for None, pandas NA sentinels, or non-finite floats."""
+    return (
+        v is None
+        or _is_na_sentinel(v)
+        or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
+    )
+
+
 def _missing_mask(values: np.ndarray) -> np.ndarray:
-    """Boolean mask for None/NaN/inf values in numeric or object arrays."""
+    """Boolean mask for None/NA/NaN/inf values in numeric or object arrays."""
     arr = np.asarray(values)
     if arr.dtype.kind in ("f", "c"):
         return ~np.isfinite(arr)
-    return np.array(
-        [
-            v is None
-            or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
-            for v in arr
-        ],
-        dtype=bool,
-    )
+    return np.array([_is_missing_scalar(v) for v in arr], dtype=bool)
 
 
 def _require_int(val: Any, name: str) -> int:
@@ -244,10 +252,7 @@ def _validate_xyw(
             except (ValueError, TypeError):
                 if any(isinstance(v, (complex, np.complexfloating)) for v in col):
                     raise ValueError("Input data must be real-valued, not complex.")
-                if any(
-                    v is None or (isinstance(v, (float, np.floating)) and not np.isfinite(v))
-                    for v in col
-                ):
+                if any(_is_missing_scalar(v) for v in col):
                     raise ValueError("Input data contains None, NaN, or infinity.")
                 continue
             if not np.all(np.isfinite(col_float)):
@@ -301,6 +306,26 @@ def _qr_compress(
     qty = Q.T @ y_w
     r_orth = y_w - Q @ qty
     return R, qty, float(np.dot(r_orth, r_orth))
+
+
+def _is_constant_response(
+    y_work: np.ndarray, weights: Optional[np.ndarray]
+) -> bool:
+    """Return True when active (positive-weight) responses are constant up to float eps."""
+    active_mask = weights > 0 if weights is not None else np.ones(len(y_work), dtype=bool)
+    y_active = y_work[active_mask]
+    if not y_active.size:
+        return False
+    y_max = float(np.max(np.abs(y_active)))
+    return bool(
+        np.ptp(y_active) <= np.finfo(float).eps * max(y_max, np.finfo(float).tiny)
+    )
+
+
+def _gcv_score(n_obs: int, rss: float, edof: float, gamma: float) -> float:
+    """Compute GCV score (n * rss) / (n - gamma * edof)^2, or inf when denominator <= 0."""
+    denom = n_obs - gamma * edof
+    return (n_obs * rss) / (denom**2) if denom > 0.0 else float(np.inf)
 
 
 def _fit_summary_stats(
@@ -714,6 +739,11 @@ class _GAMBase:
         x_arr = np.asarray(x)
         if x_arr.ndim > 2:
             raise ValueError(f"Expected 1D or 2D array, got {x_arr.ndim}D.")
+        if x_arr.dtype == object and any(_is_na_sentinel(v) for v in x_arr.flat):
+            x_arr = np.array(
+                [np.nan if _is_na_sentinel(v) else v for v in x_arr.flat],
+                dtype=object,
+            ).reshape(x_arr.shape)
         n_feat = self._required_feature_count() or getattr(self, "n_features_in_", 1)
         if x_arr.ndim == 0:
             if n_feat > 1:
@@ -1317,10 +1347,6 @@ class _GAMBase:
             else:
                 cov = vc
 
-        if type == "lpmatrix":
-            X = self._build_model_matrix(x_arr)
-            return _TermsPrediction(X, self._lpmatrix_names(labels_all), None)
-
         if type in ("terms", "iterms"):
             return self._predict_terms(
                 x_arr,
@@ -1340,6 +1366,8 @@ class _GAMBase:
             for j in excluded_idx:
                 s0, s1 = self._coef_slices[j]
                 X[:, s0:s1] = 0.0
+        if type == "lpmatrix":
+            return _TermsPrediction(X, self._lpmatrix_names(labels_all), None)
         formula_offset = (
             self._evaluate_offset(x_arr, allow_nan=True)
             if getattr(self, "_offset_features", None)
@@ -1739,495 +1767,17 @@ class _GAMBase:
         self._check_fitted()
         return float(self.statistics_["deviance_explained"])
 
-    def _term_rows(
-        self,
-        *,
-        se_all: Optional[np.ndarray] = None,
-        cov_scaled: Optional[np.ndarray] = None,
-        est_disp: Optional[bool] = None,
-        recompute_param_terms: bool = False,
-    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """Collect parametric coefficient rows, parametric term rows, and smooth rows."""
-        st = self.statistics_
-        n = int(st["n_samples"])
-        residual_df = float(n - float(st["edof"]))
-        if est_disp is None:
-            est_disp = bool(st.get("scale_estimated", True))
-        if se_all is None:
-            se_all = np.asarray(st["se"], dtype=float)
-        p_rows: List[Dict[str, Any]] = []
-        p_terms_rows: List[Dict[str, Any]] = []
-        s_rows: List[Dict[str, Any]] = []
-
-        def _param_row(name: str, idx: int) -> Dict[str, Any]:
-            b = float(self.coef_[idx])
-            se_b = float(se_all[idx])
-            if not np.isfinite(se_b) or (
-                est_disp and bool(st.get("saturated", False))
-            ):
-                stat_b, p_b = float("nan"), float("nan")
-            elif se_b > 0.0:
-                stat_b = b / se_b
-                if est_disp:
-                    p_b = (
-                        float(2.0 * stats.t.sf(abs(stat_b), df=residual_df))
-                        if residual_df > 0.0
-                        else float("nan")
-                    )
-                else:
-                    p_b = float(2.0 * stats.norm.sf(abs(stat_b)))
-            elif b != 0.0:
-                stat_b = float(np.copysign(np.inf, b))
-                p_b = 0.0 if (not est_disp or residual_df > 0.0) else float("nan")
-            else:
-                stat_b, p_b = float("nan"), float("nan")
-            return {
-                "name": name,
-                "estimate": b,
-                "se": se_b,
-                "t": stat_b,
-                "stat": stat_b,
-                "p_value": p_b,
-            }
-
-        def _param_term_row(name: str, i: int, start: int, end: int) -> Dict[str, Any]:
-            if recompute_param_terms and cov_scaled is not None:
-                b_vec = np.asarray(self.coef_[start:end], dtype=float)
-                if est_disp and bool(st.get("saturated", False)):
-                    return {
-                        "name": name,
-                        "df": float(len(b_vec)),
-                        "f": float("nan"),
-                        "chi_sq": float("nan"),
-                        "stat": float("nan"),
-                        "p_value": float("nan"),
-                    }
-                V = cov_scaled[start:end, start:end]
-                if len(b_vec) == 1:
-                    var_b = float(V[0, 0])
-                    if var_b > 0.0:
-                        chi_b = float(b_vec[0] * b_vec[0] / var_b)
-                    elif b_vec[0] != 0.0:
-                        return {
-                            "name": name,
-                            "df": 1.0,
-                            "f": float("inf") if est_disp else float("nan"),
-                            "chi_sq": float("inf"),
-                            "stat": float("inf"),
-                            "p_value": 0.0 if (not est_disp or residual_df > 0.0) else float("nan"),
-                        }
-                    else:
-                        chi_b = float("nan")
-                    df_b = 1.0
-                else:
-                    ev, vec = np.linalg.eigh(0.5 * (V + V.T))
-                    max_ev = float(ev[-1]) if ev.size else 0.0
-                    tol = max(max_ev, 0.0) * np.finfo(float).eps ** 0.5
-                    keep = ev > tol
-                    df_b = float(np.sum(keep))
-                    if df_b <= 0.0:
-                        chi_b = 0.0
-                    else:
-                        V_pinv = (vec[:, keep] / ev[keep][None, :]) @ vec[:, keep].T
-                        chi_b = float(b_vec @ V_pinv @ b_vec)
-                if est_disp:
-                    f_b = chi_b / df_b if df_b > 0.0 else float("nan")
-                    p_b = (
-                        float(stats.f.sf(f_b, df_b, residual_df))
-                        if df_b > 0.0 and residual_df > 0.0 and np.isfinite(f_b)
-                        else float("nan")
-                    )
-                    stat_b = f_b
-                else:
-                    f_b = float("nan")
-                    stat_b = chi_b
-                    p_b = (
-                        float(stats.chi2.sf(chi_b, df_b))
-                        if df_b > 0.0 and np.isfinite(chi_b)
-                        else float("nan")
-                    )
-                return {
-                    "name": name,
-                    "df": df_b,
-                    "f": f_b,
-                    "chi_sq": chi_b,
-                    "stat": stat_b,
-                    "p_value": p_b,
-                }
-            f_val = float(st["f_stat_per_term"][i])
-            df_val = float(st["ref_df_per_term"][i])
-            return {
-                "name": name,
-                "df": df_val,
-                "f": f_val,
-                "chi_sq": f_val * df_val,
-                "stat": f_val,
-                "p_value": float(st["p_values_per_term"][i]),
-            }
-
-        if getattr(self, "fit_intercept", False):
-            p_rows.append(_param_row("(Intercept)", len(self.coef_) - 1))
-        for i, t in enumerate(self._terms):
-            tname = type(t).__name__
-            start, end = self._coef_slices[i]
-            if "FactorTerm" in tname:
-                levels = (
-                    t._levels[1:]
-                    if t.coding == "dummy" and not getattr(t, "full_levels", False)
-                    else t._levels
-                )
-                for j, level in enumerate(levels):
-                    lvl_str = (
-                        f"{level:g}"
-                        if isinstance(level, (int, float, np.number))
-                        else str(level)
-                    )
-                    p_rows.append(_param_row(f"f({t.feature}){lvl_str}", start + j))
-                p_terms_rows.append(_param_term_row(f"f({t.feature})", i, start, end))
-            elif "LinearTerm" in tname:
-                p_rows.append(_param_row(f"l({t.feature})", start))
-                p_terms_rows.append(_param_term_row(f"l({t.feature})", i, start, end))
-            elif "SplineTerm" in tname or "TensorTerm" in tname:
-                label = self._term_label(t)
-                f_val = float(st["f_stat_per_term"][i])
-                ref_val = float(st["ref_df_per_term"][i])
-                if est_disp:
-                    f_out, chi_out = f_val, f_val * ref_val
-                else:
-                    f_out, chi_out = float("nan"), f_val
-                s_rows.append(
-                    {
-                        "term": label,
-                        "edf": float(st["edf_per_term"][i]),
-                        "ref_df": ref_val,
-                        "f": f_out,
-                        "chi_sq": chi_out,
-                        "stat": f_val,
-                        "p_value": float(st["p_values_per_term"][i]),
-                    }
-                )
-        return p_rows, p_terms_rows, s_rows
-
-    def _recompute_smooth_tests_for_dispersion(
-        self,
-        st: Dict[str, Any],
-        disp_used: float,
-        sig2: float,
-        s_rows: List[Dict[str, Any]],
-    ) -> List[Dict[str, Any]]:
-        """Recompute smooth term chi-square tests with Vp scaled by known dispersion."""
-        R_fit = st.get("R")
-        term_R = st.get("_term_R")
-        Vp = st.get("Vp")
-        Vp_unsc_stored = st.get("Vp_unscaled")
-        if Vp_unsc_stored is not None:
-            Vp_unsc_arr: Optional[np.ndarray] = np.asarray(Vp_unsc_stored, dtype=float)
-        elif Vp is not None and np.isfinite(sig2) and sig2 > 0.0:
-            Vp_unsc_arr = np.asarray(Vp, dtype=float) / sig2
-        else:
-            Vp_unsc_arr = None
-        if not (
-            R_fit is not None
-            and Vp_unsc_arr is not None
-            and np.all(np.isfinite(Vp_unsc_arr))
-        ):
-            return s_rows
-        R_arr = np.asarray(R_fit, dtype=float)
-        Vp_scaled = disp_used * Vp_unsc_arr
-        S_final = st.get("_S_final")
-        if S_final is not None:
-            from .wood._optimizer import _compute_term_tests
-
-            if self._training_weights is not None:
-                w_pos = np.asarray(self._training_weights, dtype=float)
-                w_pos = w_pos[w_pos > 0.0]
-                w_scale = float(np.mean(w_pos)) if w_pos.size else 1.0
-            else:
-                w_scale = 1.0
-            edf_c = np.asarray(st["edof_per_coef"], dtype=float)
-            edf1_c = np.asarray(st.get("_edof1_per_coef", edf_c), dtype=float)
-            _, stats_all, pvals_all, refs_all = _compute_term_tests(
-                np.asarray(self.coef_, dtype=float),
-                R_arr,
-                np.asarray(S_final, dtype=float),
-                Vp_scaled,
-                disp_used / w_scale,
-                self._coef_slices,
-                st.get("_pen_bounds", []),
-                edf_c,
-                edf1_c,
-                -1.0,
-                S_unit=st.get("_S_unit"),
-                ref_df_override=(
-                    None
-                    if (st.get("saturated") or st.get("constant_response"))
-                    else st.get("ref_df_per_term")
-                ),
-            )
-        else:
-            from .wood._tests import wood_test_stat
-
-            stats_all, pvals_all, refs_all = [], [], []
-            fallback_ranks = st.get("_term_rank", st["ref_df_per_term"])
-            for i, t in enumerate(self._terms):
-                tname = type(t).__name__
-                if "SplineTerm" not in tname and "TensorTerm" not in tname:
-                    stats_all.append(float("nan"))
-                    pvals_all.append(float("nan"))
-                    refs_all.append(float("nan"))
-                    continue
-                start, end = self._coef_slices[i]
-                X_t = term_R[i] if term_R is not None else R_arr[:, start:end]
-                rank_in = float(st["ref_df_per_term"][i])
-                if rank_in <= 0.0:
-                    rank_in = float(fallback_ranks[i])
-                stat_s, p_s, rank_s = wood_test_stat(
-                    np.asarray(self.coef_[start:end], dtype=float),
-                    X_t,
-                    Vp_scaled[start:end, start:end],
-                    rank_in,
-                    -1.0,
-                )
-                stats_all.append(float(stat_s))
-                pvals_all.append(float(p_s))
-                refs_all.append(float(rank_s))
-        new_s_rows = []
-        for i, t in enumerate(self._terms):
-            tname = type(t).__name__
-            if "SplineTerm" not in tname and "TensorTerm" not in tname:
-                continue
-            label = self._term_label(t)
-            new_s_rows.append(
-                {
-                    "term": label,
-                    "edf": float(st["edf_per_term"][i]),
-                    "ref_df": float(refs_all[i]),
-                    "f": float("nan"),
-                    "chi_sq": float(stats_all[i]),
-                    "stat": float(stats_all[i]),
-                    "p_value": float(pvals_all[i]),
-                }
-            )
-        return new_s_rows
-
     def summary_dict(
         self, freq: bool = False, dispersion: Optional[float] = None
     ) -> Dict[str, Any]:
         """Return structured mgcv-like summary tables and metadata."""
-        self._check_fitted()
-        st = self.statistics_
-        n = int(st["n_samples"])
-        residual_df = float(n - float(st["edof"]))
-        if dispersion is not None:
-            dispersion = _validate_scale(dispersion)
-
-        cov = st.get("Ve") if freq else st.get("cov", st.get("Vp"))
-        if cov is None:
-            cov = st.get("Vp")
-        cov = (
-            np.asarray(cov, dtype=float)
-            if cov is not None
-            else np.eye(len(self.coef_), dtype=float)
-        )
-        scale_model = float(st["scale"])
-        sig2 = scale_model if self._scale_is_var else scale_model**2
-        unsc_key = "Ve_unscaled" if (freq or not self._scale_is_var) else "Vp_unscaled"
-        cov_unscaled_stored = st.get(unsc_key)
-        if cov_unscaled_stored is not None:
-            cov_unscaled = np.asarray(cov_unscaled_stored, dtype=float)
-        elif sig2 > 0.0:
-            cov_unscaled = cov / sig2
-        else:
-            cov_unscaled = np.full_like(cov, np.nan)
-        est_disp = dispersion is None and bool(st.get("scale_estimated", True))
-        if dispersion is not None:
-            cov_scaled = dispersion * cov_unscaled
-            disp_used = dispersion
-        else:
-            cov_scaled = cov
-            disp_used = sig2
-
-        # Default path preserves the exact existing statistics; freq/dispersion
-        # recompute tables from the requested covariance/scale.
-        recompute = bool(freq or not est_disp)
-        se_all = (
-            np.sqrt(np.maximum(np.diag(cov_scaled), 0.0))
-            if recompute
-            else np.asarray(st["se"], dtype=float)
-        )
-        p_rows, p_terms_rows, s_rows = self._term_rows(
-            se_all=se_all,
-            cov_scaled=cov_scaled,
-            est_disp=est_disp,
-            recompute_param_terms=recompute,
-        )
-        if dispersion is not None:
-            s_rows = self._recompute_smooth_tests_for_dispersion(
-                st, disp_used, sig2, s_rows
-            )
-
-        score_val = float(st.get("score", st["GCV"]))
-        method = str(st.get("method", getattr(self, "method", "GCV"))).upper()
-        if method == "REML":
-            method_label = "-REML"
-        elif method == "ML":
-            method_label = "-ML"
-        elif method == "UBRE":
-            method_label = "UBRE"
-        else:
-            method_label = "GCV"
-        p_coeff = np.array([row["estimate"] for row in p_rows], dtype=float)
-        p_t = np.array([row["stat"] for row in p_rows], dtype=float)
-        p_pv = np.array([row["p_value"] for row in p_rows], dtype=float)
-        p_terms_df = np.array([row["df"] for row in p_terms_rows], dtype=float)
-        p_terms_chi = np.array([row["chi_sq"] for row in p_terms_rows], dtype=float)
-        p_terms_pv = np.array([row["p_value"] for row in p_terms_rows], dtype=float)
-        s_edf = np.array([row["edf"] for row in s_rows], dtype=float)
-        s_stat = np.array([row["stat"] for row in s_rows], dtype=float)
-        s_chi = np.array([row.get("chi_sq", row["stat"]) for row in s_rows], dtype=float)
-        s_pv = np.array([row["p_value"] for row in s_rows], dtype=float)
-        # Reorder coefficient-vector metadata to mgcv order (parametric first,
-        # then smooth blocks) while p_table/pTerms/s_table keep mgcv row order.
-        param_indices: List[int] = []
-        smooth_indices: List[int] = []
-        if getattr(self, "fit_intercept", False):
-            param_indices.append(len(self.coef_) - 1)
-        for i, t in enumerate(self._terms):
-            start, end = self._coef_slices[i]
-            tname = type(t).__name__
-            if "SplineTerm" in tname or "TensorTerm" in tname:
-                smooth_indices.extend(range(start, end))
-            else:
-                param_indices.extend(range(start, end))
-        perm = np.asarray(param_indices + smooth_indices, dtype=int)
-        if perm.size == len(self.coef_):
-            se_order = se_all[perm]
-            cov_scaled_order = cov_scaled[np.ix_(perm, perm)]
-            cov_unscaled_order = cov_unscaled[np.ix_(perm, perm)]
-        else:
-            se_order = se_all
-            cov_scaled_order = cov_scaled
-            cov_unscaled_order = cov_unscaled
-        rank_val = int(
-            st.get("optimizer", {}).get("rank", len(self.coef_))
-            if isinstance(st.get("optimizer"), dict)
-            else len(self.coef_)
-        )
-        data: Dict[str, Any] = {
-            "p_table": p_rows,
-            "p_terms_table": p_terms_rows,
-            "pTerms_table": p_terms_rows,
-            "s_table": s_rows,
-            "p_coeff": p_coeff,
-            "se": se_order,
-            "p_t": p_t,
-            "p_pv": p_pv,
-            "pTerms_df": p_terms_df,
-            "pTerms_chi_sq": p_terms_chi,
-            "pTerms_pv": p_terms_pv,
-            "edf": s_edf,
-            "chi_sq": s_chi,
-            "s_pv": s_pv,
-            "residual_df": residual_df,
-            "m": len(s_rows),
-            "scale": disp_used,
-            "dispersion": disp_used,
-            "r_sq": float(st["r_sq_adj"]),
-            "dev_expl": float(st["deviance_explained"]),
-            "n": n,
-            "formula": self.formula,
-            "method": method_label,
-            "sp_criterion": score_val,
-            "rank": rank_val,
-            "np": len(self.coef_),
-            "cov_unscaled": cov_unscaled_order,
-            "cov_scaled": cov_scaled_order,
-            "est_disp": est_disp,
-            "freq": bool(freq),
-        }
-        data["summary"] = self._render_summary(data)
-        return data
+        return _build_summary_dict_fn(self, freq=freq, dispersion=dispersion)
 
     def summary_tables(
         self, freq: bool = False, dispersion: Optional[float] = None
     ) -> Dict[str, Any]:
         """Alias for :meth:`summary_dict`."""
         return self.summary_dict(freq=freq, dispersion=dispersion)
-
-    def _render_summary(self, data: Dict[str, Any]) -> str:
-        """Render structured summary tables as the human-readable summary string."""
-        lines = [
-            "",
-            "Family: gaussian ",
-            "Link function: identity ",
-            "",
-            f"Formula: {data['formula']}",
-            "",
-        ]
-        p_rows = data["p_table"]
-        est_disp = bool(data.get("est_disp", True))
-        if p_rows:
-            lines.append("Parametric coefficients:")
-            if est_disp:
-                lines.append("            Estimate Std. Error t value Pr(>|t|)")
-            else:
-                lines.append("            Estimate Std. Error z value Pr(>|z|)")
-            for row in p_rows:
-                lines.append(
-                    f"{row['name']:11s} {row['estimate']:10.4f} {row['se']:10.4f} "
-                    f"{row['stat']:7.3f} {row['p_value']:8.4g}"
-                )
-            lines.append("")
-        s_rows = data["s_table"]
-        if s_rows:
-            lines.append("Approximate significance of smooth terms:")
-            if est_disp:
-                lines.append("          edf Ref.df      F p-value")
-                for row in s_rows:
-                    lines.append(
-                        f"{row['term']:9s} {row['edf']:6.2f} {row['ref_df']:6.3f} "
-                        f"{row['stat']:6.3f} {row['p_value']:8.4g}"
-                    )
-            else:
-                lines.append("          edf Ref.df Chi.sq p-value")
-                for row in s_rows:
-                    lines.append(
-                        f"{row['term']:9s} {row['edf']:6.2f} {row['ref_df']:6.3f} "
-                        f"{row['stat']:6.2f} {row['p_value']:8.4g}"
-                    )
-            lines.append("")
-        scale_val = float(data["scale"])
-        if self._scale_is_var:
-            scale_lbl = "Scale est."
-            scale_disp = scale_val
-        else:
-            scale_lbl = "Scale est. (sd)"
-            scale_disp = (
-                float(np.sqrt(max(scale_val, 0.0)))
-                if np.isfinite(scale_val)
-                else scale_val
-            )
-        lines.extend(
-            [
-                f"R-sq.(adj) = {data['r_sq']:.4f}   Deviance explained = {data['dev_expl'] * 100:.1f}%",
-                f"{data['method']} = {data['sp_criterion']:10.4f}  {scale_lbl} = {scale_disp:.4f}   n = {data['n']}",
-            ]
-        )
-        if data.get("est_disp", True):
-            if self.statistics_.get("constant_response", False):
-                lines.append(
-                    "Note: constant response; smooth term tests are undefined (F=0, p=1)."
-                )
-            elif self.statistics_.get("saturated", False):
-                lines.append(
-                    "Note: saturated model (n <= edof); term tests and scale are undefined."
-                )
-            elif self.statistics_.get("zero_scale", False):
-                lines.append(
-                    "Note: exact fit (zero residual scale); scale reported as 0."
-                )
-        lines.append("")
-        return "\n".join(lines)
 
     def summary(
         self,

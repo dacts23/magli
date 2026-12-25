@@ -1917,7 +1917,9 @@ def test_constant_response_exact_fit_and_saturated_regimes_vs_mgcv():
     assert st["saturated"] is True
     assert np.isclose(m_sat.edf_, 5.0, atol=1e-4)
     assert np.isinf(st["GCV"])
-    assert st["scale"] == 0.0 and st["zero_scale"] is True
+    assert np.isnan(st["scale"])
+    assert np.all(np.isnan(m_sat.confidence_intervals(xs)))
+    assert np.all(np.isnan(m_sat.prediction_intervals(xs)))
     assert np.all(np.isnan(st["f_stat_per_term"]))
     assert np.all(np.isnan(st["p_values_per_term"]))
     assert st["ref_df_per_term"] == [0.0]
@@ -4729,6 +4731,394 @@ def test_ponytail_audit2_fixes_vs_mgcv():
     )
     assert np.allclose(m_gz.coef_, m_gz_ref.coef_, rtol=1e-12, atol=1e-12)
     assert np.isclose(m_gz.statistics_["score"], m_gz_ref.statistics_["score"], rtol=1e-12, atol=1e-12)
+
+
+def test_ponytail_audit14_fixes_vs_mgcv():
+    """Verify audit-14 fixes (lpmatrix exclude, exact-fit factor, constant y, saturated, select+sp) vs R mgcv."""
+    from magli import eilers
+    from magli.wood._tests import wood_test_stat
+
+    rng = np.random.default_rng(42)
+    n = 60
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    y = np.sin(2.0 * np.pi * x0) + 0.5 * x1 + 0.1 * rng.normal(size=n)
+    g = np.array(["a", "b", "c", "d"] * 15)
+    X = np.column_stack([x0, x1])
+    Xg = np.column_stack([x0, x1, g]).astype(object)
+
+    xf = np.array(["a", "a", "b", "b", "c", "c"])
+    yf = np.array([1.0, 1.0, 2.0, 2.0, 3.0, 3.0])
+
+    x20 = np.linspace(0.0, 1.0, 20)
+    xc1 = np.column_stack([x20, x20**2])
+    fc = np.array(["a", "b"] * 10)
+    yc = np.full(20, 5.0)
+
+    x_sat2 = np.array([0.0, 1.0])
+    y_sat2 = np.array([1.0, 3.0])
+    x_sat5 = np.linspace(0.0, 1.0, 5)
+    y_sat5 = np.array([0.0, 1.2, 0.4, 2.1, 1.5])
+    y_sat2c = np.array([5.0, 5.0])
+    X_const_by = np.column_stack([x0, np.full(n, 2.0)])
+
+    r = run_r(
+        """
+        library(mgcv)
+        library(jsonlite)
+        d <- data.frame(x0 = as.numeric(payload$x0), x1 = as.numeric(payload$x1),
+                        xc = rep(2.0, length(payload$x0)),
+                        y = as.numeric(payload$y), g = factor(unlist(payload$g)))
+
+        # 1. lpmatrix exclude
+        m1 <- gam(y ~ s(x0, bs="cr", k=8) + x1, data=d, method="REML")
+        lp_full <- predict(m1, newdata=d[1:5,], type="lpmatrix")
+        lp_excl_s <- predict(m1, newdata=d[1:5,], type="lpmatrix", exclude="s(x0)")
+        lp_excl_l <- predict(m1, newdata=d[1:5,], type="lpmatrix", exclude="x1")
+        resp_excl_s <- as.numeric(predict(m1, newdata=d[1:5,], type="response", exclude="s(x0)"))
+        resp_excl_l <- as.numeric(predict(m1, newdata=d[1:5,], type="response", exclude="x1"))
+
+        # 2. Exact-fit factor
+        df_f <- data.frame(f = factor(unlist(payload$xf)), y = as.numeric(payload$yf))
+        mf <- gam(y ~ f, data=df_f, method="REML")
+        smf <- summary(mf)
+        smf_freq <- summary(mf, freq=TRUE)
+        smf_disp <- summary(mf, dispersion=1.0)
+
+        # 3. Constant response
+        dc <- data.frame(x0 = as.numeric(payload$x20), x1 = as.numeric(payload$x20)^2,
+                         f = factor(unlist(payload$fc)), y = as.numeric(payload$yc))
+        mc_l <- summary(gam(y ~ x0, data=dc, method="GCV.Cp"))
+        mc_f <- summary(gam(y ~ f, data=dc, method="GCV.Cp"))
+        mc_sl <- summary(gam(y ~ s(x0, bs="cr", k=6) + x1, data=dc, method="GCV.Cp"))
+
+        # 4. Saturated models
+        ds2 <- data.frame(x = as.numeric(payload$x_sat2), y = as.numeric(payload$y_sat2))
+        m_sat2 <- suppressWarnings(gam(y ~ x, data=ds2, method="GCV.Cp"))
+        ds2c <- data.frame(x = as.numeric(payload$x_sat2), y = as.numeric(payload$y_sat2c))
+        s_sat2c <- summary(suppressWarnings(gam(y ~ x, data=ds2c, method="GCV.Cp")))
+        ds5 <- data.frame(x = as.numeric(payload$x_sat5), y = as.numeric(payload$y_sat5))
+        m_sat5 <- suppressWarnings(gam(y ~ s(x, bs="cr", k=5, fx=TRUE), data=ds5, method="GCV.Cp"))
+        m_sat5_reml <- suppressWarnings(gam(y ~ s(x, bs="cr", k=5, fx=TRUE), data=ds5, method="REML"))
+        s_sat5_disp <- tryCatch(
+          summary(m_sat5_reml, dispersion=1.0),
+          error = function(e) summary(gam(y ~ s(x, bs="cr", k=5, fx=TRUE), data=ds5, method="REML", scale=1.0))
+        )
+
+        # 5. select=TRUE with fixed sp on full-rank and mixed bases
+        pack_sel <- function(m) {
+          list(nS = length(m$smooth[[1]]$S), edf = sum(m$edf),
+               dev = deviance(m), fitted = as.numeric(fitted(m)),
+               sp = as.numeric(m$sp))
+        }
+        sel <- list(
+          cc = pack_sel(gam(y ~ s(x0, bs="cc", k=8, sp=1.0), data=d, select=TRUE, method="REML")),
+          cp = pack_sel(gam(y ~ s(x0, bs="cp", k=8, sp=1.0), data=d, select=TRUE, method="REML")),
+          cs = pack_sel(gam(y ~ s(x0, bs="cs", k=8, sp=1.0), data=d, select=TRUE, method="REML")),
+          ts = pack_sel(gam(y ~ s(x0, bs="ts", k=8, sp=1.0), data=d, select=TRUE, method="REML")),
+          re = pack_sel(gam(y ~ s(g, bs="re", sp=1.0), data=d, select=TRUE, method="REML")),
+          te_cc = pack_sel(gam(y ~ te(x0, x1, bs="cc", k=5, sp=c(1.0, 2.0)), data=d, select=TRUE, method="REML")),
+          te_mix = pack_sel(gam(y ~ te(x0, x1, bs=c("cc", "cr"), k=5, sp=c(1.0, 2.0, 3.0)), data=d, select=TRUE, method="REML")),
+          ti_cc = pack_sel(gam(y ~ ti(x0, x1, bs="cc", k=5, sp=c(1.0, 2.0)), data=d, select=TRUE, method="REML")),
+          ti_mix = pack_sel(gam(y ~ ti(x0, x1, bs=c("cc", "cr"), k=5, sp=c(1.0, 2.0)), data=d, select=TRUE, method="REML")),
+          ti_cr = pack_sel(gam(y ~ ti(x0, x1, bs="cr", k=5, sp=c(1.0, 2.0, 3.0)), data=d, select=TRUE, method="REML")),
+          te_cc0 = pack_sel(gam(y ~ te(x0, x1, bs="cc", k=5, fx=c(TRUE, FALSE), sp=c(2.0, 3.0)), data=d, select=TRUE, method="REML")),
+          by_var = pack_sel(gam(y ~ s(x0, bs="cc", k=6, by=x1, sp=c(1.0, 2.0)), data=d, select=TRUE, method="REML")),
+          by_const = pack_sel(gam(y ~ s(x0, bs="cc", k=6, by=xc, sp=1.0), data=d, select=TRUE, method="REML")),
+          ps_m21 = pack_sel(gam(y ~ s(x0, bs="ps", k=6, m=c(2, 1), sp=1.0), data=d, select=TRUE, method="REML"))
+        )
+
+        cat(toJSON(list(
+          lp_excl_s = lp_excl_s,
+          lp_excl_l = lp_excl_l,
+          lp_full = lp_full,
+          lp_cols = colnames(lp_full),
+          resp_excl_s = resp_excl_s,
+          resp_excl_l = resp_excl_l,
+          f_pt = as.matrix(smf$pTerms.table),
+          f_pt_freq = as.matrix(smf_freq$pTerms.table),
+          f_pt_disp = as.matrix(smf_disp$pTerms.table),
+          c_l_p = as.numeric(mc_l$p.table[, 4]),
+          c_f_p = as.numeric(mc_f$p.table[, 4]),
+          c_sl_p = as.numeric(mc_sl$p.table[, 4]),
+          sat2_hat = as.numeric(m_sat2$hat),
+          sat2c_p_p = as.numeric(s_sat2c$p.table[, 4]),
+          sat2c_pt_p = as.numeric(s_sat2c$pTerms.table[, 3]),
+          sat5_hat = as.numeric(m_sat5$hat),
+          sat5_disp_s_chi = as.numeric(s_sat5_disp$s.table[, "Chi.sq"]),
+          sat5_disp_s_p = as.numeric(s_sat5_disp$s.table[, "p-value"]),
+          sel = sel
+        ), digits = 15, auto_unbox = TRUE, na = "string"))
+        """,
+        payload={
+            "x0": x0, "x1": x1, "y": y, "g": g.tolist(),
+            "xf": xf.tolist(), "yf": yf,
+            "x20": x20, "fc": fc.tolist(), "yc": yc,
+            "x_sat2": x_sat2, "y_sat2": y_sat2, "y_sat2c": y_sat2c,
+            "x_sat5": x_sat5, "y_sat5": y_sat5,
+        },
+    )
+
+    # 1. lpmatrix exclude parity vs R mgcv
+    m1 = GAMCore("s(0, bs='cr', k=8) + l(1)", method="REML").fit(X, y)
+    # magli coef order: [s(0).1..7, l(1), (Intercept)]; mgcv: [(Intercept), x1, s(x0).1..7]
+    lp_perm = [8, 7, 0, 1, 2, 3, 4, 5, 6]
+    lp_es = m1.predict(X[:5], type="lpmatrix", exclude=["s(0)"])
+    lp_el = m1.predict(X[:5], type="lpmatrix", exclude=["l(1)"])
+    mm_es = m1.model_matrix(exclude=["s(0)"])
+    assert np.all(lp_es[:, :7] == 0.0)
+    assert np.all(lp_el[:, 7] == 0.0)
+    assert np.all(mm_es[:, :7] == 0.0)
+    assert np.allclose(lp_es @ m1.coef_, m1.predict(X[:5], exclude=["s(0)"]), atol=1e-12)
+    assert np.allclose(lp_el @ m1.coef_, m1.predict(X[:5], exclude=["l(1)"]), atol=1e-12)
+    assert np.allclose(lp_es[:, lp_perm], np.asarray(r["lp_excl_s"]), rtol=1e-6, atol=1e-6)
+    assert np.allclose(lp_el[:, lp_perm], np.asarray(r["lp_excl_l"]), rtol=1e-6, atol=1e-6)
+    assert np.allclose(lp_es @ m1.coef_, r["resp_excl_s"], rtol=1e-5, atol=1e-5)
+    assert np.allclose(lp_el @ m1.coef_, r["resp_excl_l"], rtol=1e-5, atol=1e-5)
+
+    # 2. Exact-fit factor + direct wood_test_stat V=0 check
+    mf = GAMCore("f(0)", method="REML").fit(xf[:, None], yf)
+    pt = mf.summary_dict()["p_terms_table"][0]
+    pt_freq = mf.summary_dict(freq=True)["p_terms_table"][0]
+    pt_disp = mf.summary_dict(dispersion=1.0)["p_terms_table"][0]
+    assert pt["df"] == r["f_pt"][0][0] == 2.0
+    assert np.isinf(pt["f"]) and pt["f"] > 0.0 and pt["p_value"] == 0.0
+    assert r["f_pt"][0][2] < 1e-40
+    assert pt_freq["df"] == r["f_pt_freq"][0][0] == 2.0
+    assert np.isinf(pt_freq["f"]) and pt_freq["f"] > 0.0 and pt_freq["p_value"] == 0.0
+    assert np.isclose(pt_disp["chi_sq"], r["f_pt_disp"][0][1], rtol=1e-10, atol=1e-10)
+    assert np.isclose(pt_disp["p_value"], r["f_pt_disp"][0][2], rtol=1e-10, atol=1e-10)
+    st_z, pv_z, rk_z = wood_test_stat(np.array([1.0, 2.0]), np.eye(2), np.zeros((2, 2)), 2.0, 3.0)
+    assert np.isinf(st_z) and pv_z == 0.0 and rk_z == 2.0
+    st_0, pv_0, rk_0 = wood_test_stat(np.zeros(2), np.eye(2), np.zeros((2, 2)), 2.0, 3.0)
+    assert st_0 == 0.0 and pv_0 == 1.0 and rk_0 == 0.0
+
+    # 3. Constant response: Wood and Eilers suppress false significance on l()/f()
+    for backend in (GAMCore, eilers.GAMCore):
+        kw_m = {"method": "GCV.Cp"} if backend is GAMCore else {}
+        mc_l = backend("l(0)", **kw_m).fit(x20[:, None], yc)
+        mc_f = backend("f(0)", **kw_m).fit(fc[:, None], yc)
+        mc_sl = backend("s(0, k=6) + l(1)", **kw_m).fit(xc1, yc)
+        for mod, r_p in ((mc_l, r["c_l_p"]), (mc_f, r["c_f_p"]), (mc_sl, r["c_sl_p"])):
+            for freq in (False, True):
+                sd = mod.summary_dict(freq=freq)
+                assert sd["p_table"][0]["p_value"] < 1e-100
+                assert r_p[0] < 1e-100
+                for row in sd["p_table"][1:]:
+                    assert row["p_value"] == 1.0
+                for row in sd["p_terms_table"]:
+                    assert row["f"] == 0.0 and row["p_value"] == 1.0
+                for row in sd["s_table"]:
+                    assert row["f"] == 0.0 and row["p_value"] == 1.0
+    assert np.isclose(r["c_l_p"][1], 1.0, atol=1e-6)
+    assert np.isclose(r["c_f_p"][1], 1.0, atol=1e-6)
+    assert np.isclose(r["c_sl_p"][1], 1.0, atol=1e-6)
+
+    # 4. Saturated Wood models return NaN scale/Vp/Ve/se/CI/PI while influence/dispersion match R
+    m_sat2 = GAMCore("l(0)", method="GCV.Cp").fit(x_sat2[:, None], y_sat2)
+    m_sat5 = GAMCore("s(0, bs='cr', k=5, fx=True)", method="GCV.Cp").fit(x_sat5[:, None], y_sat5)
+    for ms, xs_m, r_hat in ((m_sat2, x_sat2[:, None], r["sat2_hat"]), (m_sat5, x_sat5[:, None], r["sat5_hat"])):
+        assert ms.statistics_["saturated"] is True
+        assert np.isnan(ms.scale_)
+        assert np.all(np.isnan(ms.statistics_["Vp"]))
+        assert np.all(np.isnan(ms.statistics_["Ve"]))
+        assert np.all(np.isnan(ms.statistics_["se"]))
+        assert np.all(np.isnan(ms.confidence_intervals(xs_m)))
+        assert np.all(np.isnan(ms.prediction_intervals(xs_m)))
+        assert np.allclose(ms.influence(), r_hat, rtol=1e-6, atol=1e-6)
+    sd5_d = m_sat5.summary_dict(dispersion=1.0)
+    assert np.isclose(sd5_d["s_table"][0]["chi_sq"], r["sat5_disp_s_chi"], rtol=1e-6, atol=1e-6)
+    assert np.isclose(sd5_d["s_table"][0]["p_value"], r["sat5_disp_s_p"], rtol=1e-6, atol=1e-6)
+
+    # Saturated + constant response returns NaN consistently in Wood & Eilers (matching mgcv)
+    _is_nan = lambda v: v == "NaN" or (isinstance(v, (int, float)) and np.isnan(v))
+    assert all(_is_nan(v) for v in r["sat2c_p_p"]) and _is_nan(r["sat2c_pt_p"])
+    for backend in (GAMCore, eilers.GAMCore):
+        kw_m = {"method": "GCV.Cp"} if backend is GAMCore else {}
+        ms_c = backend("l(0)", **kw_m).fit(x_sat2[:, None], y_sat2c)
+        assert ms_c.statistics_["saturated"] is True
+        assert ms_c.statistics_["constant_response"] is True
+        assert np.isnan(ms_c.scale_)
+        for freq in (False, True):
+            sdc = ms_c.summary_dict(freq=freq)
+            for row in sdc["p_table"]:
+                assert np.isnan(row["se"]) and np.isnan(row["t"]) and np.isnan(row["p_value"])
+            for row in sdc["p_terms_table"]:
+                assert np.isnan(row["f"]) and np.isnan(row["p_value"])
+
+    # 5. select=TRUE with fixed sp on full-rank, mixed, partial-zero, by=, and custom-m bases vs R mgcv
+    sel_cases = [
+        ("cc", "s(0, bs='cc', k=8, sp=1.0)", X[:, :1]),
+        ("cp", "s(0, bs='cp', k=8, sp=1.0)", X[:, :1]),
+        ("cs", "s(0, bs='cs', k=8, sp=1.0)", X[:, :1]),
+        ("ts", "s(0, bs='ts', k=8, sp=1.0)", X[:, :1]),
+        ("re", "s(2, bs='re', sp=1.0)", Xg),
+        ("te_cc", "te(0, 1, bs='cc', k=5, sp=(1.0, 2.0))", X),
+        ("te_mix", "te(0, 1, bs=['cc', 'cr'], k=5, sp=(1.0, 2.0, 3.0))", X),
+        ("ti_cc", "ti(0, 1, bs='cc', k=5, sp=(1.0, 2.0))", X),
+        ("ti_mix", "ti(0, 1, bs=['cc', 'cr'], k=5, sp=(1.0, 2.0))", X),
+        ("ti_cr", "ti(0, 1, bs='cr', k=5, sp=(1.0, 2.0, 3.0))", X),
+        ("te_cc0", "te(0, 1, bs='cc', k=5, sp=(0.0, 2.0, 3.0))", X),
+        ("by_var", "s(0, bs='cc', k=6, by=1, sp=(1.0, 2.0))", X),
+        ("by_const", "s(0, bs='cc', k=6, by=1, sp=1.0)", X_const_by),
+        ("ps_m21", "s(0, bs='ps', k=6, m=(2, 1), sp=1.0)", X[:, :1]),
+    ]
+    for key, fml, xin in sel_cases:
+        ms = GAMCore(fml, select=True, method="REML").fit(xin, y)
+        rr = r["sel"][key]
+        assert len(ms._terms[0]._penalties) == rr["nS"], key
+        tol = 5e-2 if key == "cs" else 1e-4
+        assert np.isclose(ms.edf_, rr["edf"], rtol=tol, atol=tol), key
+        assert np.isclose(ms.deviance(), rr["dev"], rtol=tol, atol=tol), key
+        assert np.allclose(ms.fitted(), rr["fitted"], rtol=tol, atol=tol), key
+
+    # Extra or missing sp on select=TRUE terms raises instead of silently dropping
+    for bad_fml, bad_x in (
+        ("s(0, bs='cc', k=8, sp=(1.0, 2.0))", X),
+        ("s(0, bs='re', sp=(1.0, 2.0))", Xg),
+        ("te(0, 1, bs='cc', k=5, sp=(1.0, 2.0, 3.0))", X),
+        ("te(0, 1, bs='cc', k=5, sp=(0.0, 2.0))", X),
+        ("ti(0, 1, bs=['cc', 'cr'], k=5, sp=(1.0, 2.0, 3.0))", X),
+        ("s(0, bs='cc', k=6, by=1, sp=1.0)", X),
+        ("s(0, bs='cc', k=6, by=1, sp=(1.0, 2.0))", X_const_by),
+    ):
+        with pytest.raises(ValueError):
+            GAMCore(bad_fml, select=True).fit(bad_x, y)
+
+
+def test_pandas_na_and_missing_predict_vs_mgcv():
+    """Verify NAType/pd.NA handling in fit() and predict(na_action='pass'|'omit') vs R mgcv."""
+    from magli import eilers
+    from magli.wood._smooths import predict_smooth_basis
+
+    class NAType:
+        def __eq__(self, other):
+            return self
+
+        def __ne__(self, other):
+            return self
+
+        def __bool__(self):
+            raise TypeError("boolean value of NA is ambiguous")
+
+    na_stub = NAType()
+    rng = np.random.default_rng(7)
+    n = 90
+    x0 = rng.uniform(0.0, 1.0, n)
+    fac = rng.choice(["low", "mid", "high"], size=n)
+    grp = rng.choice(["g1", "g2", "g3", "g4"], size=n)
+    y = (
+        np.sin(2.0 * np.pi * x0)
+        + np.where(fac == "high", 1.2, np.where(fac == "mid", 0.4, 0.0))
+        + np.where(grp == "g2", 0.3, np.where(grp == "g4", -0.3, 0.0))
+        + rng.normal(0.0, 0.15, n)
+    )
+    X_train = np.column_stack([x0, fac, grp]).astype(object)
+    X_test_clean = np.array(
+        [
+            [0.2, "low", "g1"],
+            [0.5, "mid", "g2"],
+            [np.nan, "high", "g3"],
+            [0.8, None, "g4"],
+            [0.3, "low", None],
+            [0.9, "high", "g2"],
+        ],
+        dtype=object,
+    )
+    X_test_stub = np.array(
+        [
+            [0.2, "low", "g1"],
+            [0.5, "mid", "g2"],
+            [na_stub, "high", "g3"],
+            [0.8, na_stub, "g4"],
+            [0.3, "low", na_stub],
+            [0.9, "high", "g2"],
+        ],
+        dtype=object,
+    )
+
+    r = run_r(
+        """
+        library(mgcv); library(jsonlite)
+        d <- data.frame(x0=as.numeric(payload$x0),
+                        f=factor(unlist(payload$fac)),
+                        g=factor(unlist(payload$grp)),
+                        y=as.numeric(payload$y))
+        m <- gam(y ~ s(x0, bs="cr", k=6) + f + s(g, bs="re"), data=d, method="REML")
+        nd <- data.frame(
+          x0 = c(0.2, 0.5, NA, 0.8, 0.3, 0.9),
+          f = factor(c("low", "mid", "high", NA, "low", "high"), levels=levels(d$f)),
+          g = factor(c("g1", "g2", "g3", "g4", NA, "g2"), levels=levels(d$g))
+        )
+        p_pass <- predict(m, newdata=nd, se.fit=TRUE, na.action=na.pass)
+        p_omit <- predict(m, newdata=nd, se.fit=TRUE, na.action=na.omit)
+        cat(toJSON(list(
+          pass_fit = as.numeric(p_pass$fit),
+          pass_se = as.numeric(p_pass$se.fit),
+          omit_fit = as.numeric(p_omit$fit),
+          omit_se = as.numeric(p_omit$se.fit)
+        ), digits=15, auto_unbox=TRUE, na="string"))
+        """,
+        payload={"x0": x0, "fac": fac.tolist(), "grp": grp.tolist(), "y": y},
+    )
+
+    def _to_arr(vals):
+        return np.array([np.nan if v == "NA" else float(v) for v in vals], dtype=float)
+
+    mw = GAMCore("s(0, bs='cr', k=6) + f(1) + s(2, bs='re')", method="REML").fit(X_train, y)
+    # Direct basis guard checks (without going through _reshape_x)
+    B_re = predict_smooth_basis(np.array(["g1", na_stub], dtype=object), mw._terms[2]._meta)
+    assert np.all(np.isfinite(B_re[0])) and np.all(np.isnan(B_re[1]))
+
+    me = eilers.GAMCore("s(0, n_splines=6) + f(1)").fit(X_train[:, :2], y)
+    B_fac = me._terms[1].build_columns(np.array([[0.2, "low"], [0.5, na_stub]], dtype=object))
+    assert np.all(np.isfinite(B_fac[0])) and np.all(np.isnan(B_fac[1]))
+
+    # fit() rejects NAType cleanly as missing data
+    X_bad_fit = X_train[:10].copy()
+    X_bad_fit[2, 1] = na_stub
+    with pytest.raises(ValueError, match="None, NaN, or infinity"):
+        GAMCore("s(0, k=4) + f(1)").fit(X_bad_fit[:, :2], y[:10])
+
+    # predict() matches R mgcv for na_action='pass' and 'omit'
+    r_pf, r_ps = _to_arr(r["pass_fit"]), _to_arr(r["pass_se"])
+    r_of, r_os = _to_arr(r["omit_fit"]), _to_arr(r["omit_se"])
+    inputs = [X_test_stub]
+    try:
+        import pandas as pd
+
+        df_test_pd = pd.DataFrame(
+            {
+                "x0": pd.Series([0.2, 0.5, pd.NA, 0.8, 0.3, 0.9], dtype="Float64"),
+                "fac": pd.Series(["low", "mid", "high", pd.NA, "low", "high"], dtype="string"),
+                "grp": pd.Series(["g1", "g2", "g3", "g4", pd.NA, "g2"], dtype="string"),
+            }
+        )
+        inputs.append(df_test_pd)
+        df_bad = df_test_pd.copy()
+        with pytest.raises(ValueError, match="None, NaN, or infinity"):
+            GAMCore("s(0, k=4) + f(1)").fit(df_bad[["x0", "fac"]], y[:6])
+    except ImportError:
+        pass
+
+    e_pf_ref = me.predict(X_test_clean[:, :2], na_action="pass")
+    e_of_ref = me.predict(X_test_clean[:, :2], na_action="omit")
+    for x_in in inputs:
+        pf, ps = mw.predict(x_in, se_fit=True, na_action="pass")
+        of, os_ = mw.predict(x_in, se_fit=True, na_action="omit")
+        assert np.array_equal(np.isnan(pf), np.isnan(r_pf))
+        assert np.array_equal(np.isnan(ps), np.isnan(r_ps))
+        assert np.allclose(pf[~np.isnan(r_pf)], r_pf[~np.isnan(r_pf)], rtol=1e-4, atol=1e-4)
+        assert np.allclose(ps[~np.isnan(r_ps)], r_ps[~np.isnan(r_ps)], rtol=1e-4, atol=1e-4)
+        assert np.allclose(of, r_of, rtol=1e-4, atol=1e-4)
+        assert np.allclose(os_, r_os, rtol=1e-4, atol=1e-4)
+
+        x_e = x_in.iloc[:, :2] if hasattr(x_in, "iloc") else x_in[:, :2]
+        assert np.allclose(
+            me.predict(x_e, na_action="pass"), e_pf_ref, equal_nan=True, atol=1e-12
+        )
+        assert np.allclose(me.predict(x_e, na_action="omit"), e_of_ref, atol=1e-12)
+
 
 
 

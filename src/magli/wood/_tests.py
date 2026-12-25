@@ -222,6 +222,10 @@ def wood_test_stat(
     ev, U = np.linalg.eigh(V)
     ev, U = ev[::-1], U[:, ::-1]
     if ev.size == 0 or ev[0] <= 0.0:
+        Rp = R @ p
+        if Rp.size > 0 and float(np.dot(Rp, Rp)) > 0.0:
+            r_out = min(float(rank), float(len(Rp))) if rank > 0.0 else float(len(Rp))
+            return float(np.inf), 0.0, r_out
         return 0.0, 1.0, 0.0
     ev_scale = float(ev[0])
     ev = ev / ev_scale

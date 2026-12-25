@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -23,6 +23,76 @@ def _term_contribution_without_by(
     term_no_by.by = None
     start, end = model._coef_slices[term_idx]
     return term_no_by.build_columns(x) @ model.coef_[start:end]
+
+
+def _format_optimizer_diag(
+    stats: Dict[str, Any], n_coef: int, method: str, scale_is_var: bool
+) -> Tuple[List[str], int]:
+    """Format optimizer convergence and Hessian diagnostics for check()."""
+    opt = stats.get("optimizer") or {}
+    diag_lines: List[str] = []
+    if opt:
+        opt_name = "L-BFGS-B"
+        if int(opt.get("nit", 0)) == 0 and int(opt.get("n_starts", 0)) == 0:
+            opt_name = "none"
+        diag_lines.append(f"Method: {method}   Optimizer: {opt_name}")
+        msg = str(opt.get("message", ""))
+        if int(opt.get("n_starts", 0)) == 0 or msg in (
+            "fixed smoothing parameters",
+            "smoothing parameters supplied",
+        ):
+            diag_lines.append("Model required no smoothing parameter selection")
+        else:
+            if opt.get("success", True):
+                diag_lines.append(
+                    f"full convergence after {int(opt.get('nit', 0))} iterations."
+                )
+            else:
+                diag_lines.append(
+                    f"did not converge after {int(opt.get('nit', 0))} iterations: {msg}"
+                )
+            grad = opt.get("grad")
+            if grad is not None and np.asarray(grad).size:
+                g = np.asarray(grad, dtype=float).ravel()
+                diag_lines.append(
+                    f"Gradient range [{np.min(g):.6g}, {np.max(g):.6g}]"
+                )
+            else:
+                diag_lines.append(
+                    f"Gradient norm {float(opt.get('grad_norm', 0.0)):.6g}"
+                )
+            scale_disp = float(stats.get("scale", float("nan")))
+            if not scale_is_var:
+                scale_disp = scale_disp * scale_disp
+            score_disp = float(stats.get("score", float("nan")))
+            diag_lines.append(
+                f"(score {score_disp:.6g} & scale {scale_disp:.6g})."
+            )
+            hess = opt.get("hess")
+            if hess is not None and np.asarray(hess).size:
+                ev = np.linalg.eigvalsh(np.asarray(hess, dtype=float))
+                if ev.size and float(np.min(ev)) > 0.0:
+                    diag_lines.append(
+                        f"Hessian positive definite, eigenvalue range "
+                        f"[{np.min(ev):.6g},{np.max(ev):.6g}]."
+                    )
+                else:
+                    diag_lines.append(
+                        f"Hessian was not positive definite, eigenvalue range "
+                        f"[{np.min(ev):.6g},{np.max(ev):.6g}]."
+                    )
+            elif opt.get("hessian_positive_definite") is True:
+                diag_lines.append("Hessian positive definite.")
+            elif opt.get("hessian_positive_definite") is False:
+                diag_lines.append("Hessian was not positive definite.")
+        rank = int(opt.get("rank", n_coef))
+        diag_lines.append(f"Model rank = {rank} / {n_coef}")
+    else:
+        rank = n_coef
+        diag_lines.append(f"Method: {method}   Optimizer: gridsearch")
+        diag_lines.append("Model required no smoothing parameter selection")
+        diag_lines.append(f"Model rank = {n_coef} / {n_coef}")
+    return diag_lines, rank
 
 
 def check_basis_dim(
@@ -173,67 +243,9 @@ def check_basis_dim(
     if method is None:
         method = "REML" if getattr(model, "_scale_is_var", False) else "GCV"
     opt = stats.get("optimizer") or {}
-    diag_lines: List[str] = []
-    if opt:
-        opt_name = "L-BFGS-B"
-        if int(opt.get("nit", 0)) == 0 and int(opt.get("n_starts", 0)) == 0:
-            opt_name = "none"
-        diag_lines.append(f"Method: {method}   Optimizer: {opt_name}")
-        msg = str(opt.get("message", ""))
-        if int(opt.get("n_starts", 0)) == 0 or msg in (
-            "fixed smoothing parameters",
-            "smoothing parameters supplied",
-        ):
-            diag_lines.append("Model required no smoothing parameter selection")
-        else:
-            if opt.get("success", True):
-                diag_lines.append(
-                    f"full convergence after {int(opt.get('nit', 0))} iterations."
-                )
-            else:
-                diag_lines.append(
-                    f"did not converge after {int(opt.get('nit', 0))} iterations: {msg}"
-                )
-            grad = opt.get("grad")
-            if grad is not None and np.asarray(grad).size:
-                g = np.asarray(grad, dtype=float).ravel()
-                diag_lines.append(
-                    f"Gradient range [{np.min(g):.6g}, {np.max(g):.6g}]"
-                )
-            else:
-                diag_lines.append(
-                    f"Gradient norm {float(opt.get('grad_norm', 0.0)):.6g}"
-                )
-            scale_disp = float(stats.get("scale", float("nan")))
-            if not getattr(model, "_scale_is_var", False):
-                scale_disp = scale_disp * scale_disp
-            score_disp = float(stats.get("score", float("nan")))
-            diag_lines.append(
-                f"(score {score_disp:.6g} & scale {scale_disp:.6g})."
-            )
-            hess = opt.get("hess")
-            if hess is not None and np.asarray(hess).size:
-                ev = np.linalg.eigvalsh(np.asarray(hess, dtype=float))
-                if ev.size and float(np.min(ev)) > 0.0:
-                    diag_lines.append(
-                        f"Hessian positive definite, eigenvalue range "
-                        f"[{np.min(ev):.6g},{np.max(ev):.6g}]."
-                    )
-                else:
-                    diag_lines.append(
-                        f"Hessian was not positive definite, eigenvalue range "
-                        f"[{np.min(ev):.6g},{np.max(ev):.6g}]."
-                    )
-            elif opt.get("hessian_positive_definite") is True:
-                diag_lines.append("Hessian positive definite.")
-            elif opt.get("hessian_positive_definite") is False:
-                diag_lines.append("Hessian was not positive definite.")
-        rank = int(opt.get("rank", len(model.coef_)))
-        diag_lines.append(f"Model rank = {rank} / {len(model.coef_)}")
-    else:
-        diag_lines.append(f"Method: {method}   Optimizer: gridsearch")
-        diag_lines.append("Model required no smoothing parameter selection")
-        diag_lines.append(f"Model rank = {len(model.coef_)} / {len(model.coef_)}")
+    diag_lines, rank = _format_optimizer_diag(
+        stats, len(model.coef_), method, bool(getattr(model, "_scale_is_var", False))
+    )
 
     lines = [
         *diag_lines,
@@ -259,7 +271,7 @@ def check_basis_dim(
         "p_value": [r["p_value"] for r in rows],
         "method": method,
         "optimizer": dict(opt) if opt else None,
-        "rank": int(opt.get("rank", len(model.coef_))) if opt else len(model.coef_),
+        "rank": rank,
         "n": int(len(y_arr)),
         "summary": "\n".join(lines),
     }

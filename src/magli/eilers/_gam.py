@@ -15,6 +15,8 @@ from .._base import (
     _GAMBase,
     _active_x,
     _fit_summary_stats,
+    _gcv_score,
+    _is_constant_response,
     _iter_1d,
     _qr_compress,
     _require_bool,
@@ -230,16 +232,7 @@ class GAMCore(_GAMBase):
         )
         df_res = max(n_obs - edof, 1.0)
         is_saturated = bool(n_obs <= edof + 1e-5 * max(1.0, float(n_obs)))
-        eps = np.finfo(float).eps
-        active_mask = weights > 0 if weights is not None else np.ones(n, dtype=bool)
-        y_active = y_work[active_mask]
-        if y_active.size:
-            y_max = float(np.max(np.abs(y_active)))
-            constant_response = bool(
-                np.ptp(y_active) <= eps * max(y_max, np.finfo(float).tiny)
-            )
-        else:
-            constant_response = False
+        constant_response = _is_constant_response(y_work, weights)
 
         Ve_unscaled = B_q @ B_q.T
         if is_saturated:
@@ -286,7 +279,9 @@ class GAMCore(_GAMBase):
                 p_values_per_term.append(float("nan"))
                 ref_df_per_term.append(0.0)
                 continue
-            elif constant_response and isinstance(t, (_SplineTerm, _TensorTerm)):
+            elif constant_response and (
+                self.fit_intercept or isinstance(t, (_SplineTerm, _TensorTerm))
+            ):
                 f_stat_per_term.append(0.0)
                 p_values_per_term.append(1.0)
                 ref_df_per_term.append(0.0)
@@ -305,7 +300,6 @@ class GAMCore(_GAMBase):
             p_values_per_term.append(pval)
             ref_df_per_term.append(rank)
 
-        gcv_denom = n_obs - gamma * edof
         self.statistics_ = {
             "edof": edof,
             "edof1": float(np.sum(edf1_per_coef)),
@@ -327,7 +321,7 @@ class GAMCore(_GAMBase):
             "deviance_explained": dev_explained,
             "r_sq_adj": r_sq_adj,
             "n_samples": n_obs,
-            "GCV": (n_obs * rss) / (gcv_denom**2) if gcv_denom > 0.0 else float(np.inf),
+            "GCV": _gcv_score(n_obs, rss, edof, gamma),
             "log_weights_sum": log_w_sum,
             "offset": offset_vec.copy(),
             "constant_response": constant_response,
@@ -751,12 +745,7 @@ class GAMCore(_GAMBase):
                 r_diff = qty - R @ coef
                 rss = max(0.0, ss_orth + float(np.dot(r_diff, r_diff)))
 
-                gcv_denom = n_obs - gamma * edf
-                gcv = (
-                    (n_obs * rss) / (gcv_denom**2)
-                    if gcv_denom > 0.0
-                    else float(np.inf)
-                )
+                gcv = _gcv_score(n_obs, rss, edf, gamma)
                 if gcv < best_gcv_k:
                     best_gcv_k = gcv
                     best_l_idx = l_idx

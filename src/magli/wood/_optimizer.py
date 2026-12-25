@@ -8,7 +8,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from scipy import linalg, optimize
 
-from .._base import _fit_summary_stats, _normalize_wood_method, _qr_compress, _validate_scale
+from .._base import (
+    _fit_summary_stats,
+    _gcv_score,
+    _is_constant_response,
+    _normalize_wood_method,
+    _qr_compress,
+    _validate_scale,
+)
 from ._tests import wood_re_test, wood_test_stat
 
 def _edf2_per_coef(
@@ -996,15 +1003,7 @@ def _assess_fit_degeneracy(
 ) -> Tuple[bool, bool, bool, float]:
     """Detect constant response, zero scale, saturation, and rank/collinearity issues."""
     eps = np.finfo(float).eps
-    active_mask = weights > 0 if weights is not None else np.ones(n, dtype=bool)
-    y_active = y_work[active_mask]
-    if y_active.size:
-        y_max = float(np.max(np.abs(y_active)))
-        constant_response = bool(
-            np.ptp(y_active) <= eps * max(y_max, np.finfo(float).tiny)
-        )
-    else:
-        constant_response = False
+    constant_response = _is_constant_response(y_work, weights)
     w_ref = weights if weights is not None else np.ones_like(y_work)
     y_scale_sum = float(np.sum(w_ref * y_work**2))
     zero_scale_floor = 100.0 * eps**2
@@ -1381,12 +1380,12 @@ def fit_wood_engine(
                 edf_per_term = [
                     float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices
                 ]
-                if constant_response:
-                    f_stat_per_term = [0.0] * len(coef_slices)
-                    p_values_per_term = [1.0] * len(coef_slices)
-                else:
+                if is_saturated:
                     f_stat_per_term = [float("nan")] * len(coef_slices)
                     p_values_per_term = [float("nan")] * len(coef_slices)
+                else:
+                    f_stat_per_term = [0.0] * len(coef_slices)
+                    p_values_per_term = [1.0] * len(coef_slices)
                 ref_df_per_term = [0.0] * len(coef_slices)
             else:
                 df2_test = -1.0 if known_scale is not None else max(n_obs - total_edf, 1.0)
@@ -1405,41 +1404,31 @@ def fit_wood_engine(
     )
     best_sp_out = [s * w_scale for s in best_sp]
 
-    if zero_scale:
-        scale_out = 0.0
-        Vp = np.zeros_like(Vp)
-        Ve = np.zeros_like(Ve)
-        se = np.zeros_like(se)
-        if vc_cov is not None:
-            vc_cov = np.zeros_like(vc_cov)
-    elif is_saturated:
+    if is_saturated:
         scale_out = float("nan")
         Vp = np.full_like(Vp, np.nan)
         Ve = np.full_like(Ve, np.nan)
         se = np.full_like(se, np.nan)
         if vc_cov is not None:
             vc_cov = np.full_like(vc_cov, np.nan)
+    elif zero_scale:
+        scale_out = 0.0
+        Vp = np.zeros_like(Vp)
+        Ve = np.zeros_like(Ve)
+        se = np.zeros_like(se)
+        if vc_cov is not None:
+            vc_cov = np.zeros_like(vc_cov)
     else:
         scale_out = scale_val * w_scale
 
     if reported_method in ("REML", "ML"):
         score_out = best_score
-        gcv_denom = n_obs - gamma * total_edf
-        gcv_score = (
-            (n_obs * best_rss_out) / (gcv_denom**2)
-            if gcv_denom > 0.0
-            else float(np.inf)
-        )
+        gcv_score = _gcv_score(n_obs, best_rss_out, total_edf, gamma)
     elif reported_method == "UBRE":
         score_out = best_score * w_scale
         gcv_score = score_out
     else:
-        gcv_denom = n_obs - gamma * total_edf
-        score_out = (
-            (n_obs * best_rss_out) / (gcv_denom**2)
-            if gcv_denom > 0.0
-            else float(np.inf)
-        )
+        score_out = _gcv_score(n_obs, best_rss_out, total_edf, gamma)
         gcv_score = score_out
     if constant_response and known_scale is None:
         score_out = 0.0

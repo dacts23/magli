@@ -1,17 +1,17 @@
 # Graph Report - magli  (2026-12-25)
 
 ## Corpus Check
-- 68 files · ~187,814 words
+- 69 files · ~190,700 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 10 file(s) not represented in the graph (top: (none) 4, .ipynb 3, .css 2)
 
 ## Summary
-- 1215 nodes · 2903 edges · 62 communities (34 shown, 28 thin omitted)
-- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 101 edges (avg confidence: 0.87)
+- 1243 nodes · 2972 edges · 55 communities (35 shown, 20 thin omitted)
+- Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 103 edges (avg confidence: 0.87)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `1cbc64cd`
+- Built from commit: `99e5c073`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -23,6 +23,7 @@
 - _GAMBase
 - eilers/_terms.py
 - eilers/__init__.py
+- eilers/_gam.py
 - PyPI Release Workflow
 - parse_formula
 - steps
@@ -33,56 +34,49 @@
 - pytest
 - app.mjs
 - _smooths.py
-- _require_int
+- GAMCore
 - Section-by-Section Guide
 - Identifiability & Sum-to-Zero Constraints
 - Wood Basis Functions Catalog
 - Generalized Additive Models (GAMs)
 - GAMCore
 - magli: Generalized Additive Models (GAMs) in Python
-- ndarray
 - Quickstart Documentation
 - 2D Tensor Interaction Surface Visualization
 - magli Root Package Overview
-- b_spline_basis
-- _dependent_smooth_columns
+- _validate_scale
+- _missing_mask
 - Review Focus
-- 14_wood_basis_decomposition_plots.py
+- test_pandas_na_and_missing_predict_vs_mgcv
 - test_wood_bases.py
 - SKILL.md
 - Interactive Learning Dashboard and Documentation Design
-- test_mgcv_harness.py
-- _qr_compress
-- parametrize
-- eilers/_gam.py
+- _liu2
+- wood/_terms.py
+- ndarray
+- ._fit_internal
 - Unified Dispatch API (GAM / LinGAM / GAMCore)
 - GAMCore Additive Term Decomposition Plot
 - test_ponytail_audit2_fixes_vs_mgcv
-- test_smoothcon_basis_and_penalty_vs_r
+- test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch
 - test_item44_ml_and_known_scale_ubre_vs_mgcv
-- wood/__init__.py
-- ndarray
-- test_summary_inference_vs_r
+- ArrayLike
 - _optimize_wood_rho
 - numpy
-- test_audit13_wood_fixes
-- test_fixed_sp_vs_r
+- fit_wood_engine
 - ._check_fitted
 - _psum_chisq
-- _SplineTerm
 - LinGAM
-- test_tensor_product_vs_r
-- test_tensor_interaction_ti_vs_r
 - _const
 
 ## God Nodes (most connected - your core abstractions)
-1. `_GAMBase` - 66 edges
-2. `run_r()` - 58 edges
+1. `_GAMBase` - 63 edges
+2. `run_r()` - 60 edges
 3. `run_r_gam()` - 35 edges
 4. `escapeHtml()` - 27 edges
 5. `mountVisual()` - 27 edges
 6. `_require_int()` - 27 edges
-7. `fit_wood_engine()` - 26 edges
+7. `fit_wood_engine()` - 27 edges
 8. `build_smooth_basis()` - 25 edges
 9. `GAMCore` - 23 edges
 10. `plot_gamcore_decomposition()` - 22 edges
@@ -96,7 +90,7 @@
   docs/math/wood.rst → src/magli/wood/_lingam.py
 - `test_ts_shrinks_null_space()` --calls--> `build_tp_basis()`  [INFERRED]
   tests/test_wood_bases.py → src/magli/wood/_smooths.py
-- `test_audit7_validation_check_and_plots()` --calls--> `_expand_per_axis()`  [INFERRED]
+- `test_audit11_edge_case_validation()` --calls--> `_require_nonneg_float()`  [INFERRED]
   tests/test_api_parity.py → src/magli/_base.py
 
 ## Import Cycles
@@ -106,15 +100,15 @@
 - **Eilers & Marx P-Spline System** — docs_math_eilers_psplines, docs_math_eilers_difference_penalty, docs_math_eilers_shape_constraints, docs_static_images_eilers_bspline_decomposition [INFERRED 0.85]
 - **Wood Penalized Regression Spline System** — docs_math_wood_penalized_regression_splines, docs_math_wood_basis_zoo, docs_math_wood_reml, src_magli_wood_lingam_lingam [INFERRED 0.85]
 
-## Communities (62 total, 28 thin omitted)
+## Communities (55 total, 20 thin omitted)
 
 ### Community 0 - "pytest"
 Cohesion: 0.05
-Nodes (28): test_adversarial_and_edge_cases(), test_eilers_multiterm_weights_intervals_orders_vs_pygam(), test_eilers_untested_combinations_vs_pygam(), test_wood_advanced_combinations_vs_r(), test_wood_large_n_and_custom_knots_vs_r(), test_wood_oos_and_extrapolation_vs_r(), test_wood_spline_order_te_advanced_and_terms_vs_r(), test_wood_ti_all_bases_and_oos_vs_r() (+20 more)
+Nodes (31): mgcv_info(), test_adversarial_and_edge_cases(), test_eilers_multiterm_weights_intervals_orders_vs_pygam(), test_eilers_untested_combinations_vs_pygam(), test_wood_advanced_combinations_vs_r(), test_wood_large_n_and_custom_knots_vs_r(), test_wood_oos_and_extrapolation_vs_r(), test_wood_spline_order_te_advanced_and_terms_vs_r() (+23 more)
 
 ### Community 1 - "generate_dashboard_data.py"
-Cohesion: 0.08
-Nodes (21): _bsplines(), _dataset(), _diagnostics(), _eilers(), _foundations(), generate_all(), main(), _prediction_state() (+13 more)
+Cohesion: 0.05
+Nodes (27): _bsplines(), _dataset(), _diagnostics(), _eilers(), _foundations(), generate_all(), main(), _prediction_state() (+19 more)
 
 ### Community 3 - "plot_gamcore_decomposition"
 Cohesion: 0.18
@@ -125,12 +119,16 @@ Cohesion: 0.07
 Nodes (30): runs-on, steps, concurrency, cancel-in-progress, group, environment, needs, runs-on (+22 more)
 
 ### Community 6 - "eilers/_terms.py"
-Cohesion: 0.15
-Nodes (5): circular_second_diff_penalty(), ridge_penalty(), second_diff_penalty(), shape_constraint_penalty(), _TensorTerm
+Cohesion: 0.09
+Nodes (8): _khatri_rao(), _kron_blocks(), _kron_sum(), b_spline_basis(), circular_second_diff_penalty(), ridge_penalty(), second_diff_penalty(), shape_constraint_penalty()
 
 ### Community 7 - "eilers/__init__.py"
+Cohesion: 0.06
+Nodes (5): wood_test_function(), wood_test_function(), _pirls_factors(), solve_pirls(), test_solve_pirls_direct()
+
+### Community 8 - "eilers/_gam.py"
 Cohesion: 0.08
-Nodes (3): wood_test_function(), _pirls_factors(), solve_pirls()
+Nodes (14): Shape Constraints API, Discrete Difference Penalty Matrix, Asymmetric Difference Penalty for Shape Constraints, Shape Constraints Showcase, _active_x(), _precompute_k(), _precompute_penalty_bases(), _set_lams_from_combo() (+6 more)
 
 ### Community 9 - "PyPI Release Workflow"
 Cohesion: 0.11
@@ -145,36 +143,32 @@ Cohesion: 0.09
 Nodes (25): runs-on, steps, MPLBACKEND, jobs, docs, test, python-version, name (+17 more)
 
 ### Community 12 - "_optimizer.py"
-Cohesion: 0.13
-Nodes (15): _fit_summary_stats(), _assess_fit_degeneracy(), _compute_outer_inference(), _edf2_per_coef(), _eigh_pinv_solve(), _eval_wood_criterion(), fit_wood_engine(), _gcv_score_and_grad() (+7 more)
+Cohesion: 0.18
+Nodes (9): _compute_outer_inference(), _edf2_per_coef(), _eigh_pinv_solve(), _eval_wood_criterion(), _ml_range_logdet_and_inv(), _overlap_log_det_and_grad(), _reml_score_and_grad(), _solve_penalized_system() (+1 more)
 
 ### Community 13 - "_diagnostics.py"
-Cohesion: 0.12
-Nodes (9): _validate_scale(), _validate_y(), check_basis_dim(), compare_anova(), concurvity(), _concurvity_measures(), _ConcurvityResult, _single_model_anova_result() (+1 more)
+Cohesion: 0.15
+Nodes (6): check_basis_dim(), concurvity(), _concurvity_measures(), _ConcurvityResult, _format_optimizer_diag(), _term_contribution_without_by()
 
 ### Community 14 - "test_eilers_features.py"
 Cohesion: 0.05
 Nodes (21): test_audit12_eilers_gridsearch_fallback_and_dedup(), test_audit13_eilers_constrained_gridsearch_fallback(), test_audit5_eilers_no_intercept_constraints_and_compact_qr_tests(), test_audit_fixes_edf_aliases_njobs_and_periodic_inf(), test_bspline_linear_extrapolation(), test_deviance_explained_accuracy(), test_directional_shape_constraints_enforced(), test_eilers_audit2_2d_lam_pinning() (+13 more)
 
 ### Community 15 - "_base.py"
-Cohesion: 0.10
-Nodes (11): _iter_1d(), _kron_blocks(), _kron_sum(), _missing_mask(), _pop_alias(), _require_nonneg_float(), _resolve_lingam_params(), _validate_weights() (+3 more)
+Cohesion: 0.12
+Nodes (8): _iter_1d(), _resolve_lingam_params(), _validate_scale(), _validate_xyw(), _validate_y(), compare_anova(), _single_model_anova_result(), plot_lingam_decomposition()
 
 ### Community 16 - "pytest"
 Cohesion: 0.04
-Nodes (27): Observation Weights for Outlier Handling, plot_fit(), sigmoid(), _concrete_demo(), run_comparison(), test_3d_predict_lam_reset_gamma_validation_and_docstrings(), test_audit12_plotting_categories_and_validation(), test_audit2_input_formula_and_zero_weight_validation() (+19 more)
+Nodes (28): Observation Weights for Outlier Handling, plot_fit(), sigmoid(), _concrete_demo(), run_comparison(), test_3d_predict_lam_reset_gamma_validation_and_docstrings(), test_audit11_edge_case_validation(), test_audit12_plotting_categories_and_validation() (+20 more)
 
 ### Community 17 - "app.mjs"
 Cohesion: 0.06
 Nodes (71): bindLesson(), browserProgress(), checksMarkup(), guideCache, GUIDES, hasGuide(), homeMarkup(), isNonEmptyString() (+63 more)
 
 ### Community 18 - "_smooths.py"
-Cohesion: 0.09
-Nodes (23): build_bs_basis(), build_cc_basis(), build_cp_basis(), build_cr_basis(), build_ps_basis(), build_smooth_basis(), build_tp_basis(), _c_spline_des() (+15 more)
-
-### Community 19 - "_require_int"
-Cohesion: 0.14
-Nodes (7): _expand_per_axis(), _normalize_wood_method(), _require_bool(), _require_int(), _default_spline_m_1d(), _parse_wood_sp(), _validate_by()
+Cohesion: 0.06
+Nodes (30): absorb_sum_to_zero_constraint(), build_bs_basis(), build_cc_basis(), build_cp_basis(), build_cr_basis(), build_ps_basis(), build_smooth_basis(), build_tp_basis() (+22 more)
 
 ### Community 20 - "Section-by-Section Guide"
 Cohesion: 0.09
@@ -184,13 +178,21 @@ Nodes (20): Example 10: Engineering Case Study README, How to Adapt This for You
 Cohesion: 0.50
 Nodes (4): Generalized Additive Models (GAMs), Penalized Splines & Regularization, Regularization Penalty Lambda Effect, Why GAMs: The Interpretability-Flexibility Sweet Spot
 
+### Community 24 - "GAMCore"
+Cohesion: 0.12
+Nodes (10): _assemble_penalty_from_bases(), _chol_edf(), _chol_solve_guarded(), _constrained_converged(), GAMCore, _eval_k_combo(), _init_constrained_coef(), _solve_constrained() (+2 more)
+
 ### Community 25 - "magli: Generalized Additive Models (GAMs) in Python"
 Cohesion: 0.12
 Nodes (15): 1. Wood (2011) Engine (Automatic REML Smoothing), 2. Eilers & Marx (1996) Engine (B-Splines & Constraints), Backend Guides, Documentation, Formula Syntax, [→ https://dacts23.github.io/magli/](https://dacts23.github.io/magli/), Installation, Interactive Tutorials & Demo Scripts (+7 more)
 
-### Community 26 - "ndarray"
-Cohesion: 0.12
-Nodes (6): _precompute_k(), _set_lams_from_combo(), _FactorTerm, instantiate_terms(), _LinearTerm, _Term
+### Community 30 - "_validate_scale"
+Cohesion: 0.21
+Nodes (4): build_summary_dict(), _recompute_smooth_tests_for_dispersion(), _render_summary(), _term_rows()
+
+### Community 31 - "_missing_mask"
+Cohesion: 0.33
+Nodes (3): _is_missing_scalar(), _is_na_sentinel(), _missing_mask()
 
 ### Community 32 - "Review Focus"
 Cohesion: 0.20
@@ -198,31 +200,27 @@ Nodes (9): Global Constraints, Interactive Learning Dashboard Implementation Pla
 
 ### Community 34 - "test_wood_bases.py"
 Cohesion: 0.05
-Nodes (19): test_audit12_wood_fixes(), test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch(), test_audit7_pair_m_and_re_min_k(), test_audit_cc_boundary_knots_and_nan_solver(), test_cs_canonical_null_space_shrinkage(), test_engine_drops_stale_aic_keys(), test_gcv_method(), test_m_option_validated_and_coerced() (+11 more)
+Nodes (20): test_all_univariate_bases(), test_audit12_wood_fixes(), test_audit7_pair_m_and_re_min_k(), test_audit_cc_boundary_knots_and_nan_solver(), test_cs_canonical_null_space_shrinkage(), test_cyclic_bases_reject_small_k(), test_gcv_method(), test_m_option_validated_and_coerced() (+12 more)
 
 ### Community 36 - "Interactive Learning Dashboard and Documentation Design"
 Cohesion: 0.22
 Nodes (8): Approaches, Architecture, Documentation changes, Goals, Intent, Interactive Learning Dashboard and Documentation Design, Non-goals and anti-goals, Verification
 
-### Community 37 - "test_mgcv_harness.py"
-Cohesion: 0.33
-Nodes (4): mgcv_info(), test_mgcv_info_records_versions(), test_run_r_raw_exposes_warnings_and_errors(), test_run_r_roundtrips_payload_and_matches_fixed_sp_fit()
+### Community 38 - "wood/_terms.py"
+Cohesion: 0.07
+Nodes (17): _expand_per_axis(), _normalize_wood_method(), _pop_alias(), _require_bool(), _require_int(), _require_nonneg_float(), apply_side_constraints(), _augment_smooth_matrix() (+9 more)
 
-### Community 39 - "parametrize"
-Cohesion: 0.29
-Nodes (3): test_all_univariate_bases(), test_cyclic_bases_reject_small_k(), test_nan_prediction_propagates_for_bspline_bases()
+### Community 40 - "._fit_internal"
+Cohesion: 0.22
+Nodes (4): _fit_summary_stats(), _gcv_score(), _is_constant_response(), _qr_compress()
 
-### Community 40 - "eilers/_gam.py"
-Cohesion: 0.20
-Nodes (10): _assemble_penalty_from_bases(), _chol_edf(), _chol_solve_guarded(), _constrained_converged(), _eval_k_combo(), _init_constrained_coef(), _precompute_penalty_bases(), _solve_constrained() (+2 more)
+### Community 43 - "test_ponytail_audit2_fixes_vs_mgcv"
+Cohesion: 0.40
+Nodes (3): test_ponytail_audit14_fixes_vs_mgcv(), test_ponytail_audit2_fixes_vs_mgcv(), _is_nan()
 
 ### Community 45 - "test_item44_ml_and_known_scale_ubre_vs_mgcv"
 Cohesion: 1.00
 Nodes (3): test_item44_ml_and_known_scale_ubre_vs_mgcv(), _cmp(), _perm_mgcv()
-
-### Community 46 - "wood/__init__.py"
-Cohesion: 0.10
-Nodes (13): _khatri_rao(), absorb_sum_to_zero_constraint(), rescale_penalty(), _append_select_null_penalty(), apply_side_constraints(), _augment_smooth_matrix(), _by_allows_constraint(), _cached_columns() (+5 more)
 
 ### Community 49 - "_optimize_wood_rho"
 Cohesion: 0.25
@@ -230,39 +228,39 @@ Nodes (5): _eval(), _init_rho(), _optimize_wood_rho(), _eval_opt(), test_wood_au
 
 ### Community 50 - "numpy"
 Cohesion: 0.07
-Nodes (58): run_r(), test_accessors_diagnostics_and_sp_vcov_vs_mgcv(), test_accessors_zero_weights_and_eilers_vs_mgcv(), test_anova_response_identity_negative_f_and_options_vs_mgcv(), test_by_negative_random_and_zero_extension(), test_cc_two_boundary_knots_match_mgcv(), test_cc_unordered_boundary_knots_sorted_like_mgcv(), test_check_multidim_by_gradient_overlap_vs_mgcv() (+50 more)
+Nodes (59): run_r(), test_run_r_roundtrips_payload_and_matches_fixed_sp_fit(), test_accessors_diagnostics_and_sp_vcov_vs_mgcv(), test_accessors_zero_weights_and_eilers_vs_mgcv(), test_anova_response_identity_negative_f_and_options_vs_mgcv(), test_by_negative_random_and_zero_extension(), test_cc_two_boundary_knots_match_mgcv(), test_cc_unordered_boundary_knots_sorted_like_mgcv() (+51 more)
+
+### Community 51 - "fit_wood_engine"
+Cohesion: 0.14
+Nodes (8): _assess_fit_degeneracy(), fit_wood_engine(), _gcv_score_and_grad(), _setup_penalties(), test_audit13_wood_fixes(), test_audit6_overlap_scale_and_optimizer_helpers(), test_engine_drops_stale_aic_keys(), test_audit10_fixes_vs_r()
 
 ### Community 55 - "_psum_chisq"
 Cohesion: 0.14
-Nodes (12): _compute_term_tests(), _liu2(), _mroot_t(), _psum_chisq(), amp_cos(), amp_sin(), parts(), _tail_r() (+4 more)
-
-### Community 57 - "_SplineTerm"
-Cohesion: 0.20
-Nodes (5): Shape Constraints API, Discrete Difference Penalty Matrix, Asymmetric Difference Penalty for Shape Constraints, Shape Constraints Showcase, _SplineTerm
+Nodes (11): _compute_term_tests(), _mroot_t(), _psum_chisq(), amp_cos(), amp_sin(), parts(), _tail_r(), wood_re_test() (+3 more)
 
 ### Community 58 - "LinGAM"
-Cohesion: 0.05
-Nodes (12): Smoothing Parameter Tuning & Grid Search, Eilers & Marx P-Splines, Simon Wood Penalized Regression Splines, Restricted Maximum Likelihood (REML) Criterion, LinGAM Diagnostics 4-Panel Plot, Eilers B-Spline Basis & P-Spline Decomposition, GCV Curve and Effective Degrees of Freedom (EDF), _check_univariate_x() (+4 more)
+Cohesion: 0.07
+Nodes (10): Smoothing Parameter Tuning & Grid Search, Eilers & Marx P-Splines, Simon Wood Penalized Regression Splines, Restricted Maximum Likelihood (REML) Criterion, LinGAM Diagnostics 4-Panel Plot, Eilers B-Spline Basis & P-Spline Decomposition, GCV Curve and Effective Degrees of Freedom (EDF), _check_univariate_x() (+2 more)
 
 ## Knowledge Gaps
-- **19 isolated node(s):** `magli`, `Identifiability Constraints (Sum-to-Zero)`, `Wood Basis Zoo (cr, cs, tp, ps, te, ti)`, `magli Quickstart Workflows`, `Unified Dispatch API (GAM / LinGAM / GAMCore)` (+14 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 487 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
-- **28 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **19 isolated node(s):** `magli`, `Identifiability Constraints (Sum-to-Zero)`, `Wood Basis Zoo (cr, cs, tp, ps, te, ti)`, `Discrete Difference Penalty Matrix`, `magli Quickstart Workflows` (+14 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 502 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **20 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `_GAMBase` connect `_GAMBase` to `Any`, `.aic`, `eilers/_gam.py`, `wood/__init__.py`, `ndarray`, `_base.py`, `.partial_dependence`, `._check_fitted`, `GAMCore`, `LinGAM`?**
-  _High betweenness centrality (0.137) - this node is a cross-community bridge._
+- **Why does `_GAMBase` connect `_GAMBase` to `.fit`, `LinGAM`, `ndarray`, `eilers/_gam.py`, `ArrayLike`, `_base.py`, `GAMCore`, `.partial_dependence`, `._check_fitted`, `GAMCore`, `.aic`?**
+  _High betweenness centrality (0.122) - this node is a cross-community bridge._
 - **What connects `magli`, `Identifiability Constraints (Sum-to-Zero)`, `Wood Basis Zoo (cr, cs, tp, ps, te, ti)` to the rest of the system?**
   _19 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `pytest` be split into smaller, more focused modules?**
-  _Cohesion score 0.052429667519181586 - nodes in this community are weakly interconnected._
-- **Why does `Scripts` connect `Section-by-Section Guide` to `Any`?**
-  _High betweenness centrality (0.030) - this node is a cross-community bridge._
+  _Cohesion score 0.049872122762148335 - nodes in this community are weakly interconnected._
+- **Why does `GAMCore` connect `GAMCore` to `.fit`, `_GAMBase`, `wood/_terms.py`, `eilers/__init__.py`, `eilers/_gam.py`, `._fit_internal`, `_base.py`, `LinGAM`?**
+  _High betweenness centrality (0.040) - this node is a cross-community bridge._
 - **Should `generate_dashboard_data.py` be split into smaller, more focused modules?**
-  _Cohesion score 0.08181818181818182 - nodes in this community are weakly interconnected._
-- **Should `Any` be split into smaller, more focused modules?**
-  _Cohesion score 0.09333333333333334 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.05499735589635114 - nodes in this community are weakly interconnected._
+- **Why does `magli: Generalized Additive Models (GAMs) in Python` connect `magli: Generalized Additive Models (GAMs) in Python` to `._check_fitted`?**
+  _High betweenness centrality (0.026) - this node is a cross-community bridge._
 - **Should `GitHub Pages CI/CD Workflow` be split into smaller, more focused modules?**
   _Cohesion score 0.06881720430107527 - nodes in this community are weakly interconnected._

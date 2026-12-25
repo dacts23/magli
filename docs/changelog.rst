@@ -1,6 +1,21 @@
 Changelog
 =========
 
+Version 2.4.5
+-------------
+*Released 2026-12-25*
+
+* **Audit Fixes & R ``mgcv`` Parity**:
+  - Fixed ``predict(..., type="lpmatrix", exclude=...)`` and ``model_matrix(..., exclude=...)`` to zero out excluded term columns (matching ``response`` predictions and R ``mgcv``).
+  - Fixed ``wood_test_stat()`` and multi-column ``_param_term_row()`` (``freq=True``) on bit-exact zero-RSS fits (``V == 0``) to return ``(inf, 0.0, rank)`` instead of ``F=0, p=1`` / ``NaN``.
+  - Fixed constant-response parametric inference (``l()``, ``f()``) in both Wood and Eilers to report ``p=1.0`` for non-intercept terms (while keeping ``(Intercept)`` significant), and checked ``is_saturated`` before ``constant_response`` / ``zero_scale`` so saturated Wood models return ``NaN`` for ``scale``, ``Vp``, ``Ve``, ``se``, intervals, and term tests (matching Eilers and R ``mgcv``).
+  - Fixed ``select=True`` with fixed ``sp`` on zero-null-space bases (``cc``, ``cp``, ``cs``, ``ts``, ``re``, full-rank ``te()``/``ti()``, low-penalty ``m``, constant/varying ``by=``, and partial-zero ``te()``), matching R ``mgcv`` penalty counts and raising ``ValueError`` instead of silently dropping extra ``sp``.
+  - Added zero-dependency ``NAType``/``NaTType`` (``pd.NA`` / ``pd.NaT``) support in ``_missing_mask()``, ``_validate_xyw()``, ``_reshape_x()``, ``_FactorTerm.build_columns()``, and ``predict_smooth_basis()`` (``bs='re'``) so pandas nullable ``StringDtype``/``Float64`` DataFrames work cleanly in ``fit()`` and ``predict(..., na_action="pass"|"omit")``.
+* **Cleanup**:
+  - Extracted summary-table building/rendering from ``_base.py`` into ``src/magli/_summary.py``, shared ``_is_constant_response()`` and ``_gcv_score()`` helpers across both backends, split ``_format_optimizer_diag()`` out of ``check_basis_dim()``, and deduplicated ``exclude=`` column zeroing in ``predict()``.
+* **Tests**:
+  - Added ``test_ponytail_audit14_fixes_vs_mgcv`` and ``test_pandas_na_and_missing_predict_vs_mgcv`` in ``tests/test_wood_parity_roadmap.py`` verifying numerical parity against R ``mgcv``.
+
 Version 2.4.4
 -------------
 *Released 2026-12-25*

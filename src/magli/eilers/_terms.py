@@ -251,15 +251,18 @@ class _FactorTerm(_Term):
             self.compile(x)
         col = np.asarray(x[:, self.feature]).ravel()
         missing = _missing_mask(col)
-        B = (col[:, None] == self._levels[None, :]).astype(float)
-        unseen = ~missing & ~np.any(B > 0.0, axis=1)
-        if np.any(unseen):
-            vals = ", ".join(sorted({repr(v) for v in col[unseen]}))
-            raise ValueError(
-                f"Unseen level(s) {vals} for factor feature {self.feature}; "
-                f"training levels: {list(self._levels)}"
-            )
-        B[missing, :] = np.nan
+        B = np.full((len(col), len(self._levels)), np.nan, dtype=float)
+        valid = ~missing
+        if np.any(valid):
+            B_val = (col[valid, None] == self._levels[None, :]).astype(float)
+            unseen = ~np.any(B_val > 0.0, axis=1)
+            if np.any(unseen):
+                vals = ", ".join(sorted({repr(v) for v in col[valid][unseen]}))
+                raise ValueError(
+                    f"Unseen level(s) {vals} for factor feature {self.feature}; "
+                    f"training levels: {list(self._levels)}"
+                )
+            B[valid, :] = B_val
         return B[:, 1:] if (self.coding == 'dummy' and not self.full_levels) else B
 
     def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:

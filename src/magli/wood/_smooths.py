@@ -680,16 +680,19 @@ def predict_smooth_basis(x: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
     if bs == "re":
         x_re = np.asarray(x).ravel()
         missing = _missing_mask(x_re)
-        B = (x_re[:, None] == meta["levels"][None, :]).astype(float)
-        unseen = ~missing & ~np.any(B > 0.0, axis=1)
-        if np.any(unseen):
-            vals = ", ".join(sorted({repr(v) for v in x_re[unseen]}))
-            warnings.warn(
-                f"Unseen level(s) {vals} for random effect; using zero contribution.",
-                UserWarning,
-                stacklevel=2,
-            )
-        B[missing, :] = np.nan
+        B = np.full((len(x_re), len(meta["levels"])), np.nan, dtype=float)
+        valid = ~missing
+        if np.any(valid):
+            B_val = (x_re[valid, None] == meta["levels"][None, :]).astype(float)
+            unseen = ~np.any(B_val > 0.0, axis=1)
+            if np.any(unseen):
+                vals = ", ".join(sorted({repr(v) for v in x_re[valid][unseen]}))
+                warnings.warn(
+                    f"Unseen level(s) {vals} for random effect; using zero contribution.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+            B[valid, :] = B_val
         return B
     x = np.asarray(x, dtype=float).ravel()
     if bs in ("tp", "ts"):
