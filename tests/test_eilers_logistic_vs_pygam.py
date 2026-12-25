@@ -132,6 +132,37 @@ def test_logistic_gam_fit_matches_pygam_fixed_lam():
     np.testing.assert_allclose(model.fitted(), pg.predict_mu(x), rtol=1e-4, atol=1e-8)
 
 
+def test_logistic_gridsearch_matches_pygam():
+    pygam = pytest.importorskip("pygam")
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 200)
+    y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x))).astype(float)
+    grid = np.logspace(-2, 2, 9)
+
+    model = eilers.LogisticGAM(n_splines=10).gridsearch(x, y, lam=grid)
+    pg = pygam.LogisticGAM(pygam.s(0, n_splines=10)).gridsearch(
+        x, y, lam=grid, progress=False
+    )
+
+    np.testing.assert_array_equal(model.lam, pg.lam)
+    np.testing.assert_allclose(model.coef_, pg.coef_, rtol=1e-3)
+
+
+def test_logistic_gridsearch_ubre_value():
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 200)
+    y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x))).astype(float)
+    gamma = 1.4
+
+    model = eilers.LogisticGAM(n_splines=10).gridsearch(
+        x, y, lam=np.logspace(-2, 2, 9), gamma=gamma
+    )
+
+    n = len(y)
+    expected = model.deviance() / n - 1.0 + 2.0 * gamma * model.edf_ / n
+    np.testing.assert_allclose(model.statistics_["UBRE"], expected, rtol=1e-12, atol=1e-12)
+
+
 def test_logistic_gam_multiterm_weights_offset():
     rng = np.random.default_rng(11)
     n = 160

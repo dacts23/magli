@@ -31,6 +31,7 @@ from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ..wood._tests import wood_test_stat
 from ._family_fit import _fit_family
+from ._gridsearch import run_eilers_gridsearch
 from ._solver import _pirls_factors
 from ._terms import (
     _FactorTerm,
@@ -696,6 +697,20 @@ class GAMCore(_GAMBase):
         offset: Optional[ArrayLike] = None,
         fit_cols: Optional[List[Any]] = None,
     ) -> "GAMCore":
+        if not self._fam.is_gaussian_identity:
+            return run_eilers_gridsearch(
+                self,
+                x,
+                y,
+                lam=lam,
+                n_splines=n_splines,
+                gamma=gamma,
+                search_terms=search_terms,
+                n_jobs=n_jobs,
+                weights=weights,
+                offset=offset,
+                fit_cols=fit_cols,
+            )
         x_compile = _active_x(x, weights)
         all_k_combos, lam_combos = self._build_combos(
             lam, n_splines, search_terms
