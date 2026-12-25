@@ -1,8 +1,7 @@
 """Penalized least-squares, Cholesky, and active-set constrained solvers for Eilers P-splines."""
 
-from __future__ import annotations
-
 import warnings
+from typing import Optional, Tuple
 
 import numpy as np
 from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
@@ -15,7 +14,7 @@ from ._terms import _SplineTerm, _Term
 def _pirls_factors(
     R: np.ndarray,
     P: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute (U1, Vt_d @ U1.T, Vt_d @ Vt_d.T) for precomputed QR factor R and penalty P."""
     eps = np.finfo(float).eps
     # Eigendecompose symmetric P instead of Cholesky so huge lam cannot fail on tiny negative roundoff.
@@ -34,7 +33,7 @@ def solve_pirls(
     X: np.ndarray,
     y: np.ndarray,
     P: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Solve penalized least squares: (X^T X + P) beta = X^T y."""
     Q, R = np.linalg.qr(X)
     U1, B_q, _ = _pirls_factors(R, P)
@@ -159,14 +158,14 @@ def _solve_constrained_grid(
 def solve_pirls_family(
     X: np.ndarray,
     y: np.ndarray,
-    weights: np.ndarray | None,
-    offset: np.ndarray | None,
+    weights: Optional[np.ndarray],
+    offset: Optional[np.ndarray],
     P: np.ndarray,
     family: Family,
     terms: list[_Term],
     coef_slices: list[tuple[int, int]],
     fit_intercept: bool,
-    beta_init: np.ndarray | None = None,
+    beta_init: Optional[np.ndarray] = None,
     max_iter: int = 100,
     tol: float = 1e-10,
 ) -> dict:
@@ -191,13 +190,11 @@ def solve_pirls_family(
     if beta_init is None:
         mu = family.init_mu(y, w)
         eta = np.clip(family.link.link(mu), -50.0, 50.0)
-        mu = family.link.link_inv(eta)
-        coef = np.zeros(X.shape[1], dtype=float)
-        deviance = family.deviance(y, mu, w)
-        objective = np.inf
+        active = w > 0.0
+        coef = np.linalg.lstsq(X[active], (eta - off)[active], rcond=None)[0]
     else:
         coef = np.asarray(beta_init, dtype=float).copy()
-        eta, mu, deviance, objective = evaluate(coef)
+    eta, mu, deviance, objective = evaluate(coef)
 
     converged = False
     n_iter = 0
@@ -237,9 +234,7 @@ def solve_pirls_family(
             step = 0.5**halving
             trial_coef = coef + step * (coef_new - coef)
             trial_eta, trial_mu, trial_deviance, trial_objective = evaluate(trial_coef)
-            if np.isfinite(trial_objective) and (
-                not np.isfinite(previous_objective) or trial_objective <= previous_objective
-            ):
+            if np.isfinite(trial_objective) and trial_objective <= previous_objective:
                 break
         else:
             # No improving step remains: the current iterate is stationary to machine precision.
