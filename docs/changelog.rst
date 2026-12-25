@@ -1,6 +1,19 @@
 Changelog
 =========
 
+Version 2.5.0
+-------------
+*Released 2026-12-25*
+
+* **Named DataFrame Columns in Formulas**:
+  - ``parse_formula()`` now accepts string column names (including quoted names with spaces such as ``s('gross margin', by=exposure)``) in ``s()``, ``te()``, ``ti()``, ``f()``, ``l()``, ``offset()``, and ``by=`` while rejecting mixed integer/string formulas and empty/whitespace names.
+  - Duck-typed extraction via ``.columns`` (and 1-row ``.index`` Series) with zero new dependencies aligns reordered/extra columns at predict time, rejects missing or duplicate referenced columns, records ``feature_names_in_`` (including ``wood.LinGAM(bs='re').gridsearch()`` on DataFrames), and supports pandas column/grid ``Series`` sweeps in ``partial_dependence()``.
+  - Displays human-readable labels (``s(age)``, ``f(region)mid``, ``l(income)``, ``ti(age,income)``, etc.) across ``summary()``, ``summary_dict()``, ``predict(type='terms'|'lpmatrix')``, ``model_matrix()``, ``concurvity()``, ``check()``, ``anova()``, and ``plot_decomposition()``, with integer-formula labels unchanged and bit-for-bit numerical parity with integer formulas.
+* **Practical ``scikit-learn`` Estimator Compatibility**:
+  - Added ``get_params()``, rollback-safe ``set_params()`` (with alias switching for ``n_splines``/``k`` and ``lam``/``sp``), weighted-:math:`R^2` ``score()``, ``sample_weight=`` alias on ``fit()`` and ``gridsearch()``, ``_estimator_type = 'regressor'``, and lazy ``__sklearn_tags__()`` across ``wood.LinGAM``, ``wood.GAMCore``, ``eilers.LinGAM``, and ``eilers.GAMCore`` for ``clone()``, ``Pipeline``, ``cross_val_score()``, and ``GridSearchCV`` without adding ``scikit-learn`` as a dependency.
+* **Tests & Docs**:
+  - Added ``tests/test_usability_features.py`` covering zero-dependency table/row stubs, ``pandas``, ``scikit-learn``, and R ``mgcv`` numerical parity (``digits=16``), and updated ``README.md`` and ``docs/quickstart.rst``.
+
 Version 2.4.5
 -------------
 *Released 2026-12-25*

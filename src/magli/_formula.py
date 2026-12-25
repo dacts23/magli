@@ -87,6 +87,8 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
         raise ValueError(f"Cannot parse formula '{formula}'.") from exc
 
     result: List[Dict[str, Any]] = []
+    has_int = False
+    has_str = False
     for node in _flatten_plus(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
             raise ValueError(f"Cannot parse term in '{formula}'.")
@@ -117,9 +119,29 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
                 f"'{func_name}()' accepts only 1 positional feature index (got {len(positional)}). "
                 f"Use keyword arguments (e.g. '{func_name}({positional[0]}, k={positional[1]})')."
             )
-        if not all(isinstance(p, int) and not isinstance(p, bool) and p >= 0 for p in positional):
+        for p in positional:
+            if isinstance(p, int) and not isinstance(p, bool) and p >= 0:
+                has_int = True
+            elif isinstance(p, str) and p.strip():
+                has_str = True
+            else:
+                raise ValueError(
+                    f"Feature references in '{func_name}()' must be non-negative integers "
+                    f"or non-empty column names, got {positional!r}."
+                )
+        if "by" in kwargs and kwargs["by"] is not None:
+            by_val = kwargs["by"]
+            if isinstance(by_val, int) and not isinstance(by_val, bool) and by_val >= 0:
+                has_int = True
+            elif isinstance(by_val, str) and by_val.strip():
+                has_str = True
+            elif isinstance(by_val, str):
+                raise ValueError(
+                    f"'by' column name in '{func_name}()' must be a non-empty string."
+                )
+        if has_int and has_str:
             raise ValueError(
-                f"Feature indices in '{func_name}()' must be non-negative integers, got {positional!r}."
+                "Cannot mix integer column indices and string column names in the same formula."
             )
         if func_name == "offset" and kwargs:
             raise ValueError(

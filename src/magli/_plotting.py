@@ -100,7 +100,7 @@ def _plot_category_bars(
         x_lvl[0, feat_idx] = lvl
         if by_idx is not None:
             x_lvl[0, by_idx] = 1.0
-        contribs.append(model.partial_dependence(term_idx, x_lvl)[0])
+        contribs.append(model._partial_dependence_aligned(term_idx, x_lvl)[0])
     ax.bar(
         range(len(contribs)),
         contribs,
@@ -143,7 +143,7 @@ def _plot_tensor_panel(
             if by_idx is not None:
                 x_2d[:, by_idx] = 1.0
             im = ax.pcolormesh(
-                f0, f1, model.partial_dependence(term_idx, x_2d).reshape(ng2d, ng2d),
+                f0, f1, model._partial_dependence_aligned(term_idx, x_2d).reshape(ng2d, ng2d),
                 shading="auto", cmap="RdBu_r",
             )
             plt.colorbar(im, ax=ax, label="Contribution")
@@ -158,7 +158,7 @@ def _plot_tensor_panel(
                 x_sweep[:, cat_idx] = lvl
                 if by_idx is not None:
                     x_sweep[:, by_idx] = 1.0
-                ax.plot(fv, model.partial_dependence(term_idx, x_sweep), lw=1.5, label=str(lvl))
+                ax.plot(fv, model._partial_dependence_aligned(term_idx, x_sweep), lw=1.5, label=str(lvl))
             ax.axhline(0, color="gray", ls="--", lw=0.5)
             ax.set(xlabel=fname_fn(num_idx), ylabel="Contribution")
             if len(unique_lvls) <= 10:
@@ -172,7 +172,7 @@ def _plot_tensor_panel(
             if by_idx is not None:
                 x_2d[:, by_idx] = 1.0
             im = ax.imshow(
-                model.partial_dependence(term_idx, x_2d).reshape(len(u0), len(u1)).T,
+                model._partial_dependence_aligned(term_idx, x_2d).reshape(len(u0), len(u1)).T,
                 origin="lower", aspect="auto", cmap="RdBu_r",
             )
             plt.colorbar(im, ax=ax, label="Contribution")
@@ -195,14 +195,14 @@ def _plot_tensor_panel(
             x_sweep[:, proj_feat] = fv
             if by_idx is not None:
                 x_sweep[:, by_idx] = 1.0
-            ax.plot(fv, model.partial_dependence(term_idx, x_sweep), "C2-", lw=1.5)
+            ax.plot(fv, model._partial_dependence_aligned(term_idx, x_sweep), "C2-", lw=1.5)
             ax.set_xlabel(f"{fname_fn(proj_feat)} (projection)")
         else:
             f0_idx = term.features[0]
             _plot_category_bars(ax, model, term_idx, x_arr, medians, f0_idx, by_idx)
             ax.set_xlabel(f"{fname_fn(f0_idx)} (projection)")
-    feats_str = ",".join(str(f) for f in term.features)
-    by_str = f", by={by_idx}" if by_idx is not None else ""
+    feats_str = ",".join(model._col_name(f) for f in term.features)
+    by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
     kind = getattr(term, "kind", "te")
     title = (
         f"{kind}({feats_str}{by_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
@@ -234,6 +234,8 @@ def plot_gamcore_decomposition(
     plt = _import_pyplot()
     model._check_fitted()
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
+    if feature_names is None and getattr(model, "_uses_named_features", False):
+        feature_names = list(model._bound_columns)
 
     def _fname(idx: int) -> str:
         return feature_names[idx] if feature_names is not None and idx < len(feature_names) else f"x[{idx}]"
@@ -264,7 +266,7 @@ def plot_gamcore_decomposition(
         grid = feat_grids[first_feat]
         x_overall = np.tile(medians, (len(grid), 1))
         x_overall[:, first_feat] = grid
-        y_overall = model.predict(x_overall)
+        y_overall = model._predict_aligned(x_overall)
         sort_idx = np.argsort(x_overall[:, first_feat])
         ax_overall.plot(x_overall[sort_idx, first_feat], y_overall[sort_idx], "C0-", lw=2, label="GAM fit")
         ax_overall.scatter(np.asarray(x_arr[:, first_feat], dtype=float), y_arr, alpha=0.4, color="gray", s=10, label="Data")
@@ -276,7 +278,7 @@ def plot_gamcore_decomposition(
         x_lvls = np.tile(medians, (len(unique_lvls), 1))
         x_lvls[:, first_feat] = unique_lvls
         ax_overall.scatter([lvl_pos[v] for v in np.asarray(x_arr[:, first_feat]).ravel()], y_arr, alpha=0.4, color="gray", s=10, label="Data")
-        ax_overall.plot(range(len(unique_lvls)), model.predict(x_lvls), "C0o-", lw=2, label="GAM fit")
+        ax_overall.plot(range(len(unique_lvls)), model._predict_aligned(x_lvls), "C0o-", lw=2, label="GAM fit")
         ax_overall.set_xticks(range(len(unique_lvls)))
         ax_overall.set_xticklabels(unique_lvls, fontsize=8)
     ax_overall.set(xlabel=_fname(first_feat) if (feature_names or p_predictors > 1) else "x", ylabel="y", title=model._overall_plot_title())
@@ -292,16 +294,17 @@ def plot_gamcore_decomposition(
             by_idx = getattr(term, "by", None)
             if by_idx is not None:
                 x_sweep[:, by_idx] = 1.0
-            by_str = f", by={by_idx}" if by_idx is not None else ""
+            feat_lbl = model._col_name(term.feature)
+            by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
             cons = getattr(term, "constraint", None)
-            ax.plot(fv, model.partial_dependence(i, x_sweep), "C1-", lw=2, label=f"s({term.feature}{by_str})" + (f" [{cons}]" if cons else ""))
+            ax.plot(fv, model._partial_dependence_aligned(i, x_sweep), "C1-", lw=2, label=f"s({feat_lbl}{by_str})" + (f" [{cons}]" if cons else ""))
             if extrap_frac > 0:
                 _shade_extrap(ax, fv, feat_mins[term.feature], feat_maxs[term.feature])
             ax.axhline(0, color="gray", ls="--", lw=0.5)
             if hasattr(term, "n_splines"):
-                title = f"s({term.feature})   K={term.n_splines}, lam={term.lam:.3f}" + (f"  [{cons}]" if cons else "")
+                title = f"s({feat_lbl})   K={term.n_splines}, lam={term.lam:.3f}" + (f"  [{cons}]" if cons else "")
             else:
-                title = f"s({term.feature}{by_str})  k={term.k}, sp={(term.sp[0] if term.sp else 0.0):.3g}"
+                title = f"s({feat_lbl}{by_str})  k={term.k}, sp={(term.sp[0] if term.sp else 0.0):.3g}"
             ax.set(xlabel=_fname(term.feature), ylabel="Contribution", title=title)
             ax.legend(fontsize=7)
         elif "TensorTerm" in tname:
@@ -310,25 +313,27 @@ def plot_gamcore_decomposition(
             )
         elif "FactorTerm" in tname or getattr(term, "bs", None) == "re":
             by_idx = getattr(term, "by", None)
+            feat_lbl = model._col_name(term.feature)
             _plot_category_bars(ax, model, i, x_arr, medians, term.feature, by_idx)
             if getattr(term, "bs", None) == "re":
-                by_str = f", by={by_idx}" if by_idx is not None else ""
-                title = f"s({term.feature}{by_str}, bs='re')"
+                by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
+                title = f"s({feat_lbl}{by_str}, bs='re')"
             elif model._scale_is_var:
-                title = f"f({term.feature})"
+                title = f"f({feat_lbl})"
             else:
-                title = f"f({term.feature})   lam={term.lam:.3f}"
+                title = f"f({feat_lbl})   lam={term.lam:.3f}"
             ax.set(ylabel="Contribution", title=title)
         elif "LinearTerm" in tname:
             fv = feat_grids[term.feature]
             x_sweep = np.tile(medians, (n_grid, 1))
             x_sweep[:, term.feature] = fv
             beta = model.coef_[model._coef_slices[i][0]]
-            ax.plot(fv, model.partial_dependence(i, x_sweep), "C4-", lw=2)
+            feat_lbl = model._col_name(term.feature)
+            ax.plot(fv, model._partial_dependence_aligned(i, x_sweep), "C4-", lw=2)
             if extrap_frac > 0:
                 _shade_extrap(ax, fv, feat_mins[term.feature], feat_maxs[term.feature])
             ax.axhline(0, color="gray", ls="--", lw=0.5)
-            ax.set(xlabel=_fname(term.feature), ylabel="Contribution", title=f"l({term.feature})   beta={beta:.4f}")
+            ax.set(xlabel=_fname(term.feature), ylabel="Contribution", title=f"l({feat_lbl})   beta={beta:.4f}")
 
     fig.suptitle(f"GAMCore Decomposition: {model.formula}", fontsize=12, fontweight="bold")
     return fig, np.array(fig.axes)
@@ -460,7 +465,7 @@ def plot_diagnostics(
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
 
     w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
-    y_fit = model.predict(x_arr, offset=off_arr)
+    y_fit = model._predict_aligned(x_arr, offset=off_arr)
     raw_res = y_arr - y_fit
     residuals = raw_res if w_arr is None else np.sqrt(w_arr) * raw_res
     if w_arr is None:

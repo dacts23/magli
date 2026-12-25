@@ -14,6 +14,7 @@ from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
 from .._base import (
     _GAMBase,
     _active_x,
+    _bind_named_configs,
     _fit_summary_stats,
     _gcv_score,
     _is_constant_response,
@@ -22,6 +23,7 @@ from .._base import (
     _require_bool,
     _require_int,
     _require_nonneg_float,
+    _resolve_weights_arg,
     _validate_xyw,
 )
 from .._formula import parse_formula
@@ -62,6 +64,11 @@ class GAMCore(_GAMBase):
         spline_order: int = 3,
         fit_intercept: bool = True,
     ) -> None:
+        self._init_params = {
+            "formula": formula,
+            "spline_order": spline_order,
+            "fit_intercept": fit_intercept,
+        }
         self.formula = formula
         self.spline_order = _require_int(spline_order, "spline_order")
         if self.spline_order < 1:
@@ -69,10 +76,16 @@ class GAMCore(_GAMBase):
         self.fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
 
         configs = parse_formula(formula)
-        self._offset_features = [
-            int(cfg["features"][0]) for cfg in configs if cfg["type"] == "offset"
+        raw_offset_features = [
+            cfg["features"][0] for cfg in configs if cfg["type"] == "offset"
         ]
         configs = [cfg for cfg in configs if cfg["type"] != "offset"]
+        (
+            self._uses_named_features,
+            self._bound_columns,
+            configs,
+            self._offset_features,
+        ) = _bind_named_configs(configs, raw_offset_features)
         self._terms: List[_Term] = instantiate_terms(configs, self.spline_order)
         self._term_configs = configs
 
@@ -127,7 +140,7 @@ class GAMCore(_GAMBase):
     def _build_training_model_matrix(self) -> np.ndarray:
         return self._hstack_weighted_terms(
             self._terms,
-            self._reshape_x(self._training_x),
+            self._training_x,
             self._training_weights,
             self.fit_intercept,
         )[0]
@@ -138,6 +151,7 @@ class GAMCore(_GAMBase):
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
     ) -> "GAMCore":
         r"""Fit the multi-term P-spline GAM model.
 
@@ -152,16 +166,21 @@ class GAMCore(_GAMBase):
         offset : array_like of shape (n_samples,), optional
             Fixed additive linear-predictor offset; formula ``offset(j)``
             terms are also supported and summed with this vector.
+        sample_weight : array_like of shape (n_samples,), optional
+            Alias for ``weights`` for scikit-learn compatibility.
 
         Returns
         -------
         self : GAMCore
             Fitted model instance.
         """
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        w_in = _resolve_weights_arg(weights, sample_weight)
+        x_raw, fit_cols = self._prepare_fit_x(x)
+        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
         state = self._snapshot_fit_state()
         try:
             self._compile(_active_x(x_arr, w_arr))
+            self._set_feature_names_in(fit_cols)
             self._fit_internal(x_arr, y_arr, weights=w_arr, offset=offset)
         except Exception:
             self._restore_fit_state(state)
@@ -342,6 +361,7 @@ class GAMCore(_GAMBase):
         n_jobs: int = 1,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
         **kwargs,
     ) -> "GAMCore":
         """Select optimal hyper-parameters via GCV grid search."""
@@ -363,7 +383,9 @@ class GAMCore(_GAMBase):
         if not np.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
 
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        w_in = _resolve_weights_arg(weights, sample_weight)
+        x_raw, fit_cols = self._prepare_fit_x(x)
+        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
         self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
 
         return self._gridsearch(
@@ -376,6 +398,7 @@ class GAMCore(_GAMBase):
             n_jobs=n_jobs,
             weights=w_arr,
             offset=offset,
+            fit_cols=fit_cols,
         )
 
     def _resolve_search_terms(
@@ -661,6 +684,7 @@ class GAMCore(_GAMBase):
         n_jobs: int = 1,
         weights: Optional[np.ndarray] = None,
         offset: Optional[ArrayLike] = None,
+        fit_cols: Optional[List[Any]] = None,
     ) -> "GAMCore":
         x_compile = _active_x(x, weights)
         all_k_combos, lam_combos = self._build_combos(
@@ -786,6 +810,7 @@ class GAMCore(_GAMBase):
                 else:
                     kw["lam"] = term.lam
             self.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
+            self._set_feature_names_in(fit_cols)
             self._fit_internal(x, y, weights=weights, gamma=gamma, offset=offset)
         except Exception:
             self._term_configs = prev_configs

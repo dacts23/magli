@@ -18,7 +18,7 @@ def _term_contribution_without_by(
     """Evaluate term contribution with its by-variable factor bypassed."""
     term = model._terms[term_idx]
     if getattr(term, "by", None) is None:
-        return model.partial_dependence(term_idx, x)
+        return model._partial_dependence_aligned(term_idx, x)
     term_no_by = copy.copy(term)
     term_no_by.by = None
     start, end = model._coef_slices[term_idx]
@@ -125,7 +125,7 @@ def check_basis_dim(
         raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
 
     w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
-    rsd = y_arr - model.predict(x_arr, offset=off_arr)
+    rsd = y_arr - model._predict_aligned(x_arr, offset=off_arr)
     if w_arr is not None:
         rsd = np.sqrt(w_arr) * rsd
     if not np.all(np.isfinite(rsd)):
@@ -158,12 +158,7 @@ def check_basis_dim(
         if "SplineTerm" not in tname and "TensorTerm" not in tname:
             continue
         feats = list(getattr(t, "features", None) or [t.feature])
-        by_str = f",by={t.by}" if getattr(t, "by", None) is not None else ""
-        label = (
-            f"s({t.feature}{by_str})"
-            if "SplineTerm" in tname
-            else f"{getattr(t, 'kind', 'te')}({','.join(str(f) for f in feats)}{by_str})"
-        )
+        label = model._term_label(t)
         k_prime = int(t.n_coefs)
         edf = float(model.statistics_["edf_per_term"][i])
         k_index = float("nan")
@@ -261,7 +256,7 @@ def check_basis_dim(
         lines.append(f"{row['term']:9s} {row['k_prime']:3d} {row['edf']:5.2f} {ki} {pv}")
 
     if plot:
-        model.plot_diagnostics(x_arr, y_arr, weights=w_arr, offset=off_arr)
+        model.plot_diagnostics(x, y_arr, weights=w_arr, offset=off_arr)
 
     return {
         "terms": rows,

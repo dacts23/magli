@@ -153,8 +153,29 @@ Formula syntax
 --------------
 
 Terms are separated by ``+``. Each term has the form ``type(features, options)``, where
-features are 0-indexed column numbers. Both backends accept the Wood names (``k``, ``sp``) and
-the Eilers names (``n_splines``, ``lam``) as aliases.
+features are either 0-indexed column numbers (for NumPy arrays) or column names (for
+pandas DataFrames or any table-like object exposing ``.columns``; do not mix integers
+and names in the same formula). Quote names containing spaces, e.g.
+``"s('gross margin', by=exposure) + f(region) + offset(exp)"``. Both backends accept
+the Wood names (``k``, ``sp``) and the Eilers names (``n_splines``, ``lam``) as aliases.
+
+scikit-learn compatibility
+--------------------------
+
+``LinGAM`` and ``GAMCore`` on both backends support ``get_params()``, ``set_params()``,
+``score()`` (weighted :math:`R^2`), ``sample_weight=``, and lazy ``__sklearn_tags__()``
+with zero extra required dependencies, so they work directly with ``clone()``,
+``Pipeline``, ``cross_val_score()``, and ``GridSearchCV``::
+
+   from sklearn.model_selection import GridSearchCV
+   from sklearn.pipeline import Pipeline
+   from sklearn.preprocessing import StandardScaler
+   from magli.wood import LinGAM
+
+   pipe = Pipeline([("scale", StandardScaler()), ("gam", LinGAM(k=10))])
+   pipe.fit(X, y, gam__sample_weight=w)
+   gs = GridSearchCV(LinGAM(), {"k": [6, 10], "method": ["REML", "GCV"]}, cv=5)
+   gs.fit(X, y)
 
 ``s(i, ...)``: univariate smooth
    * ``k`` / ``n_splines`` (default 10): basis dimension (max flexibility).

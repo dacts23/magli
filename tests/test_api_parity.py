@@ -16,7 +16,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.4.5"
+    assert magli.__version__ == "2.5.0"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -417,10 +417,13 @@ def test_audit_regressions_fixed():
     assert m_te_by.partial_dependence(0, [0.5, 0.4]).shape == (1,)
     assert m_te_by.partial_dependence(1, [0.5, 0.4]).shape == (1,)
 
-    # 12. parse_formula rejects non-integer or negative feature indices
-    for bad_formula in ("s(x0)", "s(-1)", "te(0, 'a')", "l(True)"):
+    # 12. parse_formula rejects invalid feature references and mixed int/name formulas
+    assert parse_formula("s(x0)")[0]["features"] == ["x0"]
+    for bad_formula in ("s(-1)", "l(True)", "s('   ')"):
         with pytest.raises(ValueError, match="non-negative integers"):
             parse_formula(bad_formula)
+    with pytest.raises(ValueError, match="Cannot mix"):
+        parse_formula("te(0, 'a')")
 
     # 13. Mutating n_splines on fitted LinGAM resets fitted state and rejects < 3
     for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):

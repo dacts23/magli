@@ -13,6 +13,116 @@ from ._plotting import plot_diagnostics as _plot_diagnostics_fn
 from ._summary import build_summary_dict as _build_summary_dict_fn
 
 
+def _resolve_weights_arg(
+    weights: Optional[ArrayLike], sample_weight: Optional[ArrayLike]
+) -> Optional[ArrayLike]:
+    """Return weights or sample_weight, raising if both are supplied."""
+    if weights is not None and sample_weight is not None:
+        raise ValueError("Specify only one of 'weights' or 'sample_weight', not both.")
+    return weights if weights is not None else sample_weight
+
+
+def _bind_named_configs(
+    configs: List[Dict[str, Any]], raw_offset_features: List[Any]
+) -> Tuple[bool, List[str], List[Dict[str, Any]], List[int]]:
+    """Map string column names in parsed formula configs to 0-based indices."""
+    names: List[str] = []
+    seen: Dict[str, int] = {}
+
+    def _reg(ref: Any) -> Any:
+        if isinstance(ref, str):
+            if ref not in seen:
+                seen[ref] = len(names)
+                names.append(ref)
+            return seen[ref]
+        return int(ref)
+
+    has_named = any(isinstance(f, str) for f in raw_offset_features) or any(
+        isinstance(f, str)
+        for cfg in configs
+        for f in cfg["features"]
+    ) or any(
+        isinstance(cfg["kwargs"].get("by"), str)
+        for cfg in configs
+    )
+    if not has_named:
+        return False, [], configs, [int(f) for f in raw_offset_features]
+
+    resolved_configs: List[Dict[str, Any]] = []
+    for cfg in configs:
+        kw = dict(cfg["kwargs"])
+        feats = [_reg(f) for f in cfg["features"]]
+        if isinstance(kw.get("by"), str):
+            kw["by"] = _reg(kw["by"])
+        resolved_configs.append({"type": cfg["type"], "features": feats, "kwargs": kw})
+    resolved_offsets = [_reg(f) for f in raw_offset_features]
+    return True, names, resolved_configs, resolved_offsets
+
+
+def _replace_na_sentinels(arr: np.ndarray) -> np.ndarray:
+    """Replace pandas NAType/NaTType sentinels in object arrays with np.nan."""
+    if arr.dtype == object and any(_is_na_sentinel(v) for v in arr.flat):
+        return np.array(
+            [np.nan if _is_na_sentinel(v) else v for v in arr.flat],
+            dtype=object,
+        ).reshape(arr.shape)
+    return arr
+
+
+def _check_unique_keys(keys: List[Any], names: List[str]) -> None:
+    """Raise ValueError if any required key is missing or duplicated."""
+    missing = [n for n in names if n not in keys]
+    if missing:
+        raise ValueError(
+            f"Missing required column(s): {', '.join(repr(n) for n in missing)}."
+        )
+    dups = [n for n in names if keys.count(n) > 1]
+    if dups:
+        raise ValueError(
+            f"Ambiguous duplicate column name(s): {', '.join(repr(n) for n in dups)}."
+        )
+
+
+def _extract_table_columns(
+    x: Any, names: List[str], *, allow_series: bool = True
+) -> np.ndarray:
+    """Extract ordered columns from a DataFrame/table (.columns) or 1-row Series (.index)."""
+    if hasattr(x, "columns"):
+        _check_unique_keys(list(x.columns), names)
+        col_arrays = [np.asarray(x[n]) for n in names]
+        if col_arrays and len(col_arrays[0]) == 0:
+            return np.empty((0, len(col_arrays)), dtype=float)
+        if any(a.dtype.kind not in ("i", "u", "f", "b") for a in col_arrays):
+            out = np.empty((len(col_arrays[0]), len(col_arrays)), dtype=object)
+            for j, a in enumerate(col_arrays):
+                out[:, j] = a
+            return out
+        return np.column_stack(col_arrays)
+
+    if (
+        allow_series
+        and hasattr(x, "index")
+        and not isinstance(x, np.ndarray)
+        and np.ndim(x) == 1
+    ):
+        _check_unique_keys(list(x.index), names)
+        vals = [x[n] for n in names]
+        if any(
+            not isinstance(v, (int, float, bool, np.number, np.bool_))
+            or _is_na_sentinel(v)
+            for v in vals
+        ):
+            out = np.empty((1, len(vals)), dtype=object)
+            out[0, :] = [np.nan if _is_na_sentinel(v) else v for v in vals]
+            return out
+        return np.asarray([vals])
+
+    raise ValueError(
+        "This model uses named column formulas; pass a DataFrame or table-like "
+        f"object with '.columns' containing: {', '.join(repr(n) for n in names)}."
+    )
+
+
 def _pop_alias(kw: Dict[str, Any], primary: str, alias: str, default: Any = None) -> Any:
     """Pop either primary or alias from kw, raising ValueError if both are present."""
     if primary in kw and alias in kw:
@@ -436,6 +546,10 @@ class _GAMBase:
 
     _scale_is_var: bool = False
     _store_design_matrix: bool = False
+    _estimator_type: str = "regressor"
+    _uses_named_features: bool = False
+    _bound_columns: List[str] = []
+    _init_params: Dict[str, Any]
     formula: str = ""
     fit_intercept: bool = True
     _terms: List[Any]
@@ -449,6 +563,98 @@ class _GAMBase:
     _training_fitted: Optional[np.ndarray] = None
     _training_explicit_offset: Optional[np.ndarray] = None
     _offset_features: List[int] = []
+
+    def __sklearn_tags__(self) -> Any:
+        from sklearn.utils._tags import RegressorTags, Tags, TargetTags
+
+        return Tags(
+            estimator_type="regressor",
+            target_tags=TargetTags(required=True),
+            regressor_tags=RegressorTags(),
+        )
+
+    def get_params(self, deep: bool = True) -> Dict[str, Any]:
+        """Return constructor parameters for scikit-learn compatibility."""
+        return dict(getattr(self, "_init_params", {}))
+
+    def set_params(self, **params: Any) -> "_GAMBase":
+        """Set constructor parameters, rebuild model structure, and clear fit state."""
+        if not params:
+            return self
+        init_params = getattr(self, "_init_params", {})
+        invalid = [k for k in params if k not in init_params]
+        if invalid:
+            raise ValueError(
+                f"Invalid parameter(s) {invalid} for estimator {type(self).__name__}. "
+                "Check the list of available parameters with get_params()."
+            )
+        prev_dict = copy.deepcopy(self.__dict__)
+        merged = dict(init_params)
+        merged.update(params)
+        for a, b in (("n_splines", "k"), ("lam", "sp")):
+            if a in merged and b in merged:
+                if a in params and b not in params:
+                    merged[b] = None
+                elif b in params and a not in params:
+                    merged[a] = None
+        try:
+            self.__init__(**merged)
+        except Exception:
+            self.__dict__.clear()
+            self.__dict__.update(prev_dict)
+            raise
+        return self
+
+    def score(
+        self,
+        X: ArrayLike,
+        y: ArrayLike,
+        sample_weight: Optional[ArrayLike] = None,
+        offset: Optional[ArrayLike] = None,
+    ) -> float:
+        """Return weighted R^2 score matching scikit-learn RegressorMixin.score."""
+        y_arr = _validate_y(y)
+        y_pred = np.asarray(self.predict(X, offset=offset), dtype=float)
+        if len(y_pred) != len(y_arr):
+            raise ValueError(
+                f"X length ({len(y_pred)}) must match y length ({len(y_arr)})."
+            )
+        w = _validate_weights(sample_weight, len(y_arr))
+        if w is None:
+            y_mean = float(np.mean(y_arr))
+            ss_res = float(np.sum((y_arr - y_pred) ** 2))
+            ss_tot = float(np.sum((y_arr - y_mean) ** 2))
+        else:
+            y_mean = float(np.average(y_arr, weights=w))
+            ss_res = float(np.sum(w * (y_arr - y_pred) ** 2))
+            ss_tot = float(np.sum(w * (y_arr - y_mean) ** 2))
+        if ss_tot == 0.0:
+            return 1.0 if ss_res == 0.0 else 0.0
+        return float(1.0 - ss_res / ss_tot)
+
+    def _col_name(self, idx: Any) -> str:
+        if (
+            getattr(self, "_uses_named_features", False)
+            and isinstance(idx, (int, np.integer))
+            and not isinstance(idx, bool)
+            and 0 <= int(idx) < len(self._bound_columns)
+        ):
+            return str(self._bound_columns[int(idx)])
+        return str(idx)
+
+    def _prepare_fit_x(self, x: ArrayLike) -> Tuple[np.ndarray, Optional[List[Any]]]:
+        raw_cols = list(x.columns) if hasattr(x, "columns") else None
+        if getattr(self, "_uses_named_features", False):
+            return _extract_table_columns(x, self._bound_columns, allow_series=False), list(
+                self._bound_columns
+            )
+        return np.asarray(x), raw_cols
+
+    def _set_feature_names_in(self, fit_cols: Optional[List[Any]]) -> None:
+        if fit_cols is not None:
+            self.feature_names_in_ = np.array(fit_cols, dtype=object)
+        elif hasattr(self, "feature_names_in_"):
+            delattr(self, "feature_names_in_")
 
     @property
     def is_fitted(self) -> bool:
@@ -594,7 +800,7 @@ class _GAMBase:
         return np.asarray(vc, dtype=float).copy()
 
     def _build_training_model_matrix(self) -> np.ndarray:
-        return self._build_model_matrix(self._reshape_x(self._training_x))
+        return self._build_model_matrix(self._training_x)
 
     def _lpmatrix_names(self, labels_all: Optional[List[str]] = None) -> List[str]:
         if labels_all is None:
@@ -629,10 +835,8 @@ class _GAMBase:
                     self._lpmatrix_names(),
                     None,
                 )
-            x_arr = self._reshape_x(self._training_x)
-        else:
-            x_arr = self._reshape_x(x)
-        return self.predict(x_arr, type="lpmatrix", **kwargs)
+            return self._predict_aligned(self._training_x, type="lpmatrix", **kwargs)
+        return self.predict(x, type="lpmatrix", **kwargs)
 
     def deviance(self) -> float:
         """Return the fitted model deviance (weighted RSS for Gaussian identity)."""
@@ -736,14 +940,14 @@ class _GAMBase:
             raise RuntimeError("Model not fitted. Call fit() or gridsearch() first.")
 
     def _reshape_x(self, x: ArrayLike) -> np.ndarray:
+        if getattr(self, "_uses_named_features", False):
+            return _replace_na_sentinels(
+                _extract_table_columns(x, self._bound_columns, allow_series=True)
+            )
         x_arr = np.asarray(x)
         if x_arr.ndim > 2:
             raise ValueError(f"Expected 1D or 2D array, got {x_arr.ndim}D.")
-        if x_arr.dtype == object and any(_is_na_sentinel(v) for v in x_arr.flat):
-            x_arr = np.array(
-                [np.nan if _is_na_sentinel(v) else v for v in x_arr.flat],
-                dtype=object,
-            ).reshape(x_arr.shape)
+        x_arr = _replace_na_sentinels(x_arr)
         n_feat = self._required_feature_count() or getattr(self, "n_features_in_", 1)
         if x_arr.ndim == 0:
             if n_feat > 1:
@@ -813,6 +1017,7 @@ class _GAMBase:
         "statistics_",
         "_design_matrix_",
         "n_features_in_",
+        "feature_names_in_",
         "edge_knots_",
         "knots_",
         "_training_weights",
@@ -851,6 +1056,8 @@ class _GAMBase:
         ):
             setattr(self, name, None)
         self._coef_slices = []
+        if hasattr(self, "feature_names_in_"):
+            delattr(self, "feature_names_in_")
         for name in ("edge_knots_", "knots_"):
             prop = getattr(type(self), name, None)
             if isinstance(prop, property) and prop.fset is None:
@@ -1010,21 +1217,20 @@ class _GAMBase:
     def _build_model_matrix(self, x: np.ndarray) -> np.ndarray:
         return self._hstack_terms(self._terms, x, self.fit_intercept)
 
-    @staticmethod
-    def _term_label(term: Any) -> str:
+    def _term_label(self, term: Any) -> str:
         tname = term.__class__.__name__
         if "FactorTerm" in tname:
-            return f"f({term.feature})"
+            return f"f({self._col_name(term.feature)})"
         if "LinearTerm" in tname:
-            return f"l({term.feature})"
+            return f"l({self._col_name(term.feature)})"
         by_str = (
-            f",by={term.by}" if getattr(term, "by", None) is not None else ""
+            f",by={self._col_name(term.by)}" if getattr(term, "by", None) is not None else ""
         )
         if "SplineTerm" in tname:
-            return f"s({term.feature}{by_str})"
+            return f"s({self._col_name(term.feature)}{by_str})"
         kind = getattr(term, "kind", "te")
         feats = getattr(term, "features", [])
-        return f"{kind}({','.join(str(f) for f in feats)}{by_str})"
+        return f"{kind}({','.join(self._col_name(f) for f in feats)}{by_str})"
 
     def _select_term_indices(
         self, selection: Any, labels: List[str], *, exclude: bool = False
@@ -1303,6 +1509,33 @@ class _GAMBase:
             )
         self._check_fitted()
         x_arr = self._reshape_x(x)
+        return self._predict_aligned(
+            x_arr,
+            type=type,
+            se_fit=se_fit,
+            terms=terms,
+            exclude=exclude,
+            unconditional=unconditional,
+            se_with_mean=se_with_mean,
+            na_action=na_action,
+            offset=offset,
+            iterms_type=iterms_type,
+        )
+
+    def _predict_aligned(
+        self,
+        x_arr: np.ndarray,
+        type: str = "response",
+        se_fit: bool = False,
+        *,
+        terms: Optional[Any] = None,
+        exclude: Optional[Any] = None,
+        unconditional: bool = False,
+        se_with_mean: bool = False,
+        na_action: str = "pass",
+        offset: Optional[ArrayLike] = None,
+        iterms_type: Optional[int] = None,
+    ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
         n_orig = len(x_arr)
         if type not in ("response", "link", "terms", "iterms", "lpmatrix"):
             raise ValueError(
@@ -1443,7 +1676,56 @@ class _GAMBase:
             raise IndexError(
                 f"term_idx {term_idx} out of range (0..{len(self._terms) - 1})."
             )
-        x_arr = np.asarray(x)
+        term = self._terms[term_idx]
+        req_cols = list(
+            getattr(term, "features", [getattr(term, "feature", 0)])
+        )
+        if getattr(term, "by", None) is not None:
+            req_cols.append(term.by)
+        if getattr(self, "_uses_named_features", False):
+            req_names = [self._bound_columns[c] for c in req_cols]
+            sub: Optional[np.ndarray] = None
+            if hasattr(x, "columns"):
+                sub = _extract_table_columns(x, req_names, allow_series=False)
+            elif (
+                hasattr(x, "index")
+                and not isinstance(x, np.ndarray)
+                and np.ndim(x) == 1
+            ):
+                idx = list(x.index)
+                if all(n in idx for n in req_names):
+                    sub = _extract_table_columns(x, req_names, allow_series=True)
+                elif len(req_cols) == 1 and (
+                    getattr(x, "name", None) == req_names[0]
+                    or not any(isinstance(k, str) for k in idx)
+                ):
+                    return self._partial_dependence_aligned(
+                        term_idx, np.asarray(x), se_fit=se_fit
+                    )
+                else:
+                    _extract_table_columns(x, req_names, allow_series=True)
+            if sub is not None:
+                n_cols = max(req_cols) + 1
+                out_dtype = (
+                    object if sub.dtype.kind not in ("i", "u", "f", "b") else sub.dtype
+                )
+                x_full = np.zeros((sub.shape[0], n_cols), dtype=out_dtype)
+                for pos, col_idx in enumerate(req_cols):
+                    x_full[:, col_idx] = sub[:, pos]
+                return self._partial_dependence_aligned(term_idx, x_full, se_fit=se_fit)
+            x_raw = np.asarray(x)
+            if x_raw.ndim == 1 and len(req_cols) == 1:
+                return self._partial_dependence_aligned(term_idx, x_raw, se_fit=se_fit)
+            raise ValueError(
+                "This model uses named column formulas; pass a DataFrame or table-like "
+                f"object with '.columns' containing: {', '.join(repr(n) for n in req_names)}."
+            )
+        return self._partial_dependence_aligned(term_idx, x, se_fit=se_fit)
+
+    def _partial_dependence_aligned(
+        self, term_idx: int, x: ArrayLike, se_fit: bool = False
+    ) -> Union[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
+        x_arr = _replace_na_sentinels(np.asarray(x))
         if x_arr.ndim > 2:
             raise ValueError(f"Expected 1D or 2D array, got {x_arr.ndim}D.")
         if x_arr.ndim == 0:
@@ -1812,7 +2094,7 @@ class _GAMBase:
         if self._scale_is_var:
             return f"GAM Fit (Score={s['score']:.3f}, EDF={s['edof']:.1f}, n={s['n_samples']})"
         constrained = [
-            f"s({t.feature})={t.constraint}"
+            f"s({self._col_name(t.feature)})={t.constraint}"
             for t in self._terms
             if getattr(t, "constraint", None)
         ]

@@ -148,7 +148,7 @@ weighted_model.fit(x, y, weights=w)
 
 *Options: `k`/`n_splines` (basis size), `sp`/`lam` (fixed smoothing), `fx` (wood fixed unpenalized smooth, equivalent to `sp=0`), `bs` (wood basis type), `m` (wood, `ps`/`cp`/`bs` bases), `by` (wood), `constraint` (eilers only; wood: `periodic`), `coding` (f only). `GAMCore(..., select=True)` adds Wood null-space shrinkage penalties (`H = U0 U0^T`); it does not switch basis types. See the [Quick Start](https://dacts23.github.io/magli/quickstart.html) for the full list.*
 
-*Note: Predictor variables are identified by 0-indexed column numbers in input arrays.*
+*Note: Predictor variables can be 0-indexed column numbers (for NumPy arrays) or column names (for pandas DataFrames or any table-like object exposing `.columns`), e.g. `"s(age) + f(region) + l(income) + offset(exposure)"` or `"s('gross margin', by=exposure)"`. All four model classes (`LinGAM`/`GAM` and `GAMCore` on both backends) also implement `get_params()`, `set_params()`, `score()`, `sample_weight=`, and lazy `__sklearn_tags__()` for `scikit-learn` `clone()`, `Pipeline`, `cross_val_score()`, and `GridSearchCV` without requiring `pandas` or `scikit-learn` as dependencies.*
 
 ---
 

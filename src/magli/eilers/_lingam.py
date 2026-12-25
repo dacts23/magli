@@ -67,6 +67,15 @@ class LinGAM(GAMCore):
             spline_order=spline_order_val,
             fit_intercept=fit_intercept,
         )
+        self._init_params = {
+            "n_splines": n_splines,
+            "lam": lam,
+            "spline_order": spline_order,
+            "constraint": constraint,
+            "k": k,
+            "sp": sp,
+            "fit_intercept": fit_intercept,
+        }
 
     @property
     def formula(self) -> str:
@@ -110,6 +119,9 @@ class LinGAM(GAMCore):
             else val
         )
         self._term_configs[0]["kwargs"]["n_splines"] = val
+        if hasattr(self, "_init_params"):
+            key = "k" if self._init_params.get("k") is not None else "n_splines"
+            self._init_params[key] = val
 
     k = n_splines
 
@@ -126,6 +138,9 @@ class LinGAM(GAMCore):
             self._term._edge_knots = None
         self._term.lam = val
         self._term_configs[0]["kwargs"]["lam"] = val
+        if hasattr(self, "_init_params"):
+            key = "sp" if self._init_params.get("sp") is not None else "lam"
+            self._init_params[key] = val
 
     sp = lam
 
@@ -176,9 +191,10 @@ class LinGAM(GAMCore):
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
     ) -> "LinGAM":
         _check_univariate_x(x)
-        super().fit(x, y, weights=weights, offset=offset)
+        super().fit(x, y, weights=weights, offset=offset, sample_weight=sample_weight)
         return self
 
     def predict(
@@ -207,6 +223,7 @@ class LinGAM(GAMCore):
         n_jobs: int = 1,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
     ) -> "LinGAM":
         r"""Tune smoothing parameter `lam` and basis count `n_splines` via GCV grid search.
 
@@ -228,6 +245,8 @@ class LinGAM(GAMCore):
             Number of parallel threads for grid evaluation.
         weights : array_like of shape (n_samples,), optional
             Observation weights.
+        sample_weight : array_like of shape (n_samples,), optional
+            Alias for ``weights`` for scikit-learn compatibility.
 
         Returns
         -------
@@ -246,6 +265,7 @@ class LinGAM(GAMCore):
             n_jobs=n_jobs,
             weights=weights,
             offset=offset,
+            sample_weight=sample_weight,
         )
         return self
 

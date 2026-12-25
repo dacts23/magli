@@ -15,6 +15,7 @@ from .._base import (
     _require_int,
     _require_nonneg_float,
     _resolve_lingam_params,
+    _resolve_weights_arg,
     _validate_xyw,
 )
 from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
@@ -118,6 +119,19 @@ class LinGAM(GAMCore):
             spline_order=spline_order_val,
             scale=scale,
         )
+        self._init_params = {
+            "n_splines": n_splines,
+            "lam": lam,
+            "spline_order": spline_order,
+            "constraint": constraint,
+            "k": k,
+            "sp": sp,
+            "bs": bs,
+            "method": method,
+            "gamma": gamma,
+            "fit_intercept": fit_intercept,
+            "scale": scale,
+        }
 
     @property
     def formula(self) -> str:
@@ -150,6 +164,9 @@ class LinGAM(GAMCore):
             )
         self._term.k = val
         self._term_configs[0]["kwargs"]["k"] = val
+        if hasattr(self, "_init_params"):
+            key = "k" if self._init_params.get("k") is not None else "n_splines"
+            self._init_params[key] = val
 
     k = n_splines
 
@@ -168,6 +185,9 @@ class LinGAM(GAMCore):
             list(self._term.sp) if self._term.sp is not None else None
         )
         self._term_configs[0]["kwargs"]["sp"] = new_val
+        if hasattr(self, "_init_params"):
+            key = "sp" if self._init_params.get("sp") is not None else "lam"
+            self._init_params[key] = new_val
 
     sp = lam
 
@@ -229,6 +249,7 @@ class LinGAM(GAMCore):
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
     ) -> "LinGAM":
         r"""Fit single-term GAM model using Simon Wood's REML, ML, GCV, or UBRE criterion.
 
@@ -242,6 +263,8 @@ class LinGAM(GAMCore):
             Non-negative prior observation weights :math:`w_i`. Default is None.
         offset : array_like of shape (n_samples,), optional
             Fixed additive linear-predictor offset (Gaussian identity scope).
+        sample_weight : array_like of shape (n_samples,), optional
+            Alias for ``weights`` for scikit-learn compatibility.
 
         Returns
         -------
@@ -249,10 +272,13 @@ class LinGAM(GAMCore):
             Fitted model instance.
         """
         _check_univariate_x(x)
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        w_in = _resolve_weights_arg(weights, sample_weight)
+        fit_cols = list(x.columns) if hasattr(x, "columns") else None
+        x_arr, y_arr, w_arr = _validate_xyw(x, y, w_in)
         state = self._snapshot_fit_state()
         try:
             self._compile(x_arr)
+            self._set_feature_names_in(fit_cols)
             self._fit_compiled(x_arr, y_arr, w_arr, offset=offset)
             self._set_knots_attrs(x_arr)
         except Exception:
@@ -285,6 +311,7 @@ class LinGAM(GAMCore):
         gamma: Optional[float] = None,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
     ) -> "LinGAM":
         r"""Select optimal basis dimension `k` (and optionally `lam`) via REML, ML, GCV, or UBRE.
 
@@ -322,7 +349,9 @@ class LinGAM(GAMCore):
         if not np.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
         _check_univariate_x(x)
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        w_in = _resolve_weights_arg(weights, sample_weight)
+        fit_cols = list(x.columns) if hasattr(x, "columns") else None
+        x_arr, y_arr, w_arr = _validate_xyw(x, y, w_in)
         offset_vec = self._evaluate_offset(x_arr, offset)
         x_compile = x_arr
         if self.bs == "re":
@@ -330,7 +359,7 @@ class LinGAM(GAMCore):
                 prev_gamma = self.gamma
                 self.gamma = gamma
                 try:
-                    return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+                    return self.fit(x, y_arr, weights=w_in, offset=offset)
                 except Exception:
                     self.gamma = prev_gamma
                     raise
@@ -388,6 +417,7 @@ class LinGAM(GAMCore):
                     # Lightweight clone avoids deepcopying cached basis arrays across lam candidates.
                     cand = LinGAM.__new__(LinGAM)
                     cand.__dict__.update(cand_base.__dict__)
+                    cand._init_params = dict(cand_base._init_params)
                     term_clone = copy.copy(cand_base._terms[0])
                     cand._terms = [term_clone]
                     cand._term_configs = [
@@ -412,6 +442,7 @@ class LinGAM(GAMCore):
             _finalize_gridsearch_best(best_cand, x_arr, y_arr, w_arr, offset)
             self.gamma = gamma
             self._adopt_fit(best_cand)
+            self._set_feature_names_in(fit_cols)
             self._set_knots_attrs(x_compile)
             return self
 

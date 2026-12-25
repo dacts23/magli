@@ -171,17 +171,19 @@ def _term_rows(
                 if t.coding == "dummy" and not getattr(t, "full_levels", False)
                 else t._levels
             )
+            col = model._col_name(t.feature)
             for j, level in enumerate(levels):
                 lvl_str = (
                     f"{level:g}"
                     if isinstance(level, (int, float, np.number))
                     else str(level)
                 )
-                p_rows.append(_param_row(f"f({t.feature}){lvl_str}", start + j))
-            p_terms_rows.append(_param_term_row(f"f({t.feature})", i, start, end))
+                p_rows.append(_param_row(f"f({col}){lvl_str}", start + j))
+            p_terms_rows.append(_param_term_row(f"f({col})", i, start, end))
         elif "LinearTerm" in tname:
-            p_rows.append(_param_row(f"l({t.feature})", start))
-            p_terms_rows.append(_param_term_row(f"l({t.feature})", i, start, end))
+            col = model._col_name(t.feature)
+            p_rows.append(_param_row(f"l({col})", start))
+            p_terms_rows.append(_param_term_row(f"l({col})", i, start, end))
         elif "SplineTerm" in tname or "TensorTerm" in tname:
             label = model._term_label(t)
             f_val = float(st["f_stat_per_term"][i])

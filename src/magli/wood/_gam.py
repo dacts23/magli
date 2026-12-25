@@ -9,7 +9,17 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import _GAMBase, _iter_1d, _normalize_wood_method, _require_bool, _require_int, _validate_scale, _validate_xyw
+from .._base import (
+    _GAMBase,
+    _bind_named_configs,
+    _iter_1d,
+    _normalize_wood_method,
+    _require_bool,
+    _require_int,
+    _resolve_weights_arg,
+    _validate_scale,
+    _validate_xyw,
+)
 from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
@@ -69,6 +79,15 @@ class GAMCore(_GAMBase):
         select: bool = False,
         scale: Optional[float] = None,
     ) -> None:
+        self._init_params = {
+            "formula": formula,
+            "method": method,
+            "gamma": gamma,
+            "fit_intercept": fit_intercept,
+            "spline_order": spline_order,
+            "select": select,
+            "scale": scale,
+        }
         self.formula = formula
         self.method = _normalize_wood_method(method)
         self.gamma = float(gamma)
@@ -82,8 +101,8 @@ class GAMCore(_GAMBase):
         self.scale = _validate_scale(scale)
 
         configs = parse_formula(formula)
-        self._offset_features = [
-            int(cfg["features"][0]) for cfg in configs if cfg["type"] == "offset"
+        raw_offset_features = [
+            cfg["features"][0] for cfg in configs if cfg["type"] == "offset"
         ]
         configs = [cfg for cfg in configs if cfg["type"] != "offset"]
         deduped = []
@@ -97,7 +116,12 @@ class GAMCore(_GAMBase):
             if key not in seen:
                 seen.add(key)
                 deduped.append(cfg)
-        configs = deduped
+        (
+            self._uses_named_features,
+            self._bound_columns,
+            configs,
+            self._offset_features,
+        ) = _bind_named_configs(deduped, raw_offset_features)
         self._term_configs = configs
         self._terms: List[_WoodTerm] = instantiate_wood_terms(
             configs,
@@ -130,6 +154,7 @@ class GAMCore(_GAMBase):
         y: ArrayLike,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
     ) -> "GAMCore":
         r"""Fit multi-term GAM model using REML or GCV criteria.
 
@@ -145,16 +170,21 @@ class GAMCore(_GAMBase):
             Fixed additive linear-predictor offset (Gaussian identity scope).
             Formula ``offset(j)`` terms are also supported and summed with
             this vector.
+        sample_weight : array_like of shape (n_samples,), optional
+            Alias for ``weights`` for scikit-learn compatibility.
 
         Returns
         -------
         self : GAMCore
             Fitted model instance.
         """
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        w_in = _resolve_weights_arg(weights, sample_weight)
+        x_raw, fit_cols = self._prepare_fit_x(x)
+        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
         state = self._snapshot_fit_state()
         try:
             self._compile(x_arr)
+            self._set_feature_names_in(fit_cols)
             return self._fit_compiled(x_arr, y_arr, w_arr, offset=offset)
         except Exception:
             self._restore_fit_state(state)
@@ -265,6 +295,7 @@ class GAMCore(_GAMBase):
         search_terms: Optional[Any] = None,
         weights: Optional[ArrayLike] = None,
         offset: Optional[ArrayLike] = None,
+        sample_weight: Optional[ArrayLike] = None,
         **kwargs: Any,
     ) -> "GAMCore":
         """Search over candidate basis dimensions k for smooth terms via GCV.
@@ -294,7 +325,9 @@ class GAMCore(_GAMBase):
         gamma = self.gamma if gamma is None else float(gamma)
         if not np.isfinite(gamma) or gamma <= 0.0:
             raise ValueError("gamma must be finite and positive.")
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, weights)
+        w_in = _resolve_weights_arg(weights, sample_weight)
+        x_raw, fit_cols = self._prepare_fit_x(x)
+        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
         self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
         self._evaluate_offset(x_arr, offset)
 
@@ -315,7 +348,7 @@ class GAMCore(_GAMBase):
             prev_gamma = self.gamma
             self.gamma = gamma
             try:
-                return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+                return self.fit(x, y_arr, weights=w_in, offset=offset)
             except Exception:
                 self.gamma = prev_gamma
                 raise
@@ -341,7 +374,7 @@ class GAMCore(_GAMBase):
             prev_gamma = self.gamma
             self.gamma = gamma
             try:
-                return self.fit(x_arr, y_arr, weights=w_arr, offset=offset)
+                return self.fit(x, y_arr, weights=w_in, offset=offset)
             except Exception:
                 self.gamma = prev_gamma
                 raise
@@ -427,6 +460,9 @@ class GAMCore(_GAMBase):
 
                 apply_side_constraints(cand_terms, x_compile, self.fit_intercept)
                 cand_model = GAMCore.__new__(GAMCore)
+                cand_model._init_params = dict(self._init_params)
+                cand_model._uses_named_features = self._uses_named_features
+                cand_model._bound_columns = list(self._bound_columns)
                 cand_model.formula = self.formula
                 cand_model.method = self.method
                 cand_model.gamma = gamma
@@ -454,12 +490,15 @@ class GAMCore(_GAMBase):
             _finalize_gridsearch_best(best_model, x_arr, y_arr, w_arr, offset)
             self.gamma = gamma
             self._adopt_fit(best_model)
+            self._set_feature_names_in(fit_cols)
             return self
 
         raise ValueError(f"All gridsearch candidates failed; last error: {last_err}") from last_err
 
     def _adopt_fit(self, other: "GAMCore") -> None:
         self.n_features_in_ = other.n_features_in_
+        if hasattr(other, "feature_names_in_"):
+            self.feature_names_in_ = other.feature_names_in_
         self._term_configs = other._term_configs
         self._terms = other._terms
         self._coef_slices = other._coef_slices
