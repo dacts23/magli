@@ -6,9 +6,10 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
+import magli.eilers as eilers
 import magli.eilers._solver as solver
 from magli._families import resolve_family
-from magli.eilers import LinGAM
+from magli.eilers import GAMCore, LinGAM
 from magli.eilers._solver import solve_pirls_family
 
 
@@ -112,3 +113,90 @@ def test_zero_weight_rows_excluded():
 
     np.testing.assert_allclose(full["coef"], reduced["coef"], rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(full["deviance"], reduced["deviance"], rtol=1e-8, atol=1e-10)
+
+
+def test_logistic_gam_fit_matches_pygam_fixed_lam():
+    pygam = pytest.importorskip("pygam")
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 200)
+    y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x))).astype(float)
+
+    model = eilers.LogisticGAM(n_splines=10, lam=0.6).fit(x, y)
+    pg = pygam.LogisticGAM(pygam.s(0, n_splines=10, lam=0.6)).fit(x, y)
+
+    np.testing.assert_allclose(model.coef_, pg.coef_, rtol=1e-4, atol=1e-8)
+    np.testing.assert_allclose(model.edf_, pg.statistics_["edof"], rtol=1e-4, atol=1e-8)
+    np.testing.assert_allclose(
+        model.deviance(), pg.statistics_["deviance"], rtol=1e-4, atol=1e-8
+    )
+    np.testing.assert_allclose(model.fitted(), pg.predict_mu(x), rtol=1e-4, atol=1e-8)
+
+
+def test_logistic_gam_multiterm_weights_offset():
+    rng = np.random.default_rng(11)
+    n = 160
+    X = rng.uniform(0.0, 1.0, (n, 2))
+    offset = rng.normal(0.0, 0.2, n)
+    eta = 1.5 * np.sin(2.0 * np.pi * X[:, 0]) + X[:, 1] + offset
+    y = rng.binomial(1, expit(eta)).astype(float)
+    weights = rng.uniform(0.5, 2.0, n)
+    zero_rows = np.array([2, 19, 77, 130])
+    weights[zero_rows] = 0.0
+    y[zero_rows] = 1.0
+    offset[zero_rows] = -20.0
+
+    model = GAMCore("s(0) + l(1)", family="binomial").fit(
+        X, y, weights=weights, offset=offset
+    )
+    fitted = model.fitted()
+
+    assert np.all((fitted > 0.0) & (fitted < 1.0))
+    keep = weights > 0.0
+    expected_deviance = resolve_family("binomial").deviance(
+        y[keep], fitted[keep], weights[keep]
+    )
+    np.testing.assert_allclose(
+        model.deviance(), expected_deviance, rtol=1e-12, atol=1e-12
+    )
+    st = model.statistics_
+    assert st["rss"] == model.deviance()
+    assert st["scale"] == 1.0
+    assert st["scale_estimated"] is False
+    assert np.all(st["working_weights"][zero_rows] == 0.0)
+    expected_ubre = (
+        model.deviance() / model.nobs() - 1.0 + 2.0 * 1.4 * model.edf_ / model.nobs()
+    )
+    np.testing.assert_allclose(st["UBRE"], expected_ubre, rtol=1e-12, atol=1e-12)
+    assert st["GCV"] == st["UBRE"]
+
+
+def test_logistic_gam_constant_response():
+    x = np.linspace(0.0, 1.0, 80)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        model = eilers.LogisticGAM(n_splines=8, lam=0.6).fit(x, np.zeros_like(x))
+
+    assert np.all(np.isfinite(model.coef_))
+    deviance_explained = model.statistics_["deviance_explained"]
+    assert np.isnan(deviance_explained) or deviance_explained == 0.0
+
+
+def test_gaussian_fit_statistics_unchanged():
+    x = np.linspace(0.0, 1.0, 60)
+    y = np.sin(2.0 * np.pi * x)
+
+    model = LinGAM(n_splines=8, lam=0.6).fit(x, y)
+
+    assert model._fam.is_gaussian_identity
+    assert model.family == "gaussian"
+
+
+def test_sklearn_clone_logistic():
+    sklearn = pytest.importorskip("sklearn")
+
+    model = eilers.LogisticGAM(n_splines=8, lam=0.4)
+    cloned = sklearn.base.clone(model)
+
+    assert cloned.get_params() == model.get_params()
+    assert cloned.family == "binomial"
+    assert not cloned.is_fitted

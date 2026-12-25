@@ -1,7 +1,7 @@
 """Eilers & Marx (1996) P-spline GAM backend for magli."""
 
 from ._gam import GAMCore
-from ._lingam import LinGAM
+from ._lingam import LinGAM, LogisticGAM
 from ._solver import solve_pirls
 from ._terms import (
     _FactorTerm,
@@ -16,14 +16,15 @@ GAM = LinGAM
 
 __all__ = [
     "GAM",
-    "LinGAM",
     "GAMCore",
-    "solve_pirls",
-    "instantiate_terms",
-    "_Term",
-    "_SplineTerm",
-    "_TensorTerm",
+    "LinGAM",
+    "LogisticGAM",
     "_FactorTerm",
     "_LinearTerm",
+    "_SplineTerm",
+    "_TensorTerm",
+    "_Term",
+    "instantiate_terms",
+    "solve_pirls",
 ]
 
