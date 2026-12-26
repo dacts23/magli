@@ -15,19 +15,30 @@ Supported basis types:
 from __future__ import annotations
 
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 import numpy as np
 from scipy import linalg
 from scipy.interpolate import BSpline
 from scipy.sparse.linalg import ArpackError, eigsh
 
-from .._base import _missing_mask, _require_int
+from .._validation import _missing_mask, _require_int
 
 
 def _validate_strictly_increasing(xk: np.ndarray) -> None:
     if len(xk) < 2 or not np.all(np.isfinite(xk)) or not np.all(np.diff(xk) > 0):
         raise ValueError("knots must be finite and strictly increasing.")
+
+
+def _prepare_knots_array(knots: np.ndarray | None) -> np.ndarray | None:
+    """Convert supplied knots to 1D float array, sorting boundary pairs and validating order."""
+    if knots is None:
+        return None
+    knots_arr = np.asarray(knots, dtype=float).ravel()
+    if len(knots_arr) == 2:
+        knots_arr = np.sort(knots_arr)
+    _validate_strictly_increasing(knots_arr)
+    return knots_arr
 
 
 def _place_knots(x: np.ndarray, nk: int) -> np.ndarray:
@@ -40,7 +51,7 @@ def _place_knots(x: np.ndarray, nk: int) -> np.ndarray:
     return np.asarray(np.quantile(xu, np.linspace(0.0, 1.0, nk)), dtype=float)
 
 
-def _get_cr_FS(xk: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+def _get_cr_FS(xk: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Compute wiggliness penalty S and matrix F mapping knot values to second derivs."""
     n = len(xk)
     h = np.diff(xk)
@@ -114,9 +125,9 @@ def _eval_cr_basis(x: np.ndarray, xk: np.ndarray, F: np.ndarray) -> np.ndarray:
 def build_cr_basis(
     x: np.ndarray,
     k: int = 10,
-    knots: Optional[np.ndarray] = None,
+    knots: np.ndarray | None = None,
     shrink: bool = False,
-) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
     """Cubic regression spline basis ('cr') or with shrinkage ('cs').
 
     For 'cs' the 2D null space is canonicalized to (constant, centered linear)
@@ -181,8 +192,8 @@ def _cwrap(x0: float, x1: float, x: np.ndarray) -> np.ndarray:
 def build_cc_basis(
     x: np.ndarray,
     k: int = 10,
-    knots: Optional[np.ndarray] = None,
-) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
+    knots: np.ndarray | None = None,
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
     """Cyclic cubic regression spline ('cc') based on Lancaster & Salkauskas (1986)."""
     x = np.asarray(x, dtype=float).ravel()
     if k < 4:
@@ -304,7 +315,7 @@ def _c_spline_des(x: np.ndarray, knots: np.ndarray, ord: int = 4) -> np.ndarray:
 
 def _uniform_knots_from_bounds(
     x: np.ndarray,
-    knots_arr: Optional[np.ndarray],
+    knots_arr: np.ndarray | None,
     n_span: int,
     n_pad: int,
     bs_name: str,
@@ -328,9 +339,9 @@ def _uniform_knots_from_bounds(
 def build_ps_basis(
     x: np.ndarray,
     k: int = 10,
-    knots: Optional[np.ndarray] = None,
-    m: Tuple[int, int] = (2, 2),
-) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
+    knots: np.ndarray | None = None,
+    m: tuple[int, int] = (2, 2),
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
     """P-spline basis ('ps') following Eilers & Marx and Wood (2017)."""
     x = np.asarray(x, dtype=float).ravel()
     m_basis, m_pen = m
@@ -348,11 +359,7 @@ def build_ps_basis(
     nk_interior = k - m_basis
 
     order = m_basis + 2
-    knots_arr = np.asarray(knots, dtype=float).ravel() if knots is not None else None
-    if knots_arr is not None and len(knots_arr) == 2:
-        knots_arr = np.sort(knots_arr)
-    if knots_arr is not None:
-        _validate_strictly_increasing(knots_arr)
+    knots_arr = _prepare_knots_array(knots)
     if knots_arr is None or len(knots_arr) == 2:
         knots_full = _uniform_knots_from_bounds(x, knots_arr, nk_interior - 1, m_basis + 1, "ps")
     else:
@@ -389,9 +396,9 @@ def build_ps_basis(
 def build_cp_basis(
     x: np.ndarray,
     k: int = 10,
-    knots: Optional[np.ndarray] = None,
-    m: Tuple[int, int] = (2, 2),
-) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
+    knots: np.ndarray | None = None,
+    m: tuple[int, int] = (2, 2),
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
     """Cyclic P-spline basis ('cp')."""
     x = np.asarray(x, dtype=float).ravel()
     m_basis, m_pen = m
@@ -402,11 +409,7 @@ def build_cp_basis(
         raise ValueError(f"k must be at least {min_k} for bs='cp', got {k}.")
     nk = k + 1
 
-    knots_arr = np.asarray(knots, dtype=float).ravel() if knots is not None else None
-    if knots_arr is not None and len(knots_arr) == 2:
-        knots_arr = np.sort(knots_arr)
-    if knots_arr is not None:
-        _validate_strictly_increasing(knots_arr)
+    knots_arr = _prepare_knots_array(knots)
     if knots_arr is None or len(knots_arr) == 2:
         x0, x1 = (
             (float(knots_arr[0]), float(knots_arr[1]))
@@ -456,9 +459,9 @@ def build_cp_basis(
 def build_bs_basis(
     x: np.ndarray,
     k: int = 10,
-    knots: Optional[np.ndarray] = None,
-    m: Tuple[int, int] = (3, 2),
-) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
+    knots: np.ndarray | None = None,
+    m: tuple[int, int] = (3, 2),
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
     """B-spline basis ('bs') with integrated squared derivative penalty."""
     x = np.asarray(x, dtype=float).ravel()
     m1, m2 = m
@@ -475,11 +478,7 @@ def build_bs_basis(
     nk = k - m1 + 1
 
     order = m1 + 1
-    knots_arr = np.asarray(knots, dtype=float).ravel() if knots is not None else None
-    if knots_arr is not None and len(knots_arr) == 2:
-        knots_arr = np.sort(knots_arr)
-    if knots_arr is not None:
-        _validate_strictly_increasing(knots_arr)
+    knots_arr = _prepare_knots_array(knots)
     if knots_arr is None or len(knots_arr) == 2:
         knots_full = _uniform_knots_from_bounds(x, knots_arr, nk - 1, m1, "bs")
     else:
@@ -574,7 +573,7 @@ def _wood_qt(A: np.ndarray) -> np.ndarray:
     return Q
 
 
-def _top_k_eig(E: np.ndarray, k: int) -> Tuple[np.ndarray, np.ndarray]:
+def _top_k_eig(E: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
     """Top-k eigenpairs of symmetric E by magnitude, ordered descending by value."""
     m = E.shape[0]
     if m > 200 and 0 < k < m - 2:
@@ -596,7 +595,7 @@ def build_tp_basis(
     x: np.ndarray,
     k: int = 10,
     shrink: bool = False,
-) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
     """Thin plate regression spline basis ('tp' / 'ts') following Wood (2003).
 
     With more than 2000 unique x values, magli places 2000 deterministic
@@ -674,7 +673,7 @@ def build_tp_basis(
     )
 
 
-def predict_smooth_basis(x: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
+def predict_smooth_basis(x: np.ndarray, meta: dict[str, Any]) -> np.ndarray:
     """Evaluate basis functions on new covariate values x using stored metadata."""
     bs = meta["bs"]
     if bs == "re":
@@ -714,8 +713,8 @@ def predict_smooth_basis(x: np.ndarray, meta: Dict[str, Any]) -> np.ndarray:
 
 
 def _pair_m(
-    m: Any, default: Tuple[int, int], *, bs_mode: bool = False
-) -> Tuple[int, int]:
+    m: Any, default: tuple[int, int], *, bs_mode: bool = False
+) -> tuple[int, int]:
     """Coerce m to a (basis, penalty) pair matching R mgcv's scalar rules."""
     if m is None:
         return default
@@ -738,9 +737,9 @@ def build_smooth_basis(
     x: np.ndarray,
     bs: str = "tp",
     k: int = 10,
-    knots: Optional[np.ndarray] = None,
-    m: Optional[Union[int, Tuple[int, int]]] = None,
-) -> Tuple[np.ndarray, List[np.ndarray], Dict]:
+    knots: np.ndarray | None = None,
+    m: int | tuple[int, int] | None = None,
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
     """Dispatch to the requested basis constructor.
 
     Note: ``bs='re'`` treats numeric and string values as categorical levels
@@ -799,8 +798,8 @@ def build_smooth_basis(
 
 
 def rescale_penalty(
-    X: np.ndarray, S_list: List[np.ndarray]
-) -> Tuple[List[np.ndarray], List[float]]:
+    X: np.ndarray, S_list: list[np.ndarray]
+) -> tuple[list[np.ndarray], list[float]]:
     """Rescale penalty matrix by norm(X, 'I')^2."""
     if not S_list:
         return [], []
@@ -815,8 +814,8 @@ def rescale_penalty(
 
 def absorb_sum_to_zero_constraint(
     X: np.ndarray,
-    S_list: List[np.ndarray],
-) -> Tuple[np.ndarray, List[np.ndarray], np.ndarray]:
+    S_list: list[np.ndarray],
+) -> tuple[np.ndarray, list[np.ndarray], np.ndarray]:
     """Absorb sample sum-to-zero constraint C beta = 0 where C = 1^T X."""
     C = np.sum(X, axis=0, keepdims=True)
     Q, _ = np.linalg.qr(C.T, mode="complete")

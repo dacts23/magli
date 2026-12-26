@@ -11,7 +11,7 @@ from . import eilers, wood
 __version__ = "2.5.0"
 
 __all__ = [
+    "__version__",
     "eilers",
     "wood",
-    "__version__",
 ]

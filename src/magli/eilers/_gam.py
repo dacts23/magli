@@ -11,24 +11,26 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
 
-from .._base import (
-    _GAMBase,
-    _active_x,
-    _bind_named_configs,
+from .._base import _GAMBase
+from .._families import resolve_family
+from .._formula import parse_formula
+from .._linalg import (
     _fit_summary_stats,
     _gcv_score,
     _is_constant_response,
-    _iter_1d,
     _qr_compress,
+)
+from .._plotting import plot_gamcore_decomposition
+from .._validation import (
+    _active_x,
+    _bind_named_configs,
+    _iter_1d,
     _require_bool,
     _require_int,
     _require_nonneg_float,
     _resolve_weights_arg,
     _validate_xyw,
 )
-from .._families import resolve_family
-from .._formula import parse_formula
-from .._plotting import plot_gamcore_decomposition
 from ..wood._tests import wood_test_stat
 from ._family_fit import _fit_family
 from ._gridsearch import run_eilers_gridsearch

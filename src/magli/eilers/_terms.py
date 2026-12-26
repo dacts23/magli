@@ -1,15 +1,15 @@
 """GAM term classes: spline, tensor, factor, and linear."""
 
-from typing import Dict, List, Optional, Union
+from __future__ import annotations
+
+from typing import Any
 
 import numpy as np
 
-from .._base import (
+from .._linalg import _khatri_rao, _kron_blocks, _kron_sum
+from .._terms import _FactorTerm, _LinearTerm, _Term
+from .._validation import (
     _expand_per_axis,
-    _khatri_rao,
-    _kron_blocks,
-    _kron_sum,
-    _missing_mask,
     _pop_alias,
     _require_int,
     _require_nonneg_float,
@@ -17,7 +17,6 @@ from .._base import (
 from ._bspline import b_spline_basis
 from ._penalty import (
     circular_second_diff_penalty,
-    ridge_penalty,
     second_diff_penalty,
     shape_constraint_penalty,
 )
@@ -28,24 +27,17 @@ _CONSTRAINTS = frozenset({
 _SHAPE_CONSTRAINTS = frozenset({'mono_inc', 'mono_dec', 'convex', 'concave'})
 
 
-class _Term:
-    """Base class for all GAM terms."""
-
-    n_coefs: int = 0
-
-    def compile(self, x: np.ndarray) -> None:
-        """One-time setup using training data."""
-
-    def build_penalties(self) -> List[np.ndarray]:
-        return []
-
-
 class _SplineTerm(_Term):
     """Univariate penalised B-spline smooth term."""
 
     __slots__ = (
-        'feature', 'n_splines', 'lam', 'spline_order',
-        '_edge_knots', 'constraint', 'n_coefs',
+        '_edge_knots',
+        'constraint',
+        'feature',
+        'lam',
+        'n_coefs',
+        'n_splines',
+        'spline_order',
     )
 
     def __init__(
@@ -54,7 +46,7 @@ class _SplineTerm(_Term):
         n_splines: int = 10,
         lam: float = 1.0,
         spline_order: int = 3,
-        constraint: Optional[str] = None,
+        constraint: str | None = None,
     ) -> None:
         if constraint in ('monotonic_inc', 'monotonic_dec'):
             constraint = 'mono_inc' if constraint == 'monotonic_inc' else 'mono_dec'
@@ -85,7 +77,7 @@ class _SplineTerm(_Term):
             if constraint == 'periodic'
             else n_splines
         )
-        self._edge_knots: Optional[np.ndarray] = None
+        self._edge_knots: np.ndarray | None = None
 
     def compile(self, x: np.ndarray) -> None:
         col = np.asarray(x[:, self.feature], dtype=float).ravel()
@@ -100,12 +92,12 @@ class _SplineTerm(_Term):
             periodic=self.constraint == 'periodic',
         )
 
-    def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:
-        l = lam if lam is not None else self.lam
+    def build_penalty(self, lam: float | None = None) -> np.ndarray:
+        lam_val = lam if lam is not None else self.lam
         K_eff = self.n_coefs
         if self.constraint == 'periodic':
-            return circular_second_diff_penalty(K_eff, l)
-        return second_diff_penalty(K_eff, l)
+            return circular_second_diff_penalty(K_eff, lam_val)
+        return second_diff_penalty(K_eff, lam_val)
 
     @property
     def has_shape_constraint(self) -> bool:
@@ -123,7 +115,7 @@ class _SplineTerm(_Term):
             )
         return np.zeros((self.n_coefs, self.n_coefs))
 
-    def penalty_bases(self) -> List[np.ndarray]:
+    def penalty_bases(self) -> list[np.ndarray]:
         return [self.build_penalty(1.0)]
 
 
@@ -131,16 +123,23 @@ class _TensorTerm(_Term):
     """Tensor-product B-spline interaction term (2+D)."""
 
     __slots__ = (
-        'features', 'd', 'n_splines_per', 'lam_per', 'lam',
-        'spline_order', 'spline_order_per', '_edge_knots', 'n_coefs',
+        '_edge_knots',
+        'd',
+        'features',
+        'lam',
+        'lam_per',
+        'n_coefs',
+        'n_splines_per',
+        'spline_order',
+        'spline_order_per',
     )
 
     def __init__(
         self,
-        features: List[int],
-        n_splines: Union[int, List[int]] = 5,
-        lam: Union[float, List[float]] = 1.0,
-        spline_order: Union[int, List[int]] = 3,
+        features: list[int],
+        n_splines: int | list[int] = 5,
+        lam: float | list[float] = 1.0,
+        spline_order: int | list[int] = 3,
     ) -> None:
         self.features = [int(f) for f in features]
         self.d = len(self.features)
@@ -168,7 +167,7 @@ class _TensorTerm(_Term):
         self.lam = self.lam_per[0]
         self.spline_order = self.spline_order_per[0]
         self.n_coefs = int(np.prod(self.n_splines_per))
-        self._edge_knots: List[np.ndarray] = []
+        self._edge_knots: list[np.ndarray] = []
 
     def compile(self, x: np.ndarray) -> None:
         cols = np.asarray(x[:, self.features], dtype=float)
@@ -188,7 +187,7 @@ class _TensorTerm(_Term):
             for i in range(self.d)
         ])
 
-    def build_penalty(self, lam: Optional[List[float]] = None) -> np.ndarray:
+    def build_penalty(self, lam: list[float] | None = None) -> np.ndarray:
         lams = lam if lam is not None else self.lam_per
         if isinstance(lams, (int, float)):
             lams = [float(lams)] * self.d
@@ -197,108 +196,17 @@ class _TensorTerm(_Term):
             for i in range(self.d)
         ])
 
-    def penalty_bases(self) -> List[np.ndarray]:
+    def penalty_bases(self) -> list[np.ndarray]:
         S_list = [second_diff_penalty(sz, 1.0) for sz in self.n_splines_per]
         return _kron_blocks(S_list)
 
 
-class _FactorTerm(_Term):
-    """Categorical / factor term with one-hot or dummy encoding."""
-
-    __slots__ = ('feature', 'lam', 'coding', 'full_levels', '_levels', 'n_coefs')
-
-    def __init__(
-        self,
-        feature: int,
-        lam: float = 1.0,
-        coding: str = 'one-hot',
-        full_levels: bool = False,
-    ) -> None:
-        if coding not in ('one-hot', 'dummy'):
-            raise ValueError(
-                f"Unknown coding '{coding}'. Choose 'one-hot' or 'dummy'."
-            )
-        lam = _require_nonneg_float(lam, "lam")
-        self.feature = int(feature)
-        self.lam = lam
-        self.coding = coding
-        self.full_levels = bool(full_levels)
-        self._levels: Optional[np.ndarray] = None
-        self.n_coefs = 0
-
-    def compile(self, x: np.ndarray) -> None:
-        raw = np.asarray(x[:, self.feature]).ravel()
-        try:
-            self._levels = np.unique(raw)
-        except TypeError as exc:
-            raise ValueError(
-                f"Factor term feature {self.feature} contains mixed or "
-                "unorderable types; use a uniformly typed categorical column."
-            ) from exc
-        self.n_coefs = (
-            len(self._levels)
-            if (self.coding == 'one-hot' or self.full_levels)
-            else len(self._levels) - 1
-        )
-        if self.n_coefs <= 0:
-            raise ValueError(
-                f"Factor term feature {self.feature} requires at least 2 levels "
-                f"for dummy coding (got {len(self._levels)})."
-            )
-
-    def build_columns(self, x: np.ndarray) -> np.ndarray:
-        if self._levels is None:
-            self.compile(x)
-        col = np.asarray(x[:, self.feature]).ravel()
-        missing = _missing_mask(col)
-        B = np.full((len(col), len(self._levels)), np.nan, dtype=float)
-        valid = ~missing
-        if np.any(valid):
-            B_val = (col[valid, None] == self._levels[None, :]).astype(float)
-            unseen = ~np.any(B_val > 0.0, axis=1)
-            if np.any(unseen):
-                vals = ", ".join(sorted({repr(v) for v in col[valid][unseen]}))
-                raise ValueError(
-                    f"Unseen level(s) {vals} for factor feature {self.feature}; "
-                    f"training levels: {list(self._levels)}"
-                )
-            B[valid, :] = B_val
-        return B[:, 1:] if (self.coding == 'dummy' and not self.full_levels) else B
-
-    def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:
-        return ridge_penalty(self.n_coefs, lam if lam is not None else self.lam)
-
-    def penalty_bases(self) -> List[np.ndarray]:
-        return [np.eye(self.n_coefs)]
-
-
-class _LinearTerm(_Term):
-    """Linear (unpenalised by default) term."""
-
-    __slots__ = ('feature', 'lam', 'n_coefs')
-
-    def __init__(self, feature: int, lam: float = 0.0) -> None:
-        lam = _require_nonneg_float(lam, "lam")
-        self.feature = int(feature)
-        self.lam = lam
-        self.n_coefs = 1
-
-    def build_columns(self, x: np.ndarray) -> np.ndarray:
-        return np.asarray(x[:, self.feature], dtype=float).ravel().reshape(-1, 1)
-
-    def build_penalty(self, lam: Optional[float] = None) -> np.ndarray:
-        return np.array([[lam if lam is not None else self.lam]], dtype=float)
-
-    def penalty_bases(self) -> List[np.ndarray]:
-        return [np.array([[1.0]])]
-
-
 def instantiate_terms(
-    configs: List[Dict],
+    configs: list[dict[str, Any]],
     spline_order: int,
-) -> List[_Term]:
+) -> list[_Term]:
     """Create term objects from parsed config dicts."""
-    terms: List[_Term] = []
+    terms: list[_Term] = []
     for cfg in configs:
         t = cfg['type']
         feats = cfg['features']

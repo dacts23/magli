@@ -1,20 +1,22 @@
 """Formula string parser for Generalized Additive Model (GAM) terms."""
 
+from __future__ import annotations
+
 import ast
-from typing import Any, Dict, List
+from typing import Any
 
 
 def _eval_ast(node: ast.AST) -> Any:
     return node.id if isinstance(node, ast.Name) else ast.literal_eval(node)
 
 
-def _flatten_plus(node: ast.AST) -> List[ast.AST]:
+def _flatten_plus(node: ast.AST) -> list[ast.AST]:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         return _flatten_plus(node.left) + _flatten_plus(node.right)
     return [node]
 
 
-def parse_formula(formula: str) -> List[Dict[str, Any]]:
+def parse_formula(formula: str) -> list[dict[str, Any]]:
     r"""Parse an additive model formula string into structured term specifications.
 
     Parses formula expressions composed of additive terms joined by ``+``,
@@ -86,7 +88,7 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
     except SyntaxError as exc:
         raise ValueError(f"Cannot parse formula '{formula}'.") from exc
 
-    result: List[Dict[str, Any]] = []
+    result: list[dict[str, Any]] = []
     has_int = False
     has_str = False
     for node in _flatten_plus(tree):
@@ -102,8 +104,10 @@ def parse_formula(formula: str) -> List[Dict[str, Any]]:
                 f"Starred '**kwargs' unpacking is not supported in formula '{formula}'."
             )
         positional = [_eval_ast(a) for a in node.args]
-        kwargs: Dict[str, Any] = {}
+        kwargs: dict[str, Any] = {}
         for kw in node.keywords:
+            if kw.arg is None:
+                continue
             if kw.arg in kwargs:
                 raise ValueError(
                     f"Duplicate keyword argument '{kw.arg}' in '{func_name}()' of formula '{formula}'."

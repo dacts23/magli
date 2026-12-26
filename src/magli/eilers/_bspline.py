@@ -1,5 +1,7 @@
 """Vectorized De Boor B-spline basis construction."""
 
+from __future__ import annotations
+
 import numpy as np
 from numpy.typing import ArrayLike
 
@@ -90,6 +92,7 @@ def b_spline_basis(
         bases = left + right
 
     if (np.any(x_extrap_l) or np.any(x_extrap_r)) and k > 0 and not periodic:
+        assert prev_bases is not None
         bases[~x_interp] = 0.0
         denom_l = aug_knots[k:-1] - aug_knots[:-k - 1]
         left_g = prev_bases[:, :-1] / denom_l

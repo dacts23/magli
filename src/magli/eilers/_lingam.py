@@ -5,7 +5,8 @@ from typing import Optional, Tuple
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import (
+from .._plotting import plot_lingam_decomposition
+from .._validation import (
     _check_univariate_x,
     _iter_1d,
     _require_bool,
@@ -13,7 +14,6 @@ from .._base import (
     _require_nonneg_float,
     _resolve_lingam_params,
 )
-from .._plotting import plot_lingam_decomposition
 from ._gam import GAMCore
 from ._terms import _SplineTerm
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Tuple
 
 import numpy as np
 from scipy import integrate, stats
@@ -24,9 +23,9 @@ def _liu2(x: float, lam: np.ndarray, df: np.ndarray) -> float:
     t = (x - mu_q) / np.sqrt(2.0 * c2)
     if c3 == 0.0 or s1 == 0.0:
         return float(stats.norm.sf(t))
-    a, l = 1.0 / abs(s1), c2**3 / c3**2
-    q = (t if s1 >= 0 else -t) * np.sqrt(2.0) * a + l
-    sf = stats.chi2.sf(q, l)
+    a, df_liu = 1.0 / abs(s1), c2**3 / c3**2
+    q = (t if s1 >= 0 else -t) * np.sqrt(2.0) * a + df_liu
+    sf = stats.chi2.sf(q, df_liu)
     return float(sf if s1 >= 0 else 1.0 - sf)
 
 
@@ -49,22 +48,22 @@ def _psum_chisq(x: float, lam: np.ndarray, df: np.ndarray) -> float:
     lam, x = lam / scale, x / scale
     u_lam, inv = np.unique(lam, return_inverse=True)
     u_df = np.bincount(inv, weights=df)
-    pairs = [(float(l), float(d)) for l, d in zip(u_lam, u_df) if d != 0.0]
+    pairs = [(float(lam_i), float(d)) for lam_i, d in zip(u_lam, u_df) if d != 0.0]
     if not pairs:
         return 1.0 if x < 0.0 else 0.0
-    if x <= 0.0 and all(l >= 0.0 for l, _ in pairs):
+    if x <= 0.0 and all(lam_i >= 0.0 for lam_i, _ in pairs):
         return 1.0
-    if x > 0.0 and all(l <= 0.0 for l, _ in pairs):
+    if x > 0.0 and all(lam_i <= 0.0 for lam_i, _ in pairs):
         return 0.0
     atan, log1p, sin, cos, exp = math.atan, math.log1p, math.sin, math.cos, math.exp
 
     def integrand(u: float) -> float:
         if u == 0.0:
-            return 0.5 * (sum(d * l for l, d in pairs) - x)
+            return 0.5 * (sum(d * lam_i for lam_i, d in pairs) - x)
         theta = -0.5 * x * u
         log_rho = 0.0
-        for l, d in pairs:
-            lu = l * u
+        for lam_i, d in pairs:
+            lu = lam_i * u
             theta += 0.5 * d * atan(lu)
             log_rho += d * log1p(lu * lu)
         return sin(theta) * exp(-0.25 * log_rho) / u
@@ -75,21 +74,21 @@ def _psum_chisq(x: float, lam: np.ndarray, df: np.ndarray) -> float:
         warnings.simplefilter("ignore")
         if use_weighted:
             const = 0.25 * math.pi * sum(
-                d * (1.0 if l > 0.0 else (-1.0 if l < 0.0 else 0.0))
-                for l, d in pairs
+                d * (1.0 if lam_i > 0.0 else (-1.0 if lam_i < 0.0 else 0.0))
+                for lam_i, d in pairs
             )
 
-            def parts(u: float) -> Tuple[float, float]:
+            def parts(u: float) -> tuple[float, float]:
                 phi = const
                 log_rho = 0.0
-                for l, d in pairs:
-                    lu = l * u
+                for lam_i, d in pairs:
+                    lu = lam_i * u
                     phi += 0.5 * d * (
                         atan(lu)
                         - (
                             0.5 * math.pi
-                            if l > 0.0
-                            else (-0.5 * math.pi if l < 0.0 else 0.0)
+                            if lam_i > 0.0
+                            else (-0.5 * math.pi if lam_i < 0.0 else 0.0)
                         )
                     )
                     log_rho += d * log1p(lu * lu)
@@ -159,7 +158,7 @@ def wood_re_test(
     end: int,
     res_df: float = -1.0,
     other_re_mask: np.ndarray | None = None,
-) -> Tuple[float, float, float]:
+) -> tuple[float, float, float]:
     """Return (stat, pval, rank) for zero-null-space smooths (re, ts, cs, cc, cp), following mgcv::reTest."""
     p, q = len(coef), end - start
     if other_re_mask is None or not np.any(other_re_mask):
@@ -201,7 +200,7 @@ def wood_re_test(
         return float(np.inf), 0.0, float(q)
     rank = int(np.sum(ev > ev[0] * np.finfo(float).eps ** 0.8)) if len(ev) and ev[0] > 0 else q
     if res_df > 0:
-        k0 = max(1, int(round(res_df)))
+        k0 = max(1, round(res_df))
         pval = _psum_chisq(0.0, np.append(ev, -stat / k0), np.append(np.ones(len(ev)), k0))
     else:
         pval = _psum_chisq(stat, ev, np.ones(len(ev)))
@@ -210,7 +209,7 @@ def wood_re_test(
 
 def wood_test_stat(
     p: np.ndarray, X: np.ndarray, V: np.ndarray, rank: float, res_df: float = -1.0
-) -> Tuple[float, float, float]:
+) -> tuple[float, float, float]:
     """Return (stat, pval, rank) for H0: smooth term == 0, following mgcv::testStat(type=0).
 
     ``X`` is the (weighted) design block of the term, ``V`` its Bayesian covariance block,
@@ -282,7 +281,7 @@ def wood_test_stat(
         if res_df <= 0:
             pval = 0.5 * (_psum_chisq(d, val, np.ones(k1)) + _psum_chisq(d1, val, np.ones(k1)))
         else:
-            k0 = max(1, int(round(res_df)))
+            k0 = max(1, round(res_df))
             lam_df = np.append(np.ones(len(val)), k0)
             pval = 0.5 * sum(
                 _psum_chisq(0.0, np.append(val, -dd / k0), lam_df) for dd in (d, d1)

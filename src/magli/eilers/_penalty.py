@@ -1,5 +1,7 @@
 """Penalty matrix builders for GAM regularisation."""
 
+from __future__ import annotations
+
 import numpy as np
 
 
@@ -11,8 +13,8 @@ def second_diff_penalty(k: int, lam: float) -> np.ndarray:
 
 def circular_second_diff_penalty(k: int, lam: float) -> np.ndarray:
     """Circular second-difference penalty for periodic splines."""
-    I = np.eye(k)
-    D2 = np.roll(I, -1, axis=1) - 2.0 * I + np.roll(I, 1, axis=1)
+    eye = np.eye(k)
+    D2 = np.roll(eye, -1, axis=1) - 2.0 * eye + np.roll(eye, 1, axis=1)
     return lam * (D2.T @ D2)
 
 

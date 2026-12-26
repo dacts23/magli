@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import warnings
-from typing import Any, Dict, List, Optional, Tuple, Union
+from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 from scipy import linalg
 
-from .._base import (
+from .._linalg import _khatri_rao, _kron_blocks
+from .._terms import _FactorTerm, _LinearTerm
+from .._terms import _Term as _WoodTerm
+from .._validation import (
     _expand_per_axis,
-    _khatri_rao,
-    _kron_blocks,
     _pop_alias,
     _require_bool,
     _require_int,
     _require_nonneg_float,
 )
-from ..eilers._terms import _FactorTerm, _LinearTerm, _Term as _WoodTerm
 from ._smooths import (
     _pair_m,
     absorb_sum_to_zero_constraint,
@@ -27,7 +28,7 @@ from ._smooths import (
 )
 
 
-def _validate_by(by: Optional[int]) -> Optional[int]:
+def _validate_by(by: int | None) -> int | None:
     """Validate optional varying-coefficient feature index."""
     if by is None:
         return None
@@ -36,7 +37,7 @@ def _validate_by(by: Optional[int]) -> Optional[int]:
     return int(by)
 
 
-def _cached_columns(term: Any, curr_cols: np.ndarray) -> Optional[np.ndarray]:
+def _cached_columns(term: Any, curr_cols: np.ndarray) -> np.ndarray | None:
     """Return cached compiled design block if curr_cols exactly matches training columns."""
     if (
         term._cached_cols is not None
@@ -53,10 +54,32 @@ def _by_allows_constraint(by_col: np.ndarray) -> bool:
         return False  # documented magli extension; mgcv gam errors on zero by
     by_sd = float(np.std(by_col, ddof=1)) if by_col.size > 1 else 0.0
     by_mean = float(np.mean(by_col))
-    return by_sd <= by_mean * np.finfo(float).eps * 1000.0
+    return bool(by_sd <= by_mean * np.finfo(float).eps * 1000.0)
 
 
-def _append_select_null_penalty(penalties: List[np.ndarray]) -> None:
+def _apply_by_and_constraint(
+    X_raw: np.ndarray,
+    S_scaled: list[np.ndarray],
+    x: np.ndarray,
+    by: int | None,
+    absorb_cons: bool,
+    *,
+    skip_cons: bool = False,
+) -> tuple[np.ndarray, list[np.ndarray], np.ndarray, bool]:
+    """Apply optional varying-coefficient ``by`` scaling and sum-to-zero absorption."""
+    by_absorbs = False
+    if by is not None:
+        by_col = np.asarray(x[:, by], dtype=float).ravel()
+        X_raw = X_raw * by_col[:, None]
+        by_absorbs = _by_allows_constraint(by_col)
+
+    if skip_cons or not absorb_cons or (by is not None and not by_absorbs):
+        return X_raw, S_scaled, np.eye(X_raw.shape[1]), False
+    X_abs, pens, Z = absorb_sum_to_zero_constraint(X_raw, S_scaled)
+    return X_abs, pens, Z, True
+
+
+def _append_select_null_penalty(penalties: list[np.ndarray]) -> None:
     """Append R mgcv's null-space penalty H = U_0 U_0^T for select=True."""
     if not penalties:
         return
@@ -106,7 +129,7 @@ def _drop_smooth_columns(term: Any, drop: np.ndarray) -> None:
 
 
 def _augment_smooth_matrix(
-    X: np.ndarray, penalties: List[np.ndarray], n: int, np_total: int, start: int
+    X: np.ndarray, penalties: list[np.ndarray], n: int, np_total: int, start: int
 ) -> np.ndarray:
     """Build mgcv::augment.smX equivalent [X; penalty sqrt] for side constraints."""
     p = X.shape[1]
@@ -136,7 +159,7 @@ def _augment_smooth_matrix(
 
 
 def apply_side_constraints(
-    terms: List[Any], x: np.ndarray, fit_intercept: bool
+    terms: list[Any], x: np.ndarray, fit_intercept: bool
 ) -> None:
     """Apply mgcv gam.side-equivalent identifiability drops to overlapping smooths."""
     infos = []
@@ -168,9 +191,9 @@ def apply_side_constraints(
     infos.sort(key=lambda item: (item[0], item[1]))
     n = x.shape[0]
     tol = np.sqrt(np.finfo(float).eps)
-    processed = []
+    processed: list[tuple[int, set[tuple[int, int | None]]]] = []
     aug_cache = {}
-    for dim, idx, term, keys in infos:
+    for _dim, idx, term, keys in infos:
         B = term.build_columns(x)
         pens = term.build_penalties()
         user_sp = getattr(term, "_penalty_user_sp", None)
@@ -224,12 +247,12 @@ def _marginal_null_dim(bs: str, m: Any) -> int:
 
 
 def _select_extra_range(
-    bs_per: List[str],
-    m_per: List[Any],
+    bs_per: list[str],
+    m_per: list[Any],
     interaction: bool,
     absorb_cons: bool,
-    by: Optional[int],
-) -> Tuple[int, int]:
+    by: int | None,
+) -> tuple[int, int]:
     """Return (min_extra, max_extra) null-space penalties added by select=True."""
     m_nulls = [_marginal_null_dim(b, m_i) for b, m_i in zip(bs_per, m_per)]
     if interaction:
@@ -253,13 +276,13 @@ def _select_extra_range(
 
 
 def _parse_wood_sp(
-    sp: Optional[Union[float, List[Optional[float]]]],
+    sp: float | Sequence[float | None] | None,
     fx: bool,
     select: bool,
     d: int,
     *,
-    select_extra: Optional[Tuple[int, int]] = None,
-) -> Optional[List[Optional[float]]]:
+    select_extra: tuple[int, int] | None = None,
+) -> list[float | None] | None:
     """Validate fx, scalar/sequence sp, and select=True penalty lengths for Wood terms."""
     fx = _require_bool(fx, "fx")
     if fx and sp is not None:
@@ -269,13 +292,12 @@ def _parse_wood_sp(
     lo_e, hi_e = (
         (0, 0) if not select else ((1, 1) if select_extra is None else select_extra)
     )
-    is_seq = isinstance(sp, (list, tuple, np.ndarray)) and not (
-        isinstance(sp, np.ndarray) and sp.ndim == 0
-    )
     if sp is None:
         return None
-    if is_seq:
-        vals = [
+    if isinstance(sp, (list, tuple, np.ndarray)) and not (
+        isinstance(sp, np.ndarray) and sp.ndim == 0
+    ):
+        vals: list[float | None] = [
             None if v is None else _require_nonneg_float(v, "lam' / 'sp")
             for v in sp
         ]
@@ -334,12 +356,12 @@ class _WoodSplineTerm(_WoodTerm):
         feature: int,
         k: int = 10,
         bs: str = "tp",
-        sp: Optional[float] = None,
+        sp: float | None = None,
         fx: bool = False,
-        m: Optional[Union[int, Tuple[int, int]]] = None,
-        knots: Optional[np.ndarray] = None,
-        constraint: Optional[str] = None,
-        by: Optional[int] = None,
+        m: int | tuple[int, int] | None = None,
+        knots: np.ndarray | None = None,
+        constraint: str | None = None,
+        by: int | None = None,
         select: bool = False,
         absorb_cons: bool = True,
     ) -> None:
@@ -366,15 +388,15 @@ class _WoodSplineTerm(_WoodTerm):
             [self.bs], [self.m], False, self.absorb_cons, self.by
         )
         self.sp = _parse_wood_sp(sp, fx, select, d=1, select_extra=sel_range)
-        self._user_sp: Optional[List[Optional[float]]] = (
+        self._user_sp: list[float | None] | None = (
             list(self.sp) if self.sp is not None else None
         )
-        self._penalty_user_sp: Optional[List[Optional[float]]] = None
-        self._Z: Optional[np.ndarray] = None
-        self._penalties: List[np.ndarray] = []
-        self._meta: Dict[str, Any] = {}
-        self._cached_cols: Optional[np.ndarray] = None
-        self._cached_X: Optional[np.ndarray] = None
+        self._penalty_user_sp: list[float | None] | None = None
+        self._Z: np.ndarray | None = None
+        self._penalties: list[np.ndarray] = []
+        self._meta: dict[str, Any] = {}
+        self._cached_cols: np.ndarray | None = None
+        self._cached_X: np.ndarray | None = None
         self._has_centering_cons: bool = False
         self.n_coefs = 0
 
@@ -396,26 +418,11 @@ class _WoodSplineTerm(_WoodTerm):
             col, bs=self.bs, k=self.k, knots=self.knots, m=self.m
         )
         S_scaled, _ = rescale_penalty(X_raw, S_list)
-        by_absorbs = False
-        if self.by is not None:
-            by_col = np.asarray(x[:, self.by], dtype=float).ravel()
-            X_raw = X_raw * by_col[:, None]
-            by_absorbs = _by_allows_constraint(by_col)
-
-        if (
-            self.bs == "re"
-            or not self.absorb_cons
-            or (self.by is not None and not by_absorbs)
-        ):
-            X_abs = X_raw
-            self._penalties = S_scaled
-            self._Z = np.eye(X_raw.shape[1])
-            self._has_centering_cons = False
-        else:
-            X_abs, self._penalties, self._Z = absorb_sum_to_zero_constraint(
-                X_raw, S_scaled
+        X_abs, self._penalties, self._Z, self._has_centering_cons = (
+            _apply_by_and_constraint(
+                X_raw, S_scaled, x, self.by, self.absorb_cons, skip_cons=(self.bs == "re")
             )
-            self._has_centering_cons = True
+        )
         if self.select and not (
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):
@@ -438,7 +445,7 @@ class _WoodSplineTerm(_WoodTerm):
                         "(main, null_space) or use sp=0 for fx=TRUE."
                     )
                 else:
-                    self._penalty_user_sp = list(self._user_sp) + [None]
+                    self._penalty_user_sp = [*list(self._user_sp), None]
             else:
                 self._penalty_user_sp = None
         else:
@@ -469,7 +476,7 @@ class _WoodSplineTerm(_WoodTerm):
             B = B * by_col[:, None]
         return B
 
-    def build_penalties(self) -> List[np.ndarray]:
+    def build_penalties(self) -> list[np.ndarray]:
         return [p.copy() for p in self._penalties]
 
 
@@ -478,15 +485,15 @@ class _WoodTensorTerm(_WoodTerm):
 
     def __init__(
         self,
-        features: List[int],
-        k: Union[int, List[int]] = 5,
-        bs: Union[str, List[str]] = "cr",
-        sp: Optional[Union[float, List[float]]] = None,
+        features: list[int],
+        k: int | list[int] = 5,
+        bs: str | list[str] = "cr",
+        sp: float | list[float] | None = None,
         fx: bool = False,
-        m: Optional[Union[int, List[Any]]] = None,
-        knots: Optional[Union[np.ndarray, List[Any]]] = None,
+        m: int | list[Any] | None = None,
+        knots: np.ndarray | list[Any] | None = None,
         interaction: bool = False,
-        by: Optional[int] = None,
+        by: int | None = None,
         select: bool = False,
         absorb_cons: bool = True,
     ) -> None:
@@ -518,26 +525,27 @@ class _WoodTensorTerm(_WoodTerm):
             self.bs_per, self.m_per, self.interaction, self.absorb_cons, self.by
         )
         self.sp = _parse_wood_sp(sp, fx, select, d=self.d, select_extra=sel_range)
-        self._user_sp: Optional[List[Optional[float]]] = (
+        self._user_sp: list[float | None] | None = (
             list(self.sp) if self.sp is not None else None
         )
-        self._penalty_user_sp: Optional[List[Optional[float]]] = None
+        self._penalty_user_sp: list[float | None] | None = None
+        self.knots_per: list[np.ndarray | None]
         if (
             isinstance(knots, (list, tuple))
             and knots
             and not any(isinstance(v, (list, tuple, np.ndarray)) or v is None for v in knots)
         ):
-            self.knots_per = [knots] * self.d
+            self.knots_per = [np.asarray(knots, dtype=float)] * self.d
         else:
             self.knots_per = _expand_per_axis(knots, self.d, "knots", seq_types=(list, tuple))
 
-        self._Z: Optional[np.ndarray] = None
-        self._penalties: List[np.ndarray] = []
-        self._marginal_meta: List[Dict] = []
-        self._marginal_Z: List[np.ndarray] = []
-        self._marginal_Xp_inv: List[Optional[np.ndarray]] = []
-        self._cached_cols: Optional[np.ndarray] = None
-        self._cached_X: Optional[np.ndarray] = None
+        self._Z: np.ndarray | None = None
+        self._penalties: list[np.ndarray] = []
+        self._marginal_meta: list[dict] = []
+        self._marginal_Z: list[np.ndarray] = []
+        self._marginal_Xp_inv: list[np.ndarray | None] = []
+        self._cached_cols: np.ndarray | None = None
+        self._cached_X: np.ndarray | None = None
         self._has_centering_cons: bool = False
         self.n_coefs = 0
 
@@ -608,26 +616,16 @@ class _WoodTensorTerm(_WoodTerm):
         TS_list = [0.5 * (P_i + P_i.T) for P_i in _kron_blocks(marg_S)]
 
         S_scaled, _ = rescale_penalty(X_te, TS_list)
-        by_absorbs = False
-        if self.by is not None:
-            by_col = np.asarray(x[:, self.by], dtype=float).ravel()
-            X_te = X_te * by_col[:, None]
-            by_absorbs = _by_allows_constraint(by_col)
-
-        if (
-            self.interaction
-            or not self.absorb_cons
-            or "re" in self.bs_per
-            or (self.by is not None and not by_absorbs)
-        ):
-            X_abs, self._penalties = X_te, S_scaled
-            self._Z = np.eye(X_te.shape[1])
-            self._has_centering_cons = False
-        else:
-            X_abs, self._penalties, self._Z = absorb_sum_to_zero_constraint(
-                X_te, S_scaled
+        X_abs, self._penalties, self._Z, self._has_centering_cons = (
+            _apply_by_and_constraint(
+                X_te,
+                S_scaled,
+                x,
+                self.by,
+                self.absorb_cons,
+                skip_cons=(self.interaction or "re" in self.bs_per),
             )
-            self._has_centering_cons = True
+        )
         if self.select and not (
             self._user_sp is not None and all(v == 0.0 for v in self._user_sp)
         ):
@@ -642,7 +640,7 @@ class _WoodTensorTerm(_WoodTerm):
                         base_user_sp = [self._user_sp[i] for i in keep]
                     else:
                         base_user_sp = list(self._user_sp[: self.d])
-                    null_user_sp: Optional[List[Optional[float]]] = [self._user_sp[-1]]
+                    null_user_sp: list[float | None] | None = [self._user_sp[-1]]
                 else:
                     zeros = [i for i, v in enumerate(self._user_sp) if v == 0.0]
                     if 0 < len(zeros) < len(self._user_sp):
@@ -714,7 +712,7 @@ class _WoodTensorTerm(_WoodTerm):
             res = res * by_col[:, None]
         return res
 
-    def build_penalties(self) -> List[np.ndarray]:
+    def build_penalties(self) -> list[np.ndarray]:
         return [p.copy() for p in self._penalties]
 
 
@@ -730,7 +728,7 @@ class _WoodFactorTerm(_FactorTerm):
 _WoodLinearTerm = _LinearTerm
 
 
-def _default_spline_m_1d(bs_val: str, spline_order: int) -> Optional[Tuple[int, int]]:
+def _default_spline_m_1d(bs_val: str, spline_order: int) -> tuple[int, int] | None:
     bs_lower = str(bs_val).lower()
     order = int(spline_order)
     if bs_lower in ("bs", "b"):
@@ -741,11 +739,11 @@ def _default_spline_m_1d(bs_val: str, spline_order: int) -> Optional[Tuple[int, 
 
 
 def instantiate_wood_terms(
-    configs: List[Dict[str, Any]],
+    configs: list[dict[str, Any]],
     select: bool = False,
     fit_intercept: bool = True,
     spline_order: int = 3,
-) -> List[_WoodTerm]:
+) -> list[_WoodTerm]:
     """Instantiate Wood term objects from parsed formula config dicts."""
     n_onehot = sum(
         1
@@ -757,7 +755,7 @@ def instantiate_wood_terms(
             "f(..., coding='one-hot') in the Wood backend is collinear with the intercept "
             "(or another one-hot factor); use coding='dummy', fit_intercept=False, or s(..., bs='re')."
         )
-    terms: List[_WoodTerm] = []
+    terms: list[_WoodTerm] = []
     spline_order = _require_int(spline_order, "spline_order")
     promote_dummy = (not fit_intercept) and n_onehot == 0
     promoted = False
