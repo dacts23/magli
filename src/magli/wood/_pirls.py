@@ -12,6 +12,7 @@ from .._linalg import _qr_compress
 from .._validation import _normalize_wood_method, _validate_scale
 from ._criteria import _setup_penalties, _solve_penalized_system
 from ._inference import _assess_fit_degeneracy, _compute_term_tests
+from ._optimizer import _optimize_wood_rho
 
 
 def _pirls_wood(
@@ -146,6 +147,150 @@ def _pirls_wood(
     }
 
 
+def _assemble_penalty(
+    pen_bounds: list[tuple[int, int]],
+    pen_sub: list[np.ndarray],
+    sp_vals: list[float],
+    p: int,
+) -> np.ndarray:
+    """Assemble full penalty matrix ``S_total`` from active blocks and smoothing parameters."""
+    S_total = np.zeros((p, p), dtype=float)
+    for (s0, s1), sub, l_val in zip(pen_bounds, pen_sub, sp_vals):
+        if s1 > s0 and l_val > 0.0:
+            S_total[s0:s1, s0:s1] += l_val * sub
+    return S_total
+
+
+def _dW_deta_canonical(
+    W: np.ndarray,
+    mu: np.ndarray,
+    eta: np.ndarray,
+    active: np.ndarray,
+    family: Family,
+) -> np.ndarray:
+    """Derivative ``dW/deta`` of working weights for canonical-link families."""
+    if family.name == "binomial":
+        eps = np.finfo(float).eps
+        # For logit: W = w * mu * (1 - mu), so dW/deta = W * (1 - 2 * mu) off the cap/floor.
+        return np.where(
+            active & (W > eps) & (np.abs(eta) < 50.0), W * (1.0 - 2.0 * mu), 0.0
+        )
+    raise NotImplementedError(
+        f"Working-weight derivative dW/deta is not implemented for family '{family.name}'."
+    )
+
+
+def _ubre_score_and_grad(
+    X: np.ndarray,
+    pirls: dict[str, Any],
+    active: np.ndarray,
+    n_obs: int,
+    gamma: float,
+    current_sp: list[float],
+    S_total: np.ndarray,
+    pen: dict[str, Any],
+    family: Family,
+    compute_grad: bool,
+) -> tuple[float, np.ndarray | None]:
+    """Compute UBRE score and optional analytic gradient w.r.t. log smoothing parameters."""
+    free_indices = pen["free_indices"]
+    deviance = float(pirls["deviance"])
+    edf = float(pirls["edf"])
+    if n_obs <= 0:
+        return float("nan"), (np.zeros(len(free_indices), dtype=float) if compute_grad else None)
+
+    score = float(deviance / n_obs - 1.0 + 2.0 * gamma * edf / n_obs)
+    if not compute_grad:
+        return score, None
+
+    grad = np.zeros(len(free_indices), dtype=float)
+    if not free_indices:
+        return score, grad
+
+    coef = pirls["coef"]
+    H_inv = pirls["H_inv"]
+    XtWX = pirls["XtWX"]
+    W = pirls["W"]
+    mu = pirls["mu"]
+    eta = pirls["eta"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+
+    H_XtWX_H = (H_inv @ XtWX) @ H_inv
+    # Use H_inv @ S_total @ H_inv to avoid cancellation when S_total is small.
+    X_H_inv = X @ H_inv
+    m_diag = np.sum((X_H_inv @ S_total) * X_H_inv, axis=1)
+    dW_deta = _dW_deta_canonical(W, mu, eta, active, family)
+    # Envelope identity for canonical link: d(deviance)/dbeta = -2 * S_total @ beta.
+    grad_beta_part = -2.0 * (S_total @ coef) + 2.0 * gamma * (X.T @ (dW_deta * m_diag))
+
+    for k_i, idx in enumerate(free_indices):
+        s0, s1 = pen_bounds[idx]
+        lam_j = current_sp[idx]
+        if s1 <= s0 or lam_j <= 0.0:
+            continue
+        sub = pen_sub[idx]
+        dbeta = -(H_inv[:, s0:s1] @ (lam_j * (sub @ coef[s0:s1])))
+        direct_dedf = -lam_j * float(np.sum(H_XtWX_H[s0:s1, s0:s1] * sub))
+        grad[k_i] = (float(grad_beta_part @ dbeta) + 2.0 * gamma * direct_dedf) / n_obs
+    return score, grad
+
+
+def _eval_wood_family_criterion(
+    rho_vec: np.ndarray,
+    X: np.ndarray,
+    y: np.ndarray,
+    w: np.ndarray,
+    off: np.ndarray,
+    n_obs: int,
+    method: str,
+    gamma: float,
+    pen: dict[str, Any],
+    family: Family,
+    *,
+    compute_details: bool = False,
+    compute_grad: bool = False,
+) -> Any:
+    """Evaluate non-Gaussian Wood smoothing criterion at log smoothing parameters ``rho_vec``.
+
+    Follows the ``_eval`` callback protocol expected by ``_optimize_wood_rho``.
+    """
+    del compute_details
+    p = X.shape[1]
+    free_indices = pen["free_indices"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+
+    current_sp = list(pen["sp_vals"])
+    for i, idx in enumerate(free_indices):
+        current_sp[idx] = float(np.exp(rho_vec[i]))
+
+    S_total = _assemble_penalty(pen_bounds, pen_sub, current_sp, p)
+    pirls = _pirls_wood(X, y, w, off, S_total, family)
+    active = w > 0.0
+
+    if method in ("GCV", "GCV.CP", "UBRE"):
+        score, grad = _ubre_score_and_grad(
+            X, pirls, active, n_obs, gamma, current_sp, S_total, pen, family, compute_grad
+        )
+    else:
+        raise NotImplementedError(
+            f"Free smoothing parameter estimation for non-Gaussian Wood GAMs "
+            f"with method='{method}' is not implemented yet; supply fixed sp= values."
+        )
+
+    if compute_grad:
+        return score, grad
+    return (
+        score,
+        pirls["coef"],
+        pirls["H_inv"],
+        float(pirls["deviance"]),
+        float(family.default_scale),
+        float(pirls["edf"]),
+    )
+
+
 def fit_wood_family_engine(
     X: np.ndarray,
     y: np.ndarray,
@@ -197,6 +342,7 @@ def fit_wood_family_engine(
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
 
+    opt_updates: dict[str, Any] | None = None
     if len(free_indices) > 0:
         if (
             sp_opt is not None
@@ -210,24 +356,68 @@ def fit_wood_family_engine(
             for idx in free_indices:
                 best_sp[idx] = float(sp_opt[idx])
             opt_message = "smoothing parameters supplied"
+        elif method in ("GCV", "GCV.CP", "UBRE"):
+            mu_init = family.init_mu(y_arr, w)
+            eta_init = np.clip(family.link.link(mu_init), -50.0, 50.0)
+            dmu_init = family.link.dmu_deta(eta_init)
+            var_init = family.variance(mu_init)
+            W_init = np.zeros_like(mu_init)
+            np.divide(w * dmu_init**2, var_init, out=W_init, where=var_init > 0.0)
+            W_init = np.where(active, np.maximum(W_init, np.finfo(float).eps), 0.0)
+            XtWX_init = X.T @ (W_init[:, None] * X)
+
+            def _eval(
+                rho_vec: np.ndarray,
+                *,
+                compute_details: bool = False,
+                compute_grad: bool = False,
+            ) -> Any:
+                return _eval_wood_family_criterion(
+                    rho_vec,
+                    X,
+                    y_arr,
+                    w,
+                    off,
+                    n_obs,
+                    method,
+                    gamma,
+                    pen,
+                    family,
+                    compute_details=compute_details,
+                    compute_grad=compute_grad,
+                )
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                (
+                    _, _, _, _, _, _, _, best_sp, opt_updates, warn_outward,
+                ) = _optimize_wood_rho(
+                    XtWX_init, pen, free_indices, p, method, _eval, y_energy=1.0
+                )
+            opt_message = str(opt_updates["message"])
+            if warn_outward:
+                warnings.warn(
+                    "Smoothing parameter optimization stopped at a bound with an "
+                    "outward gradient.",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
         else:
             raise NotImplementedError(
                 "Free smoothing parameter estimation for non-Gaussian Wood GAMs "
-                "is not implemented yet; supply fixed sp= values."
+                f"with method='{method}' is not implemented yet; supply fixed sp= values."
             )
     else:
         best_sp = list(pen["sp_vals"])
         opt_message = "fixed smoothing parameters"
 
-    S_final = np.zeros((p, p), dtype=float)
+    S_final = _assemble_penalty(pen_bounds, pen_sub, best_sp, p)
     S_unit = np.zeros((p, p), dtype=float)
     for (s0, s1), sub, l_val in zip(pen_bounds, pen_sub, best_sp):
-        if s1 > s0:
-            S_final[s0:s1, s0:s1] += l_val * sub
-            if l_val > 0.0:
-                s_norm = float(np.max(np.abs(sub)))
-                if s_norm > 0.0:
-                    S_unit[s0:s1, s0:s1] += sub / s_norm
+        if s1 > s0 and l_val > 0.0:
+            s_norm = float(np.max(np.abs(sub)))
+            if s_norm > 0.0:
+                S_unit[s0:s1, s0:s1] += sub / s_norm
 
     pirls = _pirls_wood(X, y_arr, w, off, S_final, family)
     coef = pirls["coef"]
@@ -263,6 +453,9 @@ def fit_wood_family_engine(
         "grad": None,
         "hess": None,
     }
+    if opt_updates is not None:
+        optimizer_info.update(opt_updates)
+        optimizer_info["success"] = bool(opt_updates["success"]) and bool(pirls["converged"])
     constant_response, zero_scale, is_saturated, zero_scale_floor = _assess_fit_degeneracy(
         y_arr, weights, n, n_obs, deviance, total_edf,
         family.default_scale, R, XtWX + S_final, p, compute_inference, optimizer_info,

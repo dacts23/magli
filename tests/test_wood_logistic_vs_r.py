@@ -11,7 +11,8 @@ from tests._mgcv_harness import RSCRIPT_PATH, run_r
 
 from magli._families import resolve_family
 from magli.wood import GAMCore, LogisticGAM
-from magli.wood._pirls import fit_wood_family_engine
+from magli.wood._criteria import _setup_penalties
+from magli.wood._pirls import _eval_wood_family_criterion, fit_wood_family_engine
 
 
 @pytest.fixture(scope="module")
@@ -260,3 +261,224 @@ def test_invalid_y_raises_value_error():
             S_list=[],
             family=fam,
         )
+
+
+@pytest.fixture(scope="module")
+def r_free_sp_ubre_suite():
+    if RSCRIPT_PATH is None:
+        pytest.skip("Rscript not installed.")
+
+    rng = np.random.default_rng(456)
+    n = 150
+    x = np.linspace(0.0, 1.0, n)
+    eta = 1.8 * np.sin(2.0 * np.pi * x) - 0.2
+    y = rng.binomial(1, expit(eta)).astype(float)
+
+    weights = rng.uniform(0.5, 2.5, n)
+    weights[5] = 0.0
+    weights[60] = 0.0
+    offset = 0.35 * (x - 0.5)
+
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    x2 = rng.normal(0.0, 1.0, n)
+    eta_multi = 1.5 * np.sin(2.0 * np.pi * x0) + 1.2 * (x1 - 0.5) ** 2 - 0.6 * x2 + 0.1
+    y_multi = rng.binomial(1, expit(eta_multi)).astype(float)
+
+    script = """
+    df <- data.frame(
+      x = as.numeric(payload$x),
+      y = as.numeric(payload$y),
+      w = as.numeric(payload$w),
+      off = as.numeric(payload$off),
+      x0 = as.numeric(payload$x0),
+      x1 = as.numeric(payload$x1),
+      x2 = as.numeric(payload$x2),
+      y_multi = as.numeric(payload$y_multi)
+    )
+    ctrl <- list(epsilon = 1e-12, maxit = 200)
+
+    m1 <- gam(y ~ s(x, bs="cr", k=10), data=df, family=binomial(), method="GCV.Cp", control=ctrl)
+    m_wo <- gam(
+      y ~ s(x, bs="cr", k=10) + offset(off),
+      data=df, weights=w, family=binomial(), method="GCV.Cp", control=ctrl
+    )
+    m_multi <- gam(
+      y_multi ~ s(x0, bs="cr", k=8) + s(x1, bs="cr", k=8) + x2,
+      data=df, family=binomial(), method="GCV.Cp", control=ctrl
+    )
+
+    cat(toJSON(list(
+      single = list(
+        sp = as.numeric(m1$sp),
+        fitted = as.numeric(fitted(m1)),
+        edf = as.numeric(sum(m1$edf)),
+        gcv_ubre = as.numeric(m1$gcv.ubre),
+        deviance = as.numeric(deviance(m1))
+      ),
+      wo = list(
+        sp = as.numeric(m_wo$sp),
+        fitted = as.numeric(fitted(m_wo)),
+        edf = as.numeric(sum(m_wo$edf)),
+        gcv_ubre = as.numeric(m_wo$gcv.ubre),
+        deviance = as.numeric(deviance(m_wo))
+      ),
+      multi = list(
+        sp = as.numeric(m_multi$sp),
+        fitted = as.numeric(fitted(m_multi)),
+        edf = as.numeric(sum(m_multi$edf)),
+        gcv_ubre = as.numeric(m_multi$gcv.ubre),
+        deviance = as.numeric(deviance(m_multi))
+      )
+    ), digits=15, auto_unbox=TRUE))
+    """
+    r = run_r(
+        script,
+        payload={
+            "x": x,
+            "y": y,
+            "w": weights,
+            "off": offset,
+            "x0": x0,
+            "x1": x1,
+            "x2": x2,
+            "y_multi": y_multi,
+        },
+    )
+    return {
+        "x": x,
+        "y": y,
+        "w": weights,
+        "off": offset,
+        "X_multi": np.column_stack([x0, x1, x2]),
+        "y_multi": y_multi,
+        "r": r,
+    }
+
+
+def test_ubre_gradient_matches_finite_differences():
+    rng = np.random.default_rng(789)
+    n = 120
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    eta = 1.6 * np.sin(2.0 * np.pi * x0) + 1.0 * (x1 - 0.5) ** 2 - 0.2
+    y = rng.binomial(1, expit(eta)).astype(float)
+    w = rng.uniform(0.6, 1.8, n)
+    w[10] = 0.0
+    off = 0.25 * (x0 - 0.5)
+    n_obs = int(np.sum(w > 0.0))
+
+    X_multi = np.column_stack([x0, x1])
+    model = GAMCore(
+        "s(0, bs='cr', k=8) + s(1, bs='cr', k=8)",
+        family="binomial",
+        method="GCV.Cp",
+        gamma=1.2,
+    )
+    model._compile(X_multi)
+    model._compute_coef_slices()
+    X_design = model._build_model_matrix(X_multi)
+    p = X_design.shape[1]
+    S_list = []
+    for term, (s0, s1) in zip(model._terms, model._coef_slices):
+        for P_sub in term.build_penalties():
+            P_full = np.zeros((p, p), dtype=float)
+            P_full[s0:s1, s0:s1] = P_sub
+            S_list.append(P_full)
+    pen = _setup_penalties(S_list, None, p)
+    fam = resolve_family("binomial")
+
+    rho = np.array([-0.5, 1.2], dtype=float)
+    _, grad = _eval_wood_family_criterion(
+        rho, X_design, y, w, off, n_obs, "GCV.CP", 1.2, pen, fam, compute_grad=True
+    )
+
+    h = 1e-4
+    fd_grad = np.zeros_like(rho)
+    for j in range(len(rho)):
+        step = np.zeros_like(rho)
+        step[j] = h
+        f_plus = _eval_wood_family_criterion(
+            rho + step, X_design, y, w, off, n_obs, "GCV.CP", 1.2, pen, fam
+        )[0]
+        f_minus = _eval_wood_family_criterion(
+            rho - step, X_design, y, w, off, n_obs, "GCV.CP", 1.2, pen, fam
+        )[0]
+        fd_grad[j] = (f_plus - f_minus) / (2.0 * h)
+
+    assert np.allclose(grad, fd_grad, rtol=1e-5, atol=1e-7)
+
+
+def test_free_sp_ubre_match_mgcv_gcvcp(r_free_sp_ubre_suite):
+    x, y = r_free_sp_ubre_suite["x"], r_free_sp_ubre_suite["y"]
+    r = r_free_sp_ubre_suite["r"]["single"]
+    m = GAMCore("s(0, bs='cr', k=10)", family="binomial", method="GCV.Cp").fit(x, y)
+
+    assert np.allclose(m.statistics_["sp"], [r["sp"]], rtol=1e-2)
+    assert np.allclose(m.fitted(), r["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m.edf_, r["edf"], atol=1e-3)
+    assert np.isclose(m.statistics_["UBRE"], r["gcv_ubre"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m.statistics_["GCV"], r["gcv_ubre"], rtol=1e-4, atol=1e-6)
+
+
+def test_free_sp_ubre_weights_offset_match_mgcv(r_free_sp_ubre_suite):
+    x, y = r_free_sp_ubre_suite["x"], r_free_sp_ubre_suite["y"]
+    w, off = r_free_sp_ubre_suite["w"], r_free_sp_ubre_suite["off"]
+    r = r_free_sp_ubre_suite["r"]["wo"]
+    m = GAMCore("s(0, bs='cr', k=10)", family="binomial", method="GCV.Cp").fit(
+        x, y, weights=w, offset=off
+    )
+
+    assert np.allclose(m.statistics_["sp"], [r["sp"]], rtol=1e-2)
+    assert np.allclose(m.fitted(), r["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m.edf_, r["edf"], atol=1e-3)
+    assert np.isclose(m.deviance(), r["deviance"], rtol=1e-4, atol=1e-6)
+    # mgcv reports gcv.ubre divided by total rows n; magli divides by positive-weight n_obs.
+    n_total = len(y)
+    n_obs = int(np.sum(w > 0.0))
+    expected_ubre = (r["gcv_ubre"] + 1.0) * (n_total / n_obs) - 1.0
+    assert np.isclose(m.statistics_["UBRE"], expected_ubre, rtol=1e-4, atol=1e-6)
+
+
+def test_free_sp_ubre_multiterm_match_mgcv(r_free_sp_ubre_suite):
+    X, y = r_free_sp_ubre_suite["X_multi"], r_free_sp_ubre_suite["y_multi"]
+    r = r_free_sp_ubre_suite["r"]["multi"]
+    m = GAMCore(
+        "s(0, bs='cr', k=8) + s(1, bs='cr', k=8) + l(2)",
+        family="binomial",
+        method="GCV.Cp",
+    ).fit(X, y)
+
+    assert np.allclose(m.statistics_["sp"], r["sp"], rtol=1e-2)
+    assert np.allclose(m.fitted(), r["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m.edf_, r["edf"], atol=1e-3)
+    assert np.isclose(m.statistics_["UBRE"], r["gcv_ubre"], rtol=1e-4, atol=1e-6)
+
+
+def test_wood_logistic_gridsearch_runs(r_free_sp_ubre_suite):
+    x, y = r_free_sp_ubre_suite["x"], r_free_sp_ubre_suite["y"]
+    m6 = LogisticGAM(k=6, bs="cr", method="GCV.Cp").fit(x, y)
+    m10 = LogisticGAM(k=10, bs="cr", method="GCV.Cp").fit(x, y)
+    expected_best = min(m6.statistics_["GCV"], m10.statistics_["GCV"])
+
+    gs = LogisticGAM(bs="cr", method="GCV.Cp").gridsearch(x, y, n_splines=[6, 10])
+    assert np.isclose(gs.statistics_["GCV"], expected_best, rtol=1e-10, atol=1e-12)
+    assert np.all(np.isfinite(gs.fitted()))
+
+
+def test_free_sp_ubre_separation_and_constant_response():
+    x = np.linspace(-1.0, 1.0, 60)
+    y_sep = (x > 0.0).astype(float)
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        m_sep = LogisticGAM(k=8, bs="cr", method="GCV.Cp").fit(x, y_sep)
+    assert np.all(np.isfinite(m_sep.coef_))
+    assert np.all(np.isfinite(m_sep.fitted()))
+    assert np.isfinite(m_sep.deviance())
+
+    y_const = np.ones(40)
+    x_const = np.linspace(0.0, 1.0, 40)
+    m_const = LogisticGAM(k=8, bs="cr", method="GCV.Cp").fit(x_const, y_const)
+    assert np.all(np.isfinite(m_const.coef_))
+    assert np.all(np.isfinite(m_const.fitted()))
+    assert np.isnan(m_const.statistics_["deviance_explained"])
