@@ -50,7 +50,7 @@ def _pirls_wood(
         return eta_new, mu_new, dev_new, obj_new
 
     def _factor_at(
-        cur_eta: np.ndarray, cur_mu: np.ndarray
+        cur_eta: np.ndarray, cur_mu: np.ndarray, cur_coef: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
         dmu = family.link.dmu_deta(cur_eta)
         var = family.variance(cur_mu)
@@ -62,7 +62,8 @@ def _pirls_wood(
         np.divide(w_arr * dmu * (y_arr - cur_mu), var, out=score, where=var > 0.0)
         score = np.where(active, score, 0.0)
         XtWX_cur = X.T @ (W_cur[:, None] * X)
-        Xty_cur = X.T @ (W_cur * (cur_eta - off) + score)
+        # Use unclipped X @ cur_coef so Newton step matches the penalized gradient past |eta|=50.
+        Xty_cur = XtWX_cur @ cur_coef + X.T @ score
         coef_cur, log_det_H_cur, _, _, H_inv_cur = _solve_penalized_system(
             XtWX_cur + S_total, Xty_cur, eye_p, need_inv=True
         )
@@ -82,9 +83,10 @@ def _pirls_wood(
     n_iter = 0
     for _ in range(max_iter):
         n_iter += 1
-        _, _, _, _, coef_new = _factor_at(eta, mu)
+        _, _, _, _, coef_new = _factor_at(eta, mu, coef)
         prev_coef = coef
         prev_obj = objective
+        stalled = False
 
         if np.all(np.isfinite(coef_new)):
             for halving in range(26):
@@ -94,11 +96,12 @@ def _pirls_wood(
                 if np.isfinite(trial_obj) and trial_obj <= prev_obj:
                     break
             else:
-                trial_coef = coef
-                trial_eta, trial_mu, trial_dev, trial_obj = eta, mu, deviance, objective
+                stalled = True
         else:
-            trial_coef = coef
-            trial_eta, trial_mu, trial_dev, trial_obj = eta, mu, deviance, objective
+            stalled = True
+
+        if stalled:
+            break
 
         coef = trial_coef
         eta, mu = trial_eta, trial_mu
@@ -117,7 +120,7 @@ def _pirls_wood(
             break
 
     coef, eta, mu, deviance, _ = best_state
-    W, XtWX, H_inv, log_det_H, _ = _factor_at(eta, mu)
+    W, XtWX, H_inv, log_det_H, _ = _factor_at(eta, mu, coef)
     edf = float(np.sum(H_inv * XtWX))
 
     if not converged:

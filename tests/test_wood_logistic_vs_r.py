@@ -224,8 +224,10 @@ def test_wood_logistic_separation_warns_finite():
         m = LogisticGAM(k=8, bs="cr", sp=1e-6).fit(x, y)
     assert np.all(np.isfinite(m.coef_))
     assert np.all(np.isfinite(m.fitted()))
+    assert np.isfinite(m.deviance())
     warned = any(issubclass(w.category, RuntimeWarning) for w in caught)
-    assert warned or np.isfinite(m.deviance())
+    assert m.statistics_["optimizer"]["success"] is False
+    assert warned
 
 
 def test_wood_logistic_constant_response():
