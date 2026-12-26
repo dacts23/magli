@@ -180,11 +180,20 @@ class GAMCore(_GAMBase):
         """
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)
-        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
+        x_arr, y_arr, w_arr = _validate_xyw(
+            x_raw, y, w_in, allow_2col=(self._fam.name == "binomial")
+        )
+        trials = (
+            np.sum(y_arr, axis=1)
+            if (self._fam.name == "binomial" and y_arr.ndim == 2)
+            else None
+        )
+        y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         state = self._snapshot_fit_state()
         try:
             self._compile(x_arr)
             self._set_feature_names_in(fit_cols)
+            self._training_binom_trials = trials
             return self._fit_compiled(x_arr, y_arr, w_arr, offset=offset)
         except Exception:
             self._restore_fit_state(state)
@@ -261,6 +270,7 @@ class GAMCore(_GAMBase):
             _qr_cache=_qr_cache,
             family=self._fam,
             fit_intercept=self.fit_intercept,
+            trials=getattr(self, "_training_binom_trials", None),
         )
 
         self.coef_ = fit_res["coef"]
@@ -334,7 +344,11 @@ class GAMCore(_GAMBase):
             raise ValueError("gamma must be finite and positive.")
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)
-        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
+        x_arr, y_arr, w_arr = _validate_xyw(
+            x_raw, y, w_in, allow_2col=(self._fam.name == "binomial")
+        )
+        trials = np.sum(y_arr, axis=1) if y_arr.ndim == 2 else None
+        y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
         self._evaluate_offset(x_arr, offset)
 
@@ -355,7 +369,7 @@ class GAMCore(_GAMBase):
             prev_gamma = self.gamma
             self.gamma = gamma
             try:
-                return self.fit(x, y_arr, weights=w_in, offset=offset)
+                return self.fit(x, y, weights=w_in, offset=offset)
             except Exception:
                 self.gamma = prev_gamma
                 raise
@@ -381,7 +395,7 @@ class GAMCore(_GAMBase):
             prev_gamma = self.gamma
             self.gamma = gamma
             try:
-                return self.fit(x, y_arr, weights=w_in, offset=offset)
+                return self.fit(x, y, weights=w_in, offset=offset)
             except Exception:
                 self.gamma = prev_gamma
                 raise
@@ -485,6 +499,7 @@ class GAMCore(_GAMBase):
                 cand_model.n_features_in_ = n_features
                 cand_model._terms = cand_terms
                 cand_model._term_configs = configs_copy
+                cand_model._training_binom_trials = trials
                 cand_model._fit_compiled(
                     x_arr, y_arr, w_arr, compute_inference=False,
                     clear_cache=False, offset=offset,
@@ -502,6 +517,7 @@ class GAMCore(_GAMBase):
 
         if best_model is not None:
             _finalize_gridsearch_best(best_model, x_arr, y_arr, w_arr, offset)
+            best_model._training_binom_trials = trials
             self.gamma = gamma
             self._adopt_fit(best_model)
             self._set_feature_names_in(fit_cols)
@@ -520,6 +536,7 @@ class GAMCore(_GAMBase):
         self.statistics_ = other.statistics_
         self._design_matrix_ = other._design_matrix_
         self._training_weights = other._training_weights
+        self._training_binom_trials = getattr(other, "_training_binom_trials", None)
         self._training_y = other._training_y
         self._training_x = other._training_x
         self._training_fitted = other._training_fitted

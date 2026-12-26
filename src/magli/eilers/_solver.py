@@ -182,41 +182,32 @@ def solve_pirls_family(
 
     def evaluate(beta):
         eta_raw = X @ beta + off
-        eta_eval = np.clip(eta_raw, -50.0, 50.0)
+        eta_eval = family.link.clip_eta(eta_raw)
         mu_new = family.link.link_inv(eta_raw)
         dev_new = family.deviance_from_eta(y, eta_raw, w)
         objective = 0.5 * dev_new + 0.5 * float(beta @ P @ beta)
         return eta_eval, mu_new, dev_new, objective
 
+    active = w > 0.0
     if beta_init is None:
         mu_init = family.init_mu(y, w)
-        eta_init = np.clip(family.link.link(mu_init), -50.0, 50.0)
-        active = w > 0.0
+        eta_init = family.link.clip_eta(family.link.link(mu_init))
         coef = np.linalg.lstsq(X[active], (eta_init - off)[active], rcond=None)[0]
     else:
         coef = np.asarray(beta_init, dtype=float).copy()
     eta, mu, deviance, objective = evaluate(coef)
+    if not np.isfinite(objective) and np.any(active) and X.shape[1] > 0:
+        mu_init = family.init_mu(y, w)
+        eta_init = family.link.clip_eta(family.link.link(mu_init))
+        coef = family.fallback_init_coef(X, y, w, off, active, eta_init)
+        eta, mu, deviance, objective = evaluate(coef)
 
-    active = w > 0.0
     constrained = any(
         isinstance(term, _SplineTerm) and term.has_shape_constraint for term in terms
     )
-    canonical = family.link.name == family.canonical_link
 
     def _factor_at(cur_eta: np.ndarray, cur_mu: np.ndarray, cur_coef: np.ndarray):
-        dmu = family.link.dmu_deta(cur_eta)
-        if canonical:
-            ww = np.where(active, np.maximum(w * dmu, eps), 0.0)
-            score = np.where(active, w * (y - cur_mu), 0.0)
-        else:
-            mu_clipped = family.clip_mu(cur_mu)
-            variance = family.variance(mu_clipped)
-            ww = np.zeros_like(cur_mu)
-            np.divide(w * dmu**2, variance, out=ww, where=variance > 0.0)
-            ww = np.where(active, np.maximum(ww, eps), 0.0)
-            score = np.zeros_like(cur_mu)
-            np.divide(w * dmu * (y - mu_clipped), variance, out=score, where=variance > 0.0)
-            score = np.where(active, score, 0.0)
+        ww, score = family.fisher_score_weights(y, cur_mu, cur_eta, w, active)
         sqrt_w = np.sqrt(ww)
         X_act = X[active]
         eta_no_off = X_act @ cur_coef

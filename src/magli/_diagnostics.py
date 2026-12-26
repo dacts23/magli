@@ -11,7 +11,7 @@ from scipy import stats
 from scipy.linalg import solve_triangular
 from scipy.spatial import cKDTree
 
-from ._validation import _require_int, _validate_scale, _validate_y
+from ._validation import _require_int, _validate_scale, _validate_weights, _validate_y
 
 
 def _term_contribution_without_by(
@@ -120,12 +120,33 @@ def check_basis_dim(
     if subsample < 1 or n_rep < 1:
         raise ValueError("subsample and n_rep must be >= 1.")
     x_arr = model._reshape_x(x)
-    y_arr = _validate_y(y)
+    family = getattr(model, "_fam", None)
+    allow_2col = family is not None and family.name == "binomial"
+    y_arr = _validate_y(y, allow_2col=allow_2col)
     if len(x_arr) != len(y_arr):
         raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
 
-    w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
-    family = getattr(model, "_fam", None)
+    if family is not None and allow_2col and y_arr.ndim == 2:
+        if weights is not None:
+            w_in = _validate_weights(weights, len(y_arr))
+            y_arr, w_arr = family.normalize_y_weights(y_arr, w_in)
+        else:
+            y_arr, trials_w = family.normalize_y_weights(y_arr, None)
+            tr_w = getattr(model, "_training_weights", None)
+            tr_t = getattr(model, "_training_binom_trials", None)
+            if (
+                tr_w is not None
+                and tr_t is not None
+                and len(tr_w) == len(y_arr)
+                and len(tr_t) == len(y_arr)
+                and np.allclose(tr_t, trials_w)
+            ):
+                w_arr = np.asarray(tr_w, dtype=float)
+            else:
+                w_arr = trials_w
+        _, off_arr = model._resolve_weights_and_offset(len(y_arr), None, offset)
+    else:
+        w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
     mu_fit = model._predict_aligned(x_arr, offset=off_arr)
     if family is not None and not family.is_gaussian_identity:
         w_eff = np.ones_like(y_arr) if w_arr is None else w_arr

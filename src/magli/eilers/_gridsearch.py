@@ -434,9 +434,22 @@ def _run_family_gridsearch(
                 beta_init=beta_init,
             )
             beta_init = result["coef"]
-            ubre = result["deviance"] / n_obs - 1.0 + 2.0 * gamma * result["edf"] / n_obs
-            if ubre < best_ubre:
-                best_ubre = ubre
+            if model._fam.known_scale:
+                scale_def = float(model._fam.default_scale)
+                crit = (
+                    result["deviance"] / n_obs
+                    - scale_def
+                    + 2.0 * gamma * result["edf"] * scale_def / n_obs
+                )
+            else:
+                denom = float(n_obs) - gamma * result["edf"]
+                crit = (
+                    float(n_obs * result["deviance"] / denom**2)
+                    if denom > 0.0
+                    else float("inf")
+                )
+            if crit < best_ubre:
+                best_ubre = crit
                 best_l_idx = l_idx
         return best_ubre, k_idx, best_l_idx
 

@@ -279,11 +279,20 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         w_in = _resolve_weights_arg(weights, sample_weight)
         fit_cols = list(x.columns) if hasattr(x, "columns") else None
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, w_in)
+        x_arr, y_arr, w_arr = _validate_xyw(
+            x, y, w_in, allow_2col=(self._fam.name == "binomial")
+        )
+        trials = (
+            np.sum(y_arr, axis=1)
+            if (self._fam.name == "binomial" and y_arr.ndim == 2)
+            else None
+        )
+        y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         state = self._snapshot_fit_state()
         try:
             self._compile(x_arr)
             self._set_feature_names_in(fit_cols)
+            self._training_binom_trials = trials
             self._fit_compiled(x_arr, y_arr, w_arr, offset=offset)
             self._set_knots_attrs(x_arr)
         except Exception:
@@ -356,7 +365,11 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         w_in = _resolve_weights_arg(weights, sample_weight)
         fit_cols = list(x.columns) if hasattr(x, "columns") else None
-        x_arr, y_arr, w_arr = _validate_xyw(x, y, w_in)
+        x_arr, y_arr, w_arr = _validate_xyw(
+            x, y, w_in, allow_2col=(self._fam.name == "binomial")
+        )
+        trials = np.sum(y_arr, axis=1) if y_arr.ndim == 2 else None
+        y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         offset_vec = self._evaluate_offset(x_arr, offset)
         x_compile = x_arr
         if self.bs == "re":
@@ -364,7 +377,7 @@ class LinGAM(GAMCore):
                 prev_gamma = self.gamma
                 self.gamma = gamma
                 try:
-                    return self.fit(x, y_arr, weights=w_in, offset=offset)
+                    return self.fit(x, y, weights=w_in, offset=offset)
                 except Exception:
                     self.gamma = prev_gamma
                     raise
@@ -434,6 +447,7 @@ class LinGAM(GAMCore):
                         }
                     ]
                     cand.lam = l_cand
+                    cand._training_binom_trials = trials
                     cand._fit_compiled(
                         x_arr, y_arr, w_arr, compute_inference=False,
                         clear_cache=False, offset=offset, _qr_cache=qr_cache,
@@ -448,6 +462,7 @@ class LinGAM(GAMCore):
 
         if best_cand is not None:
             _finalize_gridsearch_best(best_cand, x_arr, y_arr, w_arr, offset)
+            best_cand._training_binom_trials = trials
             self.gamma = gamma
             self._adopt_fit(best_cand)
             self._set_feature_names_in(fit_cols)

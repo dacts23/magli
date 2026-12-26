@@ -265,6 +265,7 @@ def fit_wood_engine(
     _qr_cache: tuple[np.ndarray, np.ndarray, float] | None = None,
     family: Family | None = None,
     fit_intercept: bool | None = None,
+    trials: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Fit GAM using Wood (2011) REML or GCV criteria and compute full statistics.
 
@@ -291,6 +292,7 @@ def fit_wood_engine(
             _qr_cache=_qr_cache,
             family=family,
             fit_intercept=fit_intercept,
+            trials=trials,
         )
     n, p = X.shape
     method = _normalize_wood_method(method)

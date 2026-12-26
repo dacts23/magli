@@ -312,14 +312,18 @@ def _validate_weights(
     return w
 
 
-def _validate_y(y: ArrayLike) -> np.ndarray:
-    """Validate and return 1D finite real response array."""
+def _validate_y(y: ArrayLike, *, allow_2col: bool = False) -> np.ndarray:
+    """Validate and return 1D finite real response array (or ``(n, 2)`` when ``allow_2col``)."""
     if np.iscomplexobj(y):
         raise ValueError("Input data must be real-valued, not complex.")
     try:
         y_raw = np.asarray(y, dtype=float)
     except (TypeError, ValueError) as exc:
         raise ValueError("Input data must be real-valued numeric data.") from exc
+    if allow_2col and y_raw.ndim == 2 and y_raw.shape[1] == 2:
+        if not np.all(np.isfinite(y_raw)):
+            raise ValueError("Input data contains NaN or infinity.")
+        return y_raw
     if y_raw.ndim > 2 or (y_raw.ndim == 2 and y_raw.shape[1] != 1):
         raise ValueError(
             f"y must be 1D (or column vector of shape (n, 1)), got shape {y_raw.shape}."
@@ -331,7 +335,11 @@ def _validate_y(y: ArrayLike) -> np.ndarray:
 
 
 def _validate_xyw(
-    x: ArrayLike, y: ArrayLike, weights: ArrayLike | None = None
+    x: ArrayLike,
+    y: ArrayLike,
+    weights: ArrayLike | None = None,
+    *,
+    allow_2col: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
     """Validate x, y, and optional weights; preserve non-float (string factor) columns in x."""
     x_arr = np.asarray(x)
@@ -361,7 +369,7 @@ def _validate_xyw(
                 continue
             if not np.all(np.isfinite(col_float)):
                 raise ValueError("Input data contains NaN or infinity.")
-    y_arr = _validate_y(y)
+    y_arr = _validate_y(y, allow_2col=allow_2col)
     if len(x_arr) != len(y_arr):
         raise ValueError(
             f"x length ({len(x_arr)}) must match y length ({len(y_arr)})."

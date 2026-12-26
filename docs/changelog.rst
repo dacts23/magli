@@ -1,6 +1,24 @@
 Changelog
 =========
 
+Version 2.8.0
+-------------
+*Released 2026-12-26*
+
+* **Non-Canonical Links (``binomial`` ``probit``/``cloglog``, ``poisson`` ``sqrt``/``identity``, ``gaussian`` ``log``/``inverse``)**:
+  - Extended ``Link`` and ``Family`` in ``src/magli/_families.py`` with ``probit``, ``cloglog``, ``sqrt``, and ``inverse`` link functions and their first through third derivatives, exact ``deviance_from_eta()`` domain handling, tail-safe ``probit`` / ``cloglog`` weights and score formulas (``_probit_q_terms``, ``_cloglog_q_terms``), and general offset-aware ``null_deviance()``.
+  - Added selective linear-predictor clamping (``Link.has_exp_eta_cap`` / ``Link.clip_eta``) so ``identity``, ``sqrt``, and ``inverse`` links stay accurate past ``|eta| = 50``, sign-aware ``gaussian("inverse")`` zero-replacement initialization, and shared domain-safe constant-intercept PIRLS fallback helpers (``fallback_const_eta``, ``fallback_init_coef``).
+* **Two-Column Binomial Responses ``(successes, failures)``**:
+  - Added ``Family.normalize_y_weights()``, ``_binomial_lchoose()``, and ``allow_2col`` validation across ``fit()``, ``gridsearch()``, ``score()``, ``check()``, ``plot_diagnostics()``, ``plot_decomposition()``, ``loglikelihood()``, ``aic()``, ``bic()``, and ``ls_sat()`` while preserving trial counts under extra row weights.
+  - Added ``_training_binom_trials`` lifecycle tracking across fit state, snapshots, ``_adopt_fit()``, and ``gridsearch()`` candidates/early-exits, plus explicit weight validation and training-weight reuse in ``check()`` and ``plot_diagnostics()``.
+* **Exact Newton Hessian & Unknown-Scale Non-Gaussian Support**:
+  - Upgraded Wood (2011) non-Gaussian estimation in ``src/magli/wood/_pirls.py`` to use the exact signed Newton Hessian (``H_N = X' W_N X + S_lambda`` with positive-definiteness fallback) and universal implicit weight derivatives (``dW_F/deta``, ``dW_N/deta``) in Laplace ``REML`` / ``ML`` and ``GCV`` / ``UBRE``.
+  - Added profiled unknown-scale Laplace ``REML`` / ``ML`` with ``Vc`` / ``edf2`` / ``sp_vcov()`` and Pearson dispersion / ``GCV`` on both Wood and Eilers backends, saturated unknown-scale ``NaN`` term tests in Wood, Student-:math:`t` intervals on unknown-scale Eilers fits, and sorted response-scale bounds for decreasing links (``inverse``).
+  - Updated ``plot_lingam_decomposition()`` to plot non-identity fits on the response scale when ``show_weighted=False``.
+* **Tests & Docs**:
+  - Added ``tests/test_noncanonical_and_twocol_vs_r.py`` verifying numerical parity against R ``mgcv`` / ``glm`` / ``optim`` across all 6 non-canonical links, ``|eta| > 50``, high-``eta`` ``cloglog`` offsets, weighted 2-column ``REML`` / ``ML``, negative ``gaussian("inverse")`` with zeros, saturated fits, fixed ``scale=2.0``, ``gridsearch()``, ``check()``, and ``plot_decomposition()``.
+  - Expanded ``tests/test_families.py`` and updated ``README.md``, ``docs/quickstart.rst``, ``docs/api.rst``, and ``ROADMAP.md``.
+
 Version 2.7.0
 -------------
 *Released 2026-12-26*

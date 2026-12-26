@@ -56,10 +56,10 @@ Running the tutorial notebooks needs the Jupyter stack (``pip install -e .[noteb
 Scope and Known Differences
 ---------------------------
 
-magli fits **Gaussian identity-link**, **binomial logit-link** (binary 0/1), and **Poisson log-link**
+magli fits **Gaussian** (``identity``, ``log``, ``inverse``), **binomial** (``logit``, ``probit``, ``cloglog``; binary 0/1 or 2-column ``(successes, failures)``), and **Poisson** (``log``, ``sqrt``, ``identity``)
 models with observation weights and additive offsets (``offset(i)`` /
-``offset=``).  Other non-Gaussian families/links (probit/cloglog, two-column
-``(successes, failures)``, sqrt/identity Poisson, Gamma, InverseGaussian), ``P-REML``/``P-ML``/
+``offset=``).  Other non-Gaussian families/links (``Gamma``, ``InverseGaussian``,
+``quasibinomial``, ``quasipoisson``), ``P-REML``/``P-ML``/
 ``GACV.Cp``/``NCV``, factor ``by``, ``t2()``, multivariate ``tp``/``ts``, and
 ``bam``/``gamm`` are not implemented and raise clear ``ValueError`` errors where
 applicable.  Wood models default to ``method='REML'`` whereas R ``mgcv::gam``
@@ -293,8 +293,8 @@ with zero extra required dependencies, so they work directly with ``clone()``,
    ``plot_diagnostics()``; if both are given, they are summed.
 
 Model-level options in ``GAMCore`` and ``LinGAM`` (both backends):
-   * ``family='gaussian' | 'binomial' | 'poisson'`` (default ``'gaussian'``): response distribution. Only ``'gaussian'``, ``'binomial'`` (binary 0/1), and ``'poisson'`` (non-negative counts) are supported so far; other families raise ``ValueError``.
-   * ``link=None``: link function (defaults to ``'identity'`` for Gaussian, ``'logit'`` for binomial, and ``'log'`` for Poisson; other links raise ``ValueError``).
+   * ``family='gaussian' | 'binomial' | 'poisson'`` (default ``'gaussian'``): response distribution (including 2-column ``(successes, failures)`` for binomial). Other families raise ``ValueError``.
+   * ``link=None``: link function (``gaussian``: ``'identity'``, ``'log'``, ``'inverse'``; ``binomial``: ``'logit'``, ``'probit'``, ``'cloglog'``; ``poisson``: ``'log'``, ``'sqrt'``, ``'identity'``; unsupported links raise ``ValueError``).
 
 Model-level options in ``GAMCore`` (wood backend):
    * ``method='REML' | 'ML' | 'GCV.Cp' | 'GCV'``: smoothing selection criterion (default ``'REML'``; Laplace ``REML``/``ML`` for binomial currently uses ``gamma=1.0``).

@@ -85,6 +85,7 @@ class _GAMBase:
     _training_x: np.ndarray | None = None
     _training_y: np.ndarray | None = None
     _training_weights: np.ndarray | None = None
+    _training_binom_trials: np.ndarray | None = None
     _training_fitted: np.ndarray | None = None
     _training_explicit_offset: np.ndarray | None = None
     _offset_features: list[int]
@@ -98,6 +99,7 @@ class _GAMBase:
         self._training_x = None
         self._training_y = None
         self._training_weights = None
+        self._training_binom_trials = None
         self._training_fitted = None
         self._training_explicit_offset = None
 
@@ -156,13 +158,17 @@ class _GAMBase:
         offset: ArrayLike | None = None,
     ) -> float:
         """Return weighted R^2 score matching scikit-learn RegressorMixin.score."""
-        y_arr = _validate_y(y)
+        family = getattr(self, "_fam", None)
+        allow_2col = family is not None and family.name == "binomial"
+        y_arr = _validate_y(y, allow_2col=allow_2col)
+        w = _validate_weights(sample_weight, len(y_arr))
+        if family is not None and allow_2col and y_arr.ndim == 2:
+            y_arr, w = family.normalize_y_weights(y_arr, w)
         y_pred = np.asarray(self.predict(X, offset=offset), dtype=float)
         if len(y_pred) != len(y_arr):
             raise ValueError(
                 f"X length ({len(y_pred)}) must match y length ({len(y_arr)})."
             )
-        w = _validate_weights(sample_weight, len(y_arr))
         if w is None:
             y_mean = float(np.mean(y_arr))
             ss_res = float(np.sum((y_arr - y_pred) ** 2))
@@ -623,6 +629,7 @@ class _GAMBase:
         "edge_knots_",
         "knots_",
         "_training_weights",
+        "_training_binom_trials",
         "_training_y",
         "_training_x",
         "_training_fitted",
@@ -1252,7 +1259,11 @@ class _GAMBase:
                 if self._training_weights is None
                 else np.asarray(self._training_weights, dtype=float)
             )
-            return float(family.loglik(y, mu, w))
+            scale_arg = (
+                None if st.get("scale_estimated", True) else float(st["scale"])
+            )
+            trials = getattr(self, "_training_binom_trials", None)
+            return float(family.loglik(y, mu, w, scale=scale_arg, trials=trials))
         n = st["n_samples"]
         rss = st["rss"]
         s = st["scale"]

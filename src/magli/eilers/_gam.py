@@ -188,11 +188,20 @@ class GAMCore(_GAMBase):
         """
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)
-        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
+        x_arr, y_arr, w_arr = _validate_xyw(
+            x_raw, y, w_in, allow_2col=(self._fam.name == "binomial")
+        )
+        trials = (
+            np.sum(y_arr, axis=1)
+            if (self._fam.name == "binomial" and y_arr.ndim == 2)
+            else None
+        )
+        y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         state = self._snapshot_fit_state()
         try:
             self._compile(_active_x(x_arr, w_arr))
             self._set_feature_names_in(fit_cols)
+            self._training_binom_trials = trials
             self._fit_internal(x_arr, y_arr, weights=w_arr, offset=offset)
         except Exception:
             self._restore_fit_state(state)
@@ -398,10 +407,14 @@ class GAMCore(_GAMBase):
 
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)
-        x_arr, y_arr, w_arr = _validate_xyw(x_raw, y, w_in)
+        x_arr, y_arr, w_arr = _validate_xyw(
+            x_raw, y, w_in, allow_2col=(self._fam.name == "binomial")
+        )
+        trials = np.sum(y_arr, axis=1) if y_arr.ndim == 2 else None
+        y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
 
-        return self._gridsearch(
+        res = self._gridsearch(
             x_arr,
             y_arr,
             lam=lam,
@@ -413,6 +426,8 @@ class GAMCore(_GAMBase):
             offset=offset,
             fit_cols=fit_cols,
         )
+        res._training_binom_trials = trials
+        return res
 
     def _resolve_search_terms(
         self,

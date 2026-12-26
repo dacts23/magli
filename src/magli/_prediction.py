@@ -409,9 +409,14 @@ def compute_intervals(
             )
         lp, se_fit = model.predict(x, type="link", se_fit=True, offset=offset)
         alpha = (1.0 - width) / 2.0
-        z = stats.norm.ppf(1.0 - alpha)
+        use_t = (not model._scale_is_var) and bool(st.get("scale_estimated", True))
+        if use_t:
+            df = max(float(st["n_samples"]) - float(st["edof"]), 1.0)
+            q = stats.t(df=df).ppf(1.0 - alpha)
+        else:
+            q = stats.norm.ppf(1.0 - alpha)
         bounds = family.link.link_inv(
-            np.column_stack([lp - z * se_fit, lp + z * se_fit])
+            np.column_stack([lp - q * se_fit, lp + q * se_fit])
         )
         return np.sort(bounds, axis=1)
     lp, se_fit = model.predict(x, se_fit=True, offset=offset)

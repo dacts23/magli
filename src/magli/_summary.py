@@ -450,13 +450,18 @@ def build_summary_dict(
     family = getattr(model, "_fam", None)
     non_gaussian = family is not None and not family.is_gaussian_identity
     score_val = float(st.get("score", st["GCV"]))
-    default_method = "UBRE" if non_gaussian and "UBRE" in st else "GCV"
+    est_disp_flag = bool(st.get("scale_estimated", True))
+    default_method = (
+        "UBRE" if (non_gaussian and not est_disp_flag and "UBRE" in st) else "GCV"
+    )
     method = str(st.get("method", getattr(model, "method", default_method))).upper()
     if method == "REML":
         method_label = "-REML"
     elif method == "ML":
         method_label = "-ML"
-    elif method == "UBRE" or (non_gaussian and "UBRE" in st and method == "GCV"):
+    elif method == "UBRE" or (
+        non_gaussian and not est_disp_flag and "UBRE" in st and method == "GCV"
+    ):
         method_label = "UBRE"
     else:
         method_label = "GCV"

@@ -57,6 +57,7 @@ def _fit_family(
         model.fit_intercept,
     )
     coef = result["coef"]
+    mu = result["mu"]
     R = result["R"]
     B_q = result["B_q"]
     V_inv = result["V_inv"]
@@ -76,16 +77,39 @@ def _fit_family(
     dev_explained = 1.0 - deviance / null_deviance if null_deviance > 0.0 else float("nan")
     n_obs = int(np.sum(w > 0.0))
     log_w_sum = float(np.sum(np.log(w[w > 0.0]))) if weights is not None else 0.0
-    ubre = deviance / n_obs - 1.0 + 2.0 * gamma * edof / n_obs
-
-    Ve_unscaled = B_q @ B_q.T
-    Vp = V_inv
-    cov = Ve_unscaled
-    se = np.sqrt(np.diag(cov))
+    scale_estimated = not model._fam.known_scale
     is_saturated = bool(n_obs <= edof + 1e-5 * max(1.0, float(n_obs)))
     constant_response = _is_constant_response(y, weights)
 
     active = w > 0.0
+    if scale_estimated:
+        if is_saturated:
+            scale_var = float("nan")
+        else:
+            mu_c = model._fam.clip_mu(mu[active])
+            V_act = np.maximum(model._fam.variance(mu_c), np.finfo(float).tiny)
+            pearson_ss = float(np.sum(w[active] * (y[active] - mu[active]) ** 2 / V_act))
+            scale_var = pearson_ss / max(float(n_obs) - edof, 1.0)
+        scale_out = float(np.sqrt(scale_var)) if np.isfinite(scale_var) else float("nan")
+        denom_gcv = float(n_obs) - gamma * edof
+        crit_val = (
+            float(n_obs * deviance / denom_gcv**2)
+            if n_obs > 0 and denom_gcv > 0.0
+            else float("nan")
+        )
+        df2_test = max(float(n_obs) - edof, 1.0)
+    else:
+        scale_var = float(model._fam.default_scale)
+        scale_out = scale_var
+        crit_val = deviance / n_obs - scale_var + 2.0 * gamma * edof * scale_var / n_obs
+        df2_test = -1.0
+
+    Ve_unscaled = B_q @ B_q.T
+    Vp = scale_var * V_inv
+    Ve = scale_var * Ve_unscaled
+    cov = Ve
+    se = np.sqrt(np.maximum(np.diag(cov), 0.0))
+
     w_sqrt = np.sqrt(working_weights[active])
     X_w = X[active] * w_sqrt[:, None]
     w_sum = float(np.sum(working_weights[active]))
@@ -120,12 +144,17 @@ def _fit_family(
             p_values_per_term.append(1.0)
             ref_df_per_term.append(0.0)
             continue
+        if is_saturated and scale_estimated:
+            f_stat_per_term.append(float("nan"))
+            p_values_per_term.append(float("nan"))
+            ref_df_per_term.append(0.0)
+            continue
         try:
             if rank <= 0.0:
                 stat, pval, rank = 0.0, 1.0, float(q)
             else:
                 stat, pval, rank = wood_test_stat(
-                    coef[s0:s1], Rc, Vp[s0:s1, s0:s1], rank, -1.0
+                    coef[s0:s1], Rc, Vp[s0:s1, s0:s1], rank, df2_test
                 )
         except np.linalg.LinAlgError:
             stat, pval, rank = 0.0, 1.0, float(q)
@@ -133,7 +162,7 @@ def _fit_family(
         p_values_per_term.append(pval)
         ref_df_per_term.append(rank)
 
-    model.statistics_ = {
+    stats_dict: dict[str, object] = {
         "edof": edof,
         "edof1": float(np.sum(edf1_per_coef)),
         "edof_per_coef": edof_per_coef,
@@ -141,11 +170,11 @@ def _fit_family(
         "ref_df_per_term": ref_df_per_term,
         "f_stat_per_term": f_stat_per_term,
         "p_values_per_term": p_values_per_term,
-        "scale": 1.0,
-        "scale_estimated": False,
+        "scale": scale_out,
+        "scale_estimated": scale_estimated,
         "cov": cov,
         "Vp": Vp,
-        "Ve": Ve_unscaled,
+        "Ve": Ve,
         "Vc": None,
         "Vp_unscaled": V_inv,
         "Ve_unscaled": Ve_unscaled,
@@ -156,8 +185,7 @@ def _fit_family(
         "deviance_explained": dev_explained,
         "r_sq_adj": float("nan"),
         "n_samples": n_obs,
-        "UBRE": ubre,
-        "GCV": ubre,
+        "GCV": crit_val,
         "log_weights_sum": log_w_sum,
         "offset": offset_vec.copy(),
         "constant_response": constant_response,
@@ -167,3 +195,6 @@ def _fit_family(
         "_term_R": term_R_blocks,
         "_term_rank": term_ranks,
     }
+    if not scale_estimated:
+        stats_dict["UBRE"] = crit_val
+    model.statistics_ = stats_dict
