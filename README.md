@@ -2,7 +2,7 @@
 
 **magli (Modelo Aditivo Generalizado Lineal)**: Modern Pythonic Generalized Additive Models (GAMs) based on classical statistical literature. Choose your engine explicitly via `magli.wood` (Simon Wood's `mgcv` splines + REML/GCV) or `magli.eilers` (Eilers & Marx P-splines + shape constraints), each providing single-term (`LinGAM` / `GAM`) and multi-term formula (`GAMCore`) models.
 
-> **Scope:** magli fits **Gaussian** (`identity`, `log`, `inverse`), **binomial** (`logit`, `probit`, `cloglog`; binary `0/1` or 2-column `(successes, failures)`), and **Poisson** (`log`, `sqrt`, `identity`) models with observation weights, additive offsets (`offset(j)` / `offset=`), `REML`/`ML`/`GCV.Cp` (and known-`scale` `UBRE`), smooth/parametric/tensor/factor terms, and Eilers shape constraints. Non-Gaussian families/links outside these (`Gamma`, `InverseGaussian`, `quasibinomial`, `quasipoisson`), `P-REML`/`P-ML`/`GACV.Cp`/`NCV`, factor `by`, `t2()`, multivariate `tp`/`ts`, and `bam`/`gamm` workflows are not implemented.
+> **Scope:** magli fits **Gaussian** (`identity`, `log`, `inverse`), **binomial** (`logit`, `probit`, `cloglog`; binary `0/1` or 2-column `(successes, failures)`), **Poisson** (`log`, `sqrt`, `identity`), **Gamma** (`log`, `inverse`, `identity`), **Inverse Gaussian** (`inv_squared` / `1/mu^2`, `log`, `inverse`, `identity`), **quasibinomial** (`logit`, `probit`, `cloglog`; 1D or 2-column), and **quasipoisson** (`log`, `sqrt`, `identity`) models with observation weights, additive offsets (`offset(j)` / `offset=`), `REML`/`ML`/`GCV.Cp` (and known-`scale` `UBRE`), smooth/parametric/tensor/factor terms, and Eilers shape constraints. Non-Gaussian families/links outside these, `P-REML`/`P-ML`/`GACV.Cp`/`NCV`, factor `by`, `t2()`, multivariate `tp`/`ts`, and `bam`/`gamm` workflows are not implemented.
 >
 > **Full documentation:** [https://dacts23.github.io/magli/](https://dacts23.github.io/magli/)
 
@@ -22,7 +22,7 @@ The Eilers & Marx engine provides uniform B-splines, difference penalties, GCV g
 
 ## Why magli?
 
-* **R's `mgcv` parity for Gaussian identity-link, binomial logit-link, and Poisson log-link GAMs in pure Python**: `magli` implements Simon Wood's continuous REML/GCV smoothing parameter selection (including Laplace `REML`/`ML` for binomial and Poisson), Wood 2013 approximate F/chi-square tests and p-values, thin plate splines, and cyclic cubic bases without requiring an R runtime or rpy2. Intentional differences are documented below.
+* **R's `mgcv` parity for Gaussian, binomial, Poisson, Gamma, Inverse Gaussian, quasibinomial, and quasipoisson GAMs in pure Python**: `magli` implements Simon Wood's continuous REML/GCV smoothing parameter selection (including Laplace `REML`/`ML` with signed Newton Hessians and joint outer `(rho, log phi)` inference), Wood 2013 approximate F/chi-square tests and p-values, thin plate splines, and cyclic cubic bases without requiring an R runtime or rpy2. Intentional differences are documented below.
 * **Shape constraints**: Soft shape constraints (monotonic increasing, monotonic decreasing, convex, concave) via the Eilers-Marx B-spline engine.
 * **Fast and numerically stable**: SVD data augmentation and cached QR with Cholesky factorization avoid squaring condition numbers.
 * **Interpretable machine learning**: Every term produces clean component decomposition plots and Bayesian confidence intervals.
@@ -185,6 +185,27 @@ wood_pois = magli.wood.GAMCore(
 print(wood_pois.summary())
 ```
 
+### 5. Gamma GAM (Positive Skewed Response, Default Log Link)
+
+Both backends also support `family="gamma"` (default `link="log"`, plus `"inverse"` and `"identity"`), `family="inverse_gaussian"` / `"inv_gauss"` (default `link="inv_squared"` / `"1/mu^2"`, plus `"log"`, `"inverse"`, `"identity"`), `family="quasibinomial"`, and `family="quasipoisson"`, with `GammaGAM` and `InvGaussGAM` convenience wrappers:
+
+```python
+import numpy as np
+import magli.eilers
+import magli.wood
+
+rng = np.random.default_rng(42)
+x = np.linspace(0.0, 1.0, 160)
+y = rng.gamma(shape=5.0, scale=np.exp(1.0 + 0.6 * np.sin(2.0 * np.pi * x)) / 5.0)
+
+# Eilers & Marx: GCV gridsearch on positive skewed data
+eilers_gam = magli.eilers.GammaGAM(n_splines=10).gridsearch(x, y)
+
+# Wood: Laplace REML with joint (rho, log phi) outer inference and Fletcher dispersion
+wood_gam = magli.wood.GammaGAM(k=10, bs="cr").fit(x, y)
+print(wood_gam.summary())
+```
+
 ---
 
 ## Formula Syntax
@@ -211,7 +232,7 @@ print(wood_pois.summary())
 magli targets Gaussian identity-link, binomial logit-link, and Poisson log-link GAMs and documents deliberate divergences where R `mgcv` or `pygam` behavior differs, is unstable, or is outside the current scope:
 
 - **Default method:** magli defaults to `REML`; R `mgcv::gam` defaults to `GCV.Cp`. Accepted case-insensitive values are `REML`, `ML`, `GCV.Cp`, and the `GCV` alias (normalized to `GCV.CP`). Supplying a known positive residual variance `scale=` switches `GCV.Cp` to `UBRE` (matching `mgcv`), uses normal/chi-square summary inference, and omits the `+1` scale parameter from AIC/BIC. `P-REML`/`P-ML`/`GACV.Cp`/`NCV` raise clear `ValueError` errors.
-- **Non-Gaussian scope:** `gaussian` (`identity`, `log`, `inverse`), `binomial` (`logit`, `probit`, `cloglog`, binary `0/1` or 2-column `(successes, failures)`), and `poisson` (`log`, `sqrt`, `identity`) are implemented with optional prior weights and offsets. `Gamma`, `InverseGaussian`, and quasi families raise clear `ValueError` errors. Non-Gaussian Wood `method="REML"`/`"ML"` currently uses `gamma=1.0` (does not apply `gamma != 1.0` yet). Working residuals use the exact `(y - mu) / dmu_deta(eta)` definition (matching R `stats::glm`, whereas R `mgcv::gam.fit3` retains a stale-iterate factor in `obj$residuals`).
+- **Non-Gaussian scope:** `gaussian` (`identity`, `log`, `inverse`), `binomial` (`logit`, `probit`, `cloglog`, binary `0/1` or 2-column `(successes, failures)`), `poisson` (`log`, `sqrt`, `identity`), `gamma` (`log` default, `inverse`, `identity`), `inverse_gaussian` / `inv_gauss` (`inv_squared` / `1/mu^2` default, `log`, `inverse`, `identity`), `quasibinomial` (`logit`, `probit`, `cloglog`, 1D or 2-column), and `quasipoisson` (`log`, `sqrt`, `identity`) are implemented with optional prior weights and offsets. `Gamma` defaults to `"log"` (matching `pygam`; use `link="inverse"` for `mgcv`'s canonical default) while `InverseGaussian` defaults to `"inv_squared"` (matching `mgcv`; use `link="log"` for `pygam`'s default). `magli.eilers` reports unscaled deviance and true-dispersion `logLik`/`AIC` (rather than `pygam`'s `sqrt(phi)` scaling). Quasi families return `NaN` for `loglikelihood()`, `aic()`, and `bic()`. Non-Gaussian Wood `method="REML"`/`"ML"` currently uses `gamma=1.0` (does not apply `gamma != 1.0` yet). Working residuals use the exact `(y - mu) / dmu_deta(eta)` definition (matching R `stats::glm`, whereas R `mgcv::gam.fit3` retains a stale-iterate factor in `obj$residuals`).
 - **Binomial `predict()` and intervals:** `predict(x)` / `predict(x, type="response")` returns probabilities in `(0, 1)`, unlike `pygam.LogisticGAM.predict()` which returns class labels (use `type="link"` for log-odds). Non-Gaussian `prediction_intervals()` raises `NotImplementedError`; `confidence_intervals()` are computed on the link scale and mapped through `link_inv`.
 - **Binomial UBRE shift and denominator:** Eilers/Wood UBRE matches `mgcv` (`dev / n_obs - scale + 2 * gamma * edf * scale / n_obs`), which differs from `pygam`'s UBRE by a constant `+scale` shift. When `weights=0` rows exist, magli uses positive-weight count `n_obs` in the UBRE denominator instead of `mgcv`'s total row count `n`; the smoothing optimum (`sp`/`coef`/`fitted`/`deviance`/`edf`) is identical.
 - **Fractional binomial weights:** magli computes exact unrounded Bernoulli log-likelihood and deviance, whereas R `glm(..., family=binomial())` rounds fractional weights inside `dbinom`.

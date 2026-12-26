@@ -1,7 +1,7 @@
 """Wood (2011) GAM backend for magli."""
 
 from ._gam import GAMCore
-from ._lingam import LinGAM, LogisticGAM, PoissonGAM
+from ._lingam import GammaGAM, InvGaussGAM, LinGAM, LogisticGAM, PoissonGAM
 from ._optimizer import fit_wood_engine
 from ._smooths import (
     absorb_sum_to_zero_constraint,
@@ -22,6 +22,8 @@ GAM = LinGAM
 __all__ = [
     "GAM",
     "GAMCore",
+    "GammaGAM",
+    "InvGaussGAM",
     "LinGAM",
     "LogisticGAM",
     "PoissonGAM",

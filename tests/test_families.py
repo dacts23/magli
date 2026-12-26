@@ -125,26 +125,35 @@ def test_deviance_loglik_finite_at_boundary_mu():
 
 
 def test_resolve_family_rejects_unimplemented():
-    with pytest.raises(ValueError, match=r"gamma.*gaussian.*binomial.*poisson"):
-        resolve_family("gamma")
+    with pytest.raises(ValueError, match=r"tweedie.*supported families"):
+        resolve_family("tweedie")
     with pytest.raises(ValueError, match=r"logit.*not implemented"):
         resolve_family("poisson", "logit")
     with pytest.raises(ValueError, match=r"log.*not implemented"):
         resolve_family("binomial", "log")
     with pytest.raises(ValueError, match=r"probit.*not implemented"):
         resolve_family("gaussian", "probit")
+    with pytest.raises(ValueError, match=r"logit.*not implemented"):
+        resolve_family("gamma", "logit")
 
-    for fam_name, links in [
-        ("gaussian", ("identity", "log", "inverse")),
-        ("binomial", ("logit", "probit", "cloglog")),
-        ("poisson", ("log", "sqrt", "identity")),
+    for fam_name, links, canon, canon_q, known in [
+        ("gaussian", ("identity", "log", "inverse"), "identity", 1.0, False),
+        ("binomial", ("logit", "probit", "cloglog"), "logit", 1.0, True),
+        ("poisson", ("log", "sqrt", "identity"), "log", 1.0, True),
+        ("gamma", ("log", "inverse", "identity"), "inverse", -1.0, False),
+        ("inverse_gaussian", ("inv_squared", "log", "inverse", "identity"), "inv_squared", -0.5, False),
+        ("quasibinomial", ("logit", "probit", "cloglog"), "logit", 1.0, False),
+        ("quasipoisson", ("log", "sqrt", "identity"), "log", 1.0, False),
     ]:
         for link_name in links:
             f = resolve_family(fam_name, link_name)
             assert f.name == fam_name
             assert f.link.name == link_name
-            assert f.canonical_link == links[0]
-            assert f.known_scale == (fam_name in ("binomial", "poisson"))
+            assert f.canonical_link == canon
+            assert f.canonical_q == canon_q
+            assert f.known_scale == known
+    assert resolve_family("inv_gauss", "1/mu^2").name == "inverse_gaussian"
+    assert resolve_family("inv_gauss", "1/mu^2").link.name == "inv_squared"
 
 
 def test_deviance_resids_nonnegative_and_matches_r():
@@ -494,3 +503,189 @@ def test_gaussian_log_null_deviance_nonpositive_mean():
     w = np.array([1.0, 2.0, 0.5, 1.5])
     expected = float(np.sum(w * y**2))
     np.testing.assert_allclose(fam.null_deviance(y, w, None, True), expected, rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("family_name", "link_name", "etas"),
+    [
+        ("inverse_gaussian", "inv_squared", [0.4, 1.0, 2.5, 8.0, 60.0]),
+    ],
+)
+def test_inv_squared_link_derivatives_match_finite_differences(family_name, link_name, etas):
+    link = resolve_family(family_name, link_name).link
+    assert not link.has_exp_eta_cap
+    for eta in etas:
+        h = 1e-4 * max(1.0, abs(eta))
+        first = (link.link_inv(eta + h) - link.link_inv(eta - h)) / (2 * h)
+        second = (
+            link.link_inv(eta + h) - 2 * link.link_inv(eta) + link.link_inv(eta - h)
+        ) / h**2
+        third = (
+            link.link_inv(eta + 2 * h)
+            - 2 * link.link_inv(eta + h)
+            + 2 * link.link_inv(eta - h)
+            - link.link_inv(eta - 2 * h)
+        ) / (2 * h**3)
+        np.testing.assert_allclose(first, link.dmu_deta(eta), rtol=1e-6, atol=1e-12)
+        np.testing.assert_allclose(second, link.d2mu_deta2(eta), rtol=1e-5, atol=1e-10)
+        np.testing.assert_allclose(third, link.d3mu_deta3(eta), rtol=1e-3, atol=1e-8)
+        np.testing.assert_allclose(link.link(link.link_inv(eta)), eta, rtol=1e-12, atol=1e-12)
+    assert np.isnan(link.link_inv(0.0))
+    assert np.isnan(link.link_inv(-1.0))
+
+
+@pytest.mark.parametrize(
+    ("family_name", "link_name", "y_vals", "eta_vals"),
+    [
+        ("gamma", "log", [0.4, 2.5, 6.0], [-0.5, 0.7, 1.8]),
+        ("gamma", "inverse", [0.4, 2.5, 6.0], [0.2, 0.5, 1.6]),
+        ("gamma", "identity", [0.4, 2.5, 6.0], [0.5, 2.2, 5.5]),
+        ("inverse_gaussian", "inv_squared", [0.3, 1.2, 3.0], [0.2, 0.8, 4.0]),
+        ("inverse_gaussian", "log", [0.3, 1.2, 3.0], [-1.0, 0.2, 1.1]),
+        ("inverse_gaussian", "inverse", [0.3, 1.2, 3.0], [0.4, 1.0, 2.5]),
+        ("inverse_gaussian", "identity", [0.3, 1.2, 3.0], [0.4, 1.1, 2.8]),
+        ("quasibinomial", "logit", [0.0, 1.0, 0.3], [-1.5, 0.2, 1.1]),
+        ("quasibinomial", "probit", [0.0, 1.0, 0.3], [-1.5, 0.2, 1.1]),
+        ("quasibinomial", "cloglog", [0.0, 1.0, 0.3], [-1.5, 0.2, 0.9]),
+        ("quasipoisson", "log", [0.0, 2.0, 7.0], [-1.0, 0.4, 1.2]),
+        ("quasipoisson", "sqrt", [0.0, 3.0, 9.0], [1.2, 2.0, 3.2]),
+        ("quasipoisson", "identity", [0.0, 3.0, 9.0], [1.5, 3.5, 8.0]),
+    ],
+)
+def test_unknown_scale_and_quasi_weights_and_derivs_match_fd(
+    family_name, link_name, y_vals, eta_vals
+):
+    fam = resolve_family(family_name, link_name)
+    y = np.asarray(y_vals, dtype=float)
+    eta = np.asarray(eta_vals, dtype=float)
+    w = np.array([1.0, 2.0, 1.5])
+    active = w > 0.0
+    mu = fam.link.link_inv(eta)
+    W_F, W_N, dW_F, dW_N = fam.weights_and_derivs(y, mu, eta, w, active)
+    W_F2, sc = fam.fisher_score_weights(y, mu, eta, w, active)
+    np.testing.assert_allclose(W_F2, W_F, rtol=1e-12)
+    assert np.all(np.isfinite(W_F)) and np.all(W_F > 0.0)
+    assert np.all(np.isfinite(W_N))
+    assert np.all(np.isfinite(sc))
+    h = 1e-6
+    wf_p, wn_p, _, _ = fam.weights_and_derivs(y, fam.link.link_inv(eta + h), eta + h, w, active)
+    wf_m, wn_m, _, _ = fam.weights_and_derivs(y, fam.link.link_inv(eta - h), eta - h, w, active)
+    np.testing.assert_allclose(dW_F, (wf_p - wf_m) / (2.0 * h), rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(dW_N, (wn_p - wn_m) / (2.0 * h), rtol=1e-6, atol=1e-7)
+
+    # Check variance derivatives match finite differences.
+    hv = 1e-4
+    vp = fam.variance(mu + hv)
+    vm = fam.variance(mu - hv)
+    np.testing.assert_allclose(fam.dvar_dmu(mu), (vp - vm) / (2.0 * hv), rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(
+        fam.d2var_dmu2(mu), (vp - 2.0 * fam.variance(mu) + vm) / (hv**2), rtol=1e-4, atol=1e-4
+    )
+
+
+def test_gamma_invgauss_quasi_validation_stirling_and_domain():
+    for fam_name in ("gamma", "inverse_gaussian"):
+        fam = resolve_family(fam_name)
+        with pytest.raises(ValueError, match="strictly positive"):
+            fam.validate_y(np.array([0.0, 1.0]), np.ones(2))
+        with pytest.raises(ValueError, match="strictly positive"):
+            fam.validate_y(np.array([-1.0, 1.0]), np.ones(2))
+        with pytest.raises(ValueError, match="strictly positive"):
+            fam.validate_y(np.array([np.nan, 1.0]), np.ones(2))
+
+    # 2-col validation for quasibinomial
+    qb = resolve_family("quasibinomial")
+    assert qb.supports_2col_binomial
+    y_prop, w_eff = qb.normalize_y_weights(np.array([[2.0, 3.0], [1.0, 0.0]]), None)
+    np.testing.assert_allclose(y_prop, [0.4, 1.0])
+    np.testing.assert_allclose(w_eff, [5.0, 1.0])
+    assert np.isnan(qb.loglik(y_prop, np.array([0.5, 0.5]), w_eff))
+    assert np.isnan(resolve_family("quasipoisson").loglik(np.array([1.0, 2.0]), np.array([1.0, 2.0]), np.ones(2)))
+
+    # Domain guards in deviance_from_eta
+    assert np.isinf(resolve_family("gamma", "inverse").deviance_from_eta(np.array([1.0]), np.array([-0.5]), np.array([1.0])))
+    assert np.isinf(resolve_family("gamma", "log").deviance_from_eta(np.array([1.0]), np.array([-800.0]), np.array([1.0])))
+    assert np.isinf(resolve_family("inverse_gaussian", "inv_squared").deviance_from_eta(np.array([1.0]), np.array([0.0]), np.array([1.0])))
+    assert np.isinf(resolve_family("inverse_gaussian", "log").deviance_from_eta(np.array([1.0]), np.array([-400.0]), np.array([1.0])))
+
+    # Stirling continuity across a = 1e6 and tiny scale stability
+    fg = resolve_family("gamma")
+    y = np.array([0.8, 1.5, 3.2])
+    w = np.array([1.0, 1.0, 1.0])
+    lo = fg.ls_sat_and_derivs(y, w, scale=1.0 / (1e6 - 10.0))
+    hi = fg.ls_sat_and_derivs(y, w, scale=1.0 / (1e6 + 10.0))
+    np.testing.assert_allclose(lo, hi, rtol=1e-4, atol=1e-6)
+    tiny_ls = fg.ls_sat_and_derivs(y, w, scale=1e-9)
+    assert all(np.isfinite(v) for v in tiny_ls)
+    ll_lo = fg.loglik(y, y, w, scale=1.0 / (1e6 - 10.0))
+    ll_hi = fg.loglik(y, y, w, scale=1.0 / (1e6 + 10.0))
+    np.testing.assert_allclose(ll_lo, ll_hi, rtol=1e-4, atol=1e-6)
+
+    # ls_sat_and_derivs finite-difference check for gamma, inverse_gaussian, quasi
+    for fam_name in ("gamma", "inverse_gaussian", "quasibinomial", "quasipoisson"):
+        fam = resolve_family(fam_name)
+        sc = 0.25
+        h = 1e-6
+        ls0, ls1, ls2 = fam.ls_sat_and_derivs(y if fam_name != "quasibinomial" else np.array([0.2, 0.7, 0.5]), w, scale=sc)
+        yy = y if fam_name != "quasibinomial" else np.array([0.2, 0.7, 0.5])
+        lp = fam.ls_sat_and_derivs(yy, w, scale=sc + h)[0]
+        lm = fam.ls_sat_and_derivs(yy, w, scale=sc - h)[0]
+        np.testing.assert_allclose(ls1, (lp - lm) / (2.0 * h), rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(ls2, (lp - 2.0 * ls0 + lm) / (h**2), rtol=1e-4, atol=1e-4)
+
+
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
+def test_gamma_invgauss_quasi_ls_and_null_match_r():
+    y = np.array([0.6, 1.4, 2.8, 0.9, 3.5, 1.9])
+    mu = np.array([0.8, 1.2, 2.5, 1.1, 3.0, 2.0])
+    w = np.array([1.0, 2.0, 0.5, 1.5, 1.0, 2.5])
+    off = np.array([-0.05, 0.02, 0.06, -0.02, 0.01, 0.03])
+    sc = 0.25
+    r = run_r(
+        """
+        y <- payload$y; mu <- payload$mu; w <- payload$w; off <- payload$off; sc <- payload$sc
+        ls3 <- function(fam) as.numeric(mgcv::fix.family.ls(fam)$ls(y, w, length(y), sc))
+        nd <- function(fam) as.numeric(glm(y ~ 1 + offset(off), family=fam, weights=w)$null.deviance)
+        cat(toJSON(list(
+          g_ls = ls3(Gamma("log")),
+          g_dev = Gamma("log")$dev.resids(y, mu, w),
+          g_nd_log = nd(Gamma("log")),
+          g_nd_inv = nd(Gamma("inverse")),
+          g_nd_id = nd(Gamma("identity")),
+          ig_ls = ls3(inverse.gaussian("1/mu^2")),
+          ig_dev = inverse.gaussian("1/mu^2")$dev.resids(y, mu, w),
+          ig_nd_inv2 = nd(inverse.gaussian("1/mu^2")),
+          ig_nd_log = nd(inverse.gaussian("log")),
+          ig_nd_inv = nd(inverse.gaussian("inverse")),
+          ig_nd_id = nd(inverse.gaussian("identity")),
+          qp_ls = ls3(quasipoisson("log")),
+          qb_ls = ls3(quasibinomial("logit"))
+        ), auto_unbox=TRUE, digits=16))
+        """,
+        {"y": y, "mu": mu, "w": w, "off": off, "sc": sc},
+    )
+    fg = resolve_family("gamma", "log")
+    np.testing.assert_allclose(fg.ls_sat_and_derivs(y, w, sc), r["g_ls"], rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(fg.deviance_resids(y, mu, w), r["g_dev"], rtol=1e-12, atol=1e-12)
+    for lnk, key in (("log", "g_nd_log"), ("inverse", "g_nd_inv"), ("identity", "g_nd_id")):
+        np.testing.assert_allclose(
+            resolve_family("gamma", lnk).null_deviance(y, w, off, True), r[key], rtol=1e-9
+        )
+    fig = resolve_family("inverse_gaussian", "inv_squared")
+    np.testing.assert_allclose(fig.ls_sat_and_derivs(y, w, sc), r["ig_ls"], rtol=1e-11, atol=1e-11)
+    np.testing.assert_allclose(fig.deviance_resids(y, mu, w), r["ig_dev"], rtol=1e-12, atol=1e-12)
+    for lnk, key in (
+        ("inv_squared", "ig_nd_inv2"),
+        ("log", "ig_nd_log"),
+        ("inverse", "ig_nd_inv"),
+        ("identity", "ig_nd_id"),
+    ):
+        np.testing.assert_allclose(
+            resolve_family("inverse_gaussian", lnk).null_deviance(y, w, off, True), r[key], rtol=1e-9
+        )
+    np.testing.assert_allclose(
+        resolve_family("quasipoisson").ls_sat_and_derivs(y, w, sc), r["qp_ls"], rtol=1e-11
+    )
+    np.testing.assert_allclose(
+        resolve_family("quasibinomial").ls_sat_and_derivs(y, w, sc), r["qb_ls"], rtol=1e-11
+    )

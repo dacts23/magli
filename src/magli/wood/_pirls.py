@@ -6,7 +6,7 @@ import warnings
 from typing import Any
 
 import numpy as np
-from scipy import linalg
+from scipy import linalg, optimize
 
 from .._families import Family
 from .._linalg import _qr_compress
@@ -311,6 +311,78 @@ def _gcv_ubre_family_score_and_grad(
     return score, grad
 
 
+def _solve_reml_phi(
+    Dp: float,
+    y: np.ndarray | None,
+    w: np.ndarray | None,
+    n_obs: int,
+    method: str,
+    M_p: int,
+    family: Family,
+) -> float:
+    """Solve for the profiled REML/ML dispersion parameter ``phi``."""
+    w_max = (
+        float(np.max(w[w > 0.0]))
+        if (w is not None and np.any(w > 0.0))
+        else 1.0
+    )
+    phi_floor = max(1e-150, w_max / 1e150)
+    log_phi_floor = float(np.log(phi_floor))
+    df_phi = (
+        max(float(n_obs - M_p), 1.0)
+        if method != "ML"
+        else max(float(n_obs), 1.0)
+    )
+    if Dp <= 0.0:
+        return phi_floor
+    phi0 = max(Dp / df_phi, phi_floor)
+    if family.name != "gamma" or y is None or w is None:
+        return phi0
+
+    reml_shift = 0.5 * float(M_p) if method != "ML" else 0.0
+
+    def _g_and_gp(log_phi: float) -> tuple[float, float]:
+        phi = float(np.exp(np.clip(log_phi, log_phi_floor, 700.0)))
+        _, ls1, ls2 = family.ls_sat_and_derivs(y, w, scale=phi)
+        g = -Dp / (2.0 * phi) - phi * ls1 - reml_shift
+        gp = Dp / (2.0 * phi) - (phi**2) * ls2 - phi * ls1
+        return g, gp
+
+    lp = float(np.log(phi0))
+    tol = 1e-13 * max(1.0, float(n_obs))
+    for _ in range(25):
+        g, gp = _g_and_gp(lp)
+        if abs(g) <= tol:
+            return float(np.exp(np.clip(lp, log_phi_floor, 700.0)))
+        if gp > 0.0 and np.isfinite(gp):
+            step = -g / gp
+            if abs(step) > 5.0:
+                step = float(np.copysign(5.0, step))
+            lp_next = float(np.clip(lp + step, log_phi_floor, 700.0))
+            if abs(lp_next - lp) <= 1e-13:
+                return float(np.exp(lp_next))
+            lp = lp_next
+        else:
+            break
+
+    # Bracketed fallback when Newton stalls on extreme skew/dispersion.
+    lo = max(lp - 2.0, log_phi_floor)
+    hi = lp + 2.0
+    for _ in range(60):
+        if _g_and_gp(lo)[0] <= 0.0 or lo <= log_phi_floor:
+            break
+        lo = max(lo - 4.0, log_phi_floor)
+    for _ in range(60):
+        if _g_and_gp(hi)[0] >= 0.0:
+            break
+        hi += 4.0
+    g_lo = _g_and_gp(lo)[0]
+    g_hi = _g_and_gp(hi)[0]
+    if g_lo <= 0.0 <= g_hi:
+        lp = float(optimize.brentq(lambda t: _g_and_gp(t)[0], lo, hi, xtol=1e-13))
+    return float(np.exp(np.clip(lp, log_phi_floor, 700.0)))
+
+
 def _laplace_reml_score_and_grad(
     X: np.ndarray,
     pirls: dict[str, Any],
@@ -343,12 +415,7 @@ def _laplace_reml_score_and_grad(
     Dp = float(pirls["deviance"]) + _penalty_energy(coef, pen, current_sp)
 
     if phi_fixed is None:
-        df_phi = (
-            max(float(n_obs - pen["M_p"]), 1.0)
-            if method != "ML"
-            else max(float(n_obs), 1.0)
-        )
-        phi = max(Dp / df_phi, np.finfo(float).tiny)
+        phi = _solve_reml_phi(Dp, y, w, n_obs, method, pen["M_p"], family)
         ls_val = family.ls_sat(y, w, scale=phi) if (y is not None and w is not None) else ls_sat
     else:
         phi = float(phi_fixed)
@@ -427,7 +494,7 @@ def _laplace_reml_score_and_grad(
 
 
 def _laplace_outer_inference(
-    opt_x: np.ndarray,
+    opt_x: np.ndarray | None,
     coef: np.ndarray,
     H_inv: np.ndarray,
     H_N_inv: np.ndarray,
@@ -439,18 +506,53 @@ def _laplace_outer_inference(
     _eval: Any,
     optimizer_info: dict[str, Any],
     scale_val: float = 1.0,
+    *,
+    phi_hat: float | None = None,
+    Dp_final: float | None = None,
+    y: np.ndarray | None = None,
+    w: np.ndarray | None = None,
+    family: Family | None = None,
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Compute edf2, Vc, and outer Hessian via central FD of the Laplace gradient."""
+    """Compute edf2, Vc, and outer Hessian via central FD of the Laplace gradient.
+
+    When ``phi_hat`` is supplied (estimated scale), ``H_rho`` is differentiated at
+    fixed ``phi = phi_hat`` and augmented with the analytic ``(rho, log phi)``
+    cross-derivative and log-scale curvature matching ``mgcv:::gam.fit3``.
+    """
     free = pen["free_indices"]
     bounds = pen["pen_bounds"]
     pen_sqrt = pen["pen_sqrt"]
     m = len(free)
     p = len(coef)
+
+    scale_block: tuple[np.ndarray, float] | None = None
+    if phi_hat is not None and Dp_final is not None and y is not None and w is not None and family is not None:
+        phi_safe = max(float(phi_hat), np.finfo(float).tiny)
+        _, ls1, ls2 = family.ls_sat_and_derivs(y, w, scale=phi_safe)
+        b_vec = np.zeros(m, dtype=float)
+        for k, idx in enumerate(free):
+            s0, s1 = bounds[idx]
+            sqrt_s = pen_sqrt[idx]
+            if s1 > s0 and best_sp[idx] > 0.0 and sqrt_s.shape[0] > 0:
+                s_b = sqrt_s @ coef[s0:s1]
+                b_vec[k] = -best_sp[idx] * float(np.sum(s_b**2)) / (2.0 * phi_safe)
+        c_val = float(Dp_final / (2.0 * phi_safe) - (phi_safe**2) * ls2 - phi_safe * ls1)
+        scale_block = (b_vec, c_val)
+
     if m == 0:
+        if scale_block is not None:
+            h_sc = np.array([[scale_block[1]]], dtype=float)
+            if np.all(np.isfinite(h_sc)):
+                optimizer_info["hess"] = h_sc
+                optimizer_info["hessian_positive_definite"] = bool(scale_block[1] > 0.0)
         return None, None
 
-    hess = np.zeros((m, m), dtype=float)
+    assert opt_x is not None
+    hess_rho = np.zeros((m, m), dtype=float)
     step = 1e-4 * np.maximum(1.0, np.abs(opt_x))
+    eval_kwargs: dict[str, Any] = {"compute_grad": True}
+    if phi_hat is not None:
+        eval_kwargs["phi_fixed"] = float(phi_hat)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
         for i in range(m):
@@ -458,10 +560,15 @@ def _laplace_outer_inference(
             xm = opt_x.copy()
             xp[i] += step[i]
             xm[i] -= step[i]
-            gp = _eval(xp, compute_grad=True)[1]
-            gm = _eval(xm, compute_grad=True)[1]
-            hess[:, i] = (gp - gm) / (2.0 * step[i])
-    hess = 0.5 * (hess + hess.T)
+            gp = _eval(xp, **eval_kwargs)[1]
+            gm = _eval(xm, **eval_kwargs)[1]
+            hess_rho[:, i] = (gp - gm) / (2.0 * step[i])
+    hess_rho = 0.5 * (hess_rho + hess_rho.T)
+    if scale_block is not None:
+        b_vec, c_val = scale_block
+        hess = np.block([[hess_rho, b_vec[:, None]], [b_vec[None, :], np.array([[c_val]])]])
+    else:
+        hess = hess_rho
     if not np.all(np.isfinite(hess)):
         return None, None
 
@@ -469,8 +576,8 @@ def _laplace_outer_inference(
     d, U = np.linalg.eigh(hess)
     optimizer_info["hessian_positive_definite"] = bool(np.all(d > 0.0))
     pos = d > 0.0
-    V_rho = (U[:, pos] / d[pos]) @ U[:, pos].T
-    W_mat = U / np.sqrt(np.where(pos, d, 0.0) + 0.1)
+    V_rho = (U[:m, pos] / d[pos]) @ U[:m, pos].T
+    W_mat = U[:m] / np.sqrt(np.where(pos, d, 0.0) + 0.1)
 
     J = np.zeros((p, m), dtype=float)
     for k, idx in enumerate(free):
@@ -509,6 +616,7 @@ def _eval_wood_family_criterion(
     compute_grad: bool = False,
     ls_sat: float | None = None,
     phi_fixed: float | None = None,
+    n_gcv: int | None = None,
 ) -> Any:
     """Evaluate non-Gaussian Wood smoothing criterion at log smoothing parameters ``rho_vec``.
 
@@ -533,13 +641,14 @@ def _eval_wood_family_criterion(
         phi_eff = phi_fixed
 
     if method in ("GCV", "GCV.CP", "UBRE"):
+        n_crit = (n_obs if n_gcv is None else n_gcv) if phi_eff is None else n_obs
         score, grad = _gcv_ubre_family_score_and_grad(
             X,
             y,
             w,
             pirls,
             active,
-            n_obs,
+            n_crit,
             gamma,
             current_sp,
             S_total,
@@ -647,10 +756,10 @@ def fit_wood_family_engine(
         if scale_estimated
         else float(scale if scale is not None else family.default_scale)
     )
-    ls_sat = (
+    ls_sat: float | None = (
         family.ls_sat(y_arr, w, scale=phi_fixed, trials=trials)
         if phi_fixed is not None
-        else 0.0
+        else None
     )
 
     pen = _setup_penalties(S_list, sp_fixed, p)
@@ -664,6 +773,7 @@ def fit_wood_family_engine(
         *,
         compute_details: bool = False,
         compute_grad: bool = False,
+        phi_fixed_override: float | None = None,
     ) -> Any:
         return _eval_wood_family_criterion(
             rho_vec,
@@ -678,8 +788,9 @@ def fit_wood_family_engine(
             family,
             compute_details=compute_details,
             compute_grad=compute_grad,
-            ls_sat=ls_sat,
-            phi_fixed=phi_fixed,
+            ls_sat=ls_sat if phi_fixed_override is None else None,
+            phi_fixed=phi_fixed if phi_fixed_override is None else phi_fixed_override,
+            n_gcv=n,
         )
 
     opt_x: np.ndarray | None = None
@@ -758,15 +869,21 @@ def fit_wood_family_engine(
     edf1_per_coef = 2.0 * edf_per_coef - np.einsum("ij,ji->i", H_inv_XtWX, H_inv_XtWX)
 
     if scale_estimated:
-        mu_c = family.clip_mu(mu[active])
-        V_act = np.maximum(family.variance(mu_c), np.finfo(float).tiny)
-        pearson_ss = float(np.sum(w[active] * (y_arr[active] - mu[active]) ** 2 / V_act))
-        denom_phi = float(n_obs) - total_edf
-        scale_val = (
-            pearson_ss / denom_phi
-            if denom_phi > 1e-5 * max(1.0, float(n_obs))
-            else float("nan")
-        )
+        mu_all = family.clip_mu(mu)
+        V_all = np.maximum(family.variance(mu_all), np.finfo(float).tiny)
+        pearson_ss = float(np.sum(w[active] * (y_arr[active] - mu[active]) ** 2 / V_all[active]))
+        denom_phi = float(n) - total_edf
+        if denom_phi > 1e-5 * max(1.0, float(n)):
+            scale_val = pearson_ss / denom_phi
+            # Match mgcv 1.9.4 default scale.est="fletcher" (uses mean over all rows).
+            s_bar = max(
+                -0.9,
+                float(np.mean(family.dvar_dmu(mu_all) * (y_arr - mu) / V_all)),
+            )
+            if np.isfinite(s_bar):
+                scale_val = scale_val / (1.0 + s_bar)
+        else:
+            scale_val = float("nan")
     else:
         assert phi_fixed is not None
         scale_val = float(phi_fixed)
@@ -802,21 +919,37 @@ def fit_wood_family_engine(
         None if scale_estimated else float(scale_val),
         R, XtWX + S_final, p, compute_inference, optimizer_info,
     )
+    if is_saturated and scale_estimated:
+        scale_val = float("nan")
+        Vp = np.full_like(Vp, np.nan)
+        Ve = np.full_like(Ve, np.nan)
+        se = np.full_like(se, np.nan)
+
+    Dp_final = deviance + _penalty_energy(coef, pen, best_sp)
+    reml_scale: float | None = (
+        _solve_reml_phi(Dp_final, y_arr, w, n_obs, method, pen["M_p"], family)
+        if (method in ("REML", "ML") and scale_estimated and not is_saturated)
+        else None
+    )
 
     edf2_per_coef: np.ndarray | None = None
     vc_cov: np.ndarray | None = None
     if (
         compute_inference
         and method in ("REML", "ML")
-        and free_indices
+        and (free_indices or reml_scale is not None)
         and not constant_response
-        and opt_x is not None
+        and (opt_x is not None or not free_indices)
         and np.isfinite(scale_val)
     ):
         try:
             _, H_N_inv_final, _, _, _ = _newton_hessian_factors(
                 X, y_arr, w, pirls, active, S_final, family
             )
+
+            def _eval_fixed_phi(rho_v: np.ndarray, *, compute_grad: bool = False, phi_fixed: float | None = None) -> Any:
+                return _eval(rho_v, compute_grad=compute_grad, phi_fixed_override=phi_fixed)
+
             edf2_per_coef, vc_cov = _laplace_outer_inference(
                 opt_x,
                 coef,
@@ -827,9 +960,14 @@ def fit_wood_family_engine(
                 best_sp,
                 pen,
                 edf1_per_coef,
-                _eval,
+                _eval_fixed_phi,
                 optimizer_info,
                 scale_val=float(scale_val),
+                phi_hat=reml_scale,
+                Dp_final=Dp_final if reml_scale is not None else None,
+                y=y_arr,
+                w=w,
+                family=family,
             )
         except (linalg.LinAlgError, ValueError):
             edf2_per_coef = None
@@ -870,10 +1008,10 @@ def fit_wood_family_engine(
     )
     if scale_estimated:
         reported_method = "GCV" if method == "GCV.CP" else method
-        denom_gcv = float(n_obs) - gamma * total_edf
+        denom_gcv = float(n) - gamma * total_edf
         gcv_val = (
-            float(n_obs * deviance / denom_gcv**2)
-            if n_obs > 0 and denom_gcv > 0.0
+            float(n * deviance / denom_gcv**2)
+            if n > 0 and denom_gcv > 0.0
             else float("nan")
         )
         crit_val = gcv_val
@@ -895,7 +1033,7 @@ def fit_wood_family_engine(
             pen,
             family,
             compute_grad=False,
-            ls_sat=ls_sat,
+            ls_sat=0.0 if ls_sat is None else ls_sat,
             y=y_arr,
             w=w,
             n_obs=n_obs,
@@ -910,6 +1048,7 @@ def fit_wood_family_engine(
         "full_sp": list(best_sp),
         "free_sp": [best_sp[idx] for idx in free_indices],
         "scale": float(scale_val),
+        "reml_scale": reml_scale,
         "Vp": Vp,
         "Ve": Ve,
         "Vc": vc_cov,

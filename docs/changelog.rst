@@ -1,6 +1,23 @@
 Changelog
 =========
 
+Version 2.9.0
+-------------
+*Released 2026-12-26*
+
+* **Gamma, Inverse Gaussian & Quasi Families**:
+  - Added ``gamma`` (links ``'log'`` default, ``'inverse'``, ``'identity'``), ``inverse_gaussian`` / alias ``'inv_gauss'`` (links ``'inv_squared'`` / alias ``'1/mu^2'`` default, ``'log'``, ``'inverse'``, ``'identity'``), ``quasibinomial`` (``'logit'``, ``'probit'``, ``'cloglog'``; 1D and 2-column ``(successes, failures)``), and ``quasipoisson`` (``'log'``, ``'sqrt'``, ``'identity'``) in ``src/magli/_families.py``.
+  - Added and exported ``GammaGAM`` and ``InvGaussGAM`` convenience wrappers on both ``magli.wood`` and ``magli.eilers``, separated default links from canonical links, and added ``supports_2col_binomial`` / ``_base_family`` across entry points, ``score()``, ``check()``, and plotting helpers.
+  - Added exact ``deviance_from_eta()`` domain/overflow guards, offset-aware ``null_deviance()`` (log-sum-exp for ``gamma``/``inverse_gaussian`` log links and ``brentq`` for algebraic links), ``NaN`` ``loglik``/``AIC``/``BIC`` for quasi families, and ``_stirling_gamma_const()`` deduplication.
+* **Wood Laplace REML/ML Outer Scale, Fletcher Dispersion & Inference**:
+  - Added ``_solve_reml_phi()`` for profiled Laplace ``REML``/``ML`` dispersion (closed-form for Inverse Gaussian/quasi, damped Newton + ``brentq`` for Gamma) and Stirling-safe ``ls_sat_and_derivs()`` with overflow-safe scale flooring (``max(1e-150, max_w / 1e150)``).
+  - Updated ``_laplace_outer_inference()`` to differentiate ``H_rho`` at fixed ``phi = phi_hat`` and assemble the exact ``(m+1, m+1)`` (or ``(1, 1)`` for fixed ``sp``) joint ``(rho, log phi)`` outer Hessian for ``Vc``, ``edf2``, and ``sp_vcov()``.
+  - Switched unknown-scale dispersion to ``mgcv 1.9.4``'s default Fletcher estimator (total ``n`` denominator, total ``n`` in ``GCV``), used ``reml_scale`` and ``scale_known`` in ``loglikelihood()``/``aic()``/``bic()``, and added ``canonical_q`` (``-1.0`` for ``gamma('inverse')``, ``-0.5`` for ``inverse_gaussian('inv_squared')``) to weights/scores and ``vcov(sandwich=True)``.
+  - Fixed edge cases: masked ``scale_``/``Vp``/``Ve``/``se`` to ``NaN`` on saturated zero-weight fits, passed ``scale=None`` on saturated Gamma/InverseGaussian ``loglikelihood()`` so ``logLik``/``AIC``/``BIC`` remain finite, masked zero-weight rows in ``deviance_resids()`` and ``residuals('deviance')``, preserved precomputed ``ls_sat`` (including 2-column binomial ``trials``) in ``_eval_wood_family_criterion()``, and fixed non-Gaussian ``w_scale=1.0`` in ``summary(dispersion=...)`` for weighted ``bs='re'`` terms.
+* **Eilers Backend, Tests & Docs**:
+  - Fixed unknown-scale smooth ``f_stat_per_term`` to divide by ``rank`` when ``df2_test > 0`` in ``src/magli/eilers/_family_fit.py``.
+  - Added ``tests/test_wood_unknown_scale_quasi_vs_r.py`` and ``tests/test_eilers_unknown_scale_quasi_vs_pygam.py`` verifying numerical parity against R ``mgcv 1.9.4`` and ``pygam 0.12.0`` (including edge cases and review regressions), expanded ``tests/test_families.py``, and updated ``README.md``, ``docs/quickstart.rst``, ``docs/api.rst``, and ``ROADMAP.md``.
+
 Version 2.8.0
 -------------
 *Released 2026-12-26*

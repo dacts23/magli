@@ -181,7 +181,7 @@ class GAMCore(_GAMBase):
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(
-            x_raw, y, w_in, allow_2col=(self._fam.name == "binomial")
+            x_raw, y, w_in, allow_2col=self._fam.supports_2col_binomial
         )
         trials = (
             np.sum(y_arr, axis=1)
@@ -345,7 +345,7 @@ class GAMCore(_GAMBase):
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(
-            x_raw, y, w_in, allow_2col=(self._fam.name == "binomial")
+            x_raw, y, w_in, allow_2col=self._fam.supports_2col_binomial
         )
         trials = np.sum(y_arr, axis=1) if y_arr.ndim == 2 else None
         y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)

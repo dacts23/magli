@@ -224,6 +224,33 @@ Both backends support ``family='poisson'`` (default ``link='log'``) via
    print(wood_pois.summary())
 
 
+5. Gamma GAM (Positive Skewed Responses, Default Log Link)
+--------------------------------------------------------
+
+Both backends also support ``family='gamma'`` (default ``link='log'``),
+``family='inverse_gaussian'`` (alias ``'inv_gauss'``, default
+``link='inv_squared'`` / ``'1/mu^2'``), ``family='quasibinomial'`` (1D or
+2-column), and ``family='quasipoisson'``, plus ``GammaGAM`` and ``InvGaussGAM``
+wrappers:
+
+.. code-block:: python
+
+   import numpy as np
+   import magli.eilers
+   import magli.wood
+
+   rng = np.random.default_rng(42)
+   x = np.linspace(0.0, 1.0, 160)
+   y = rng.gamma(shape=5.0, scale=np.exp(1.0 + 0.6 * np.sin(2.0 * np.pi * x)) / 5.0)
+
+   # Eilers & Marx: GCV gridsearch
+   eilers_gam = magli.eilers.GammaGAM(n_splines=10).gridsearch(x, y)
+
+   # Wood: Laplace REML with joint (rho, log phi) outer inference
+   wood_gam = magli.wood.GammaGAM(k=10, bs="cr").fit(x, y)
+   print(wood_gam.summary())
+
+
 Formula syntax
 --------------
 
@@ -293,8 +320,8 @@ with zero extra required dependencies, so they work directly with ``clone()``,
    ``plot_diagnostics()``; if both are given, they are summed.
 
 Model-level options in ``GAMCore`` and ``LinGAM`` (both backends):
-   * ``family='gaussian' | 'binomial' | 'poisson'`` (default ``'gaussian'``): response distribution (including 2-column ``(successes, failures)`` for binomial). Other families raise ``ValueError``.
-   * ``link=None``: link function (``gaussian``: ``'identity'``, ``'log'``, ``'inverse'``; ``binomial``: ``'logit'``, ``'probit'``, ``'cloglog'``; ``poisson``: ``'log'``, ``'sqrt'``, ``'identity'``; unsupported links raise ``ValueError``).
+   * ``family='gaussian' | 'binomial' | 'poisson' | 'gamma' | 'inverse_gaussian' | 'inv_gauss' | 'quasibinomial' | 'quasipoisson'`` (default ``'gaussian'``): response distribution (including 2-column ``(successes, failures)`` for binomial and quasibinomial). Other families raise ``ValueError``.
+   * ``link=None``: link function (``gaussian``: ``'identity'``, ``'log'``, ``'inverse'``; ``binomial``/``quasibinomial``: ``'logit'``, ``'probit'``, ``'cloglog'``; ``poisson``/``quasipoisson``: ``'log'``, ``'sqrt'``, ``'identity'``; ``gamma``: ``'log'``, ``'inverse'``, ``'identity'``; ``inverse_gaussian``: ``'inv_squared'``/``'1/mu^2'``, ``'log'``, ``'inverse'``, ``'identity'``; unsupported links raise ``ValueError``).
 
 Model-level options in ``GAMCore`` (wood backend):
    * ``method='REML' | 'ML' | 'GCV.Cp' | 'GCV'``: smoothing selection criterion (default ``'REML'``; Laplace ``REML``/``ML`` for binomial currently uses ``gamma=1.0``).

@@ -121,7 +121,7 @@ def check_basis_dim(
         raise ValueError("subsample and n_rep must be >= 1.")
     x_arr = model._reshape_x(x)
     family = getattr(model, "_fam", None)
-    allow_2col = family is not None and family.name == "binomial"
+    allow_2col = family is not None and family.supports_2col_binomial
     y_arr = _validate_y(y, allow_2col=allow_2col)
     if len(x_arr) != len(y_arr):
         raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")

@@ -234,7 +234,7 @@ def plot_gamcore_decomposition(
     plt = _import_pyplot()
     model._check_fitted()
     family = getattr(model, "_fam", None)
-    allow_2col = family is not None and family.name == "binomial"
+    allow_2col = family is not None and family.supports_2col_binomial
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y, allow_2col=allow_2col)
     if family is not None and allow_2col and y_arr.ndim == 2:
         y_arr, _ = family.normalize_y_weights(y_arr, None)
@@ -362,7 +362,7 @@ def plot_lingam_decomposition(
     model._check_fitted()
     _check_univariate_x(x)
     family = getattr(model, "_fam", None)
-    allow_2col = family is not None and family.name == "binomial"
+    allow_2col = family is not None and family.supports_2col_binomial
     x_arr, y_arr, _ = _validate_xyw(x, y, allow_2col=allow_2col)
     if family is not None and allow_2col and y_arr.ndim == 2:
         y_arr, _ = family.normalize_y_weights(y_arr, None)
@@ -472,7 +472,7 @@ def plot_diagnostics(
     plt = _import_pyplot()
     model._check_fitted()
     family = getattr(model, "_fam", None)
-    allow_2col = family is not None and family.name == "binomial"
+    allow_2col = family is not None and family.supports_2col_binomial
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y, allow_2col=allow_2col)
     if family is not None and allow_2col and y_arr.ndim == 2:
         if weights is not None:

@@ -238,7 +238,11 @@ def _recompute_smooth_tests_for_dispersion(
     if S_final is not None:
         from .wood._inference import _compute_term_tests
 
-        if model._training_weights is not None:
+        fam_obj = getattr(model, "_fam", None)
+        if (
+            model._training_weights is not None
+            and (fam_obj is None or fam_obj.is_gaussian_identity)
+        ):
             w_pos = np.asarray(model._training_weights, dtype=float)
             w_pos = w_pos[w_pos > 0.0]
             w_scale = float(np.mean(w_pos)) if w_pos.size else 1.0
@@ -246,6 +250,8 @@ def _recompute_smooth_tests_for_dispersion(
             w_scale = 1.0
         edf_c = np.asarray(st["edof_per_coef"], dtype=float)
         edf1_c = np.asarray(st.get("_edof1_per_coef", edf_c), dtype=float)
+        # Match gam(..., sp=m$sp, scale=dispersion) (mgcv::summary.gam forgets to update
+        # object$sig2 <- dispersion before calling reTest(), leaving bs='re' unscaled).
         _, stats_all, pvals_all, refs_all = _compute_term_tests(
             np.asarray(model.coef_, dtype=float),
             R_arr,

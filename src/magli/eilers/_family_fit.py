@@ -156,6 +156,8 @@ def _fit_family(
                 stat, pval, rank = wood_test_stat(
                     coef[s0:s1], Rc, Vp[s0:s1, s0:s1], rank, df2_test
                 )
+            if df2_test > 0.0:
+                stat = stat / rank if rank > 0.0 else 0.0
         except np.linalg.LinAlgError:
             stat, pval, rank = 0.0, 1.0, float(q)
         f_stat_per_term.append(stat)

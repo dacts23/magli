@@ -146,10 +146,16 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    ``family='gaussian'`` (default; links ``'identity'``, ``'log'``,
    ``'inverse'``), ``family='binomial'`` (binary 0/1 or 2-column
    ``(successes, failures)``; links ``'logit'``, ``'probit'``, ``'cloglog'``),
-   or ``family='poisson'`` (non-negative responses; links ``'log'``,
-   ``'sqrt'``, ``'identity'``) with optional prior weights/offsets; both
-   backends also export ``LogisticGAM`` and ``PoissonGAM``. Other families
-   (Gamma, InverseGaussian, quasi) raise ``ValueError``. For binomial models: ``predict(x)`` /
+   ``family='poisson'`` (non-negative responses; links ``'log'``,
+   ``'sqrt'``, ``'identity'``), ``family='gamma'`` (positive responses; links
+   ``'log'`` default, ``'inverse'``, ``'identity'``),
+   ``family='inverse_gaussian'`` / ``'inv_gauss'`` (positive responses; links
+   ``'inv_squared'`` / ``'1/mu^2'`` default, ``'log'``, ``'inverse'``,
+   ``'identity'``), ``family='quasibinomial'`` (1D or 2-column), or
+   ``family='quasipoisson'`` with optional prior weights/offsets; both
+   backends also export ``LogisticGAM``, ``PoissonGAM``, ``GammaGAM``, and
+   ``InvGaussGAM``. Quasi families return ``NaN`` for ``loglikelihood()``,
+   ``aic()``, and ``bic()``. For binomial models: ``predict(x)`` /
    ``predict(x, type='response')`` returns probabilities in ``(0, 1)`` (unlike
    ``pygam.LogisticGAM.predict``, which returns class labels; use
    ``type='link'`` for log-odds); ``confidence_intervals()`` are computed on
@@ -233,6 +239,8 @@ null-space constraint absorption, and continuous REML / GCV smoothing optimizati
    wood.LinGAM
    wood.LogisticGAM
    wood.PoissonGAM
+   wood.GammaGAM
+   wood.InvGaussGAM
    wood.GAMCore
 
 Eilers-Marx Engine (:mod:`magli.eilers`)
@@ -248,4 +256,6 @@ following Eilers & Marx (1996).
    eilers.LinGAM
    eilers.LogisticGAM
    eilers.PoissonGAM
+   eilers.GammaGAM
+   eilers.InvGaussGAM
    eilers.GAMCore

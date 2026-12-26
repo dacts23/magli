@@ -159,7 +159,7 @@ class _GAMBase:
     ) -> float:
         """Return weighted R^2 score matching scikit-learn RegressorMixin.score."""
         family = getattr(self, "_fam", None)
-        allow_2col = family is not None and family.name == "binomial"
+        allow_2col = family is not None and family.supports_2col_binomial
         y_arr = _validate_y(y, allow_2col=allow_2col)
         w = _validate_weights(sample_weight, len(y_arr))
         if family is not None and allow_2col and y_arr.ndim == 2:
@@ -294,7 +294,11 @@ class _GAMBase:
                     res = (y - mu) / family.link.dmu_deta(eta)
                 return np.where(w > 0.0, res, np.nan)
             if type == "deviance":
-                return np.sign(y - mu) * np.sqrt(family.deviance_resids(y, mu, w))
+                return np.where(
+                    w > 0.0,
+                    np.sign(y - mu) * np.sqrt(family.deviance_resids(y, mu, w)),
+                    0.0,
+                )
             with np.errstate(divide="ignore", invalid="ignore"):
                 res = np.sqrt(w) * (y - mu) / np.sqrt(family.variance(family.clip_mu(mu)))
                 if type == "scaled.pearson":
@@ -374,7 +378,12 @@ class _GAMBase:
                         / (sig2 * family.variance(mu_c))
                     )
                 else:
-                    v = (y - mu) / sig2
+                    q_c = (
+                        family.canonical_q
+                        if (family is not None and not family.is_gaussian_identity)
+                        else 1.0
+                    )
+                    v = q_c * (y - mu) / sig2
                 Vs = (n / df) * (Vp @ (X.T @ ((v**2)[:, None] * X)) @ Vp) + B2
             return np.asarray(Vs, dtype=float)
         vc_unscaled = None
@@ -1259,10 +1268,25 @@ class _GAMBase:
                 if self._training_weights is None
                 else np.asarray(self._training_weights, dtype=float)
             )
-            scale_arg = (
-                None if st.get("scale_estimated", True) else float(st["scale"])
-            )
+            scale_estimated = bool(st.get("scale_estimated", True))
             trials = getattr(self, "_training_binom_trials", None)
+            if family.name in ("gamma", "inverse_gaussian"):
+                if not scale_estimated:
+                    disp_arg: float | None = float(st["scale"])
+                else:
+                    reml_s = st.get("reml_scale")
+                    disp_raw = (
+                        float(reml_s)
+                        if (reml_s is not None and np.isfinite(reml_s))
+                        else self._scale_variance()
+                    )
+                    disp_arg = disp_raw if np.isfinite(disp_raw) else None
+                return float(
+                    family.loglik(
+                        y, mu, w, scale=disp_arg, trials=trials, scale_known=not scale_estimated
+                    )
+                )
+            scale_arg = None if scale_estimated else float(st["scale"])
             return float(family.loglik(y, mu, w, scale=scale_arg, trials=trials))
         n = st["n_samples"]
         rss = st["rss"]

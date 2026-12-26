@@ -525,3 +525,23 @@ class PoissonGAM(LinGAM):
             raise ValueError("PoissonGAM requires family='poisson'")
         kwargs["family"] = "poisson"
         super().__init__(*args, **kwargs)
+
+
+class GammaGAM(LinGAM):
+    """Univariate Wood GAM with a Gamma response and default log link."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        if "family" in kwargs and kwargs["family"] != "gamma":
+            raise ValueError("GammaGAM requires family='gamma'")
+        kwargs["family"] = "gamma"
+        super().__init__(*args, **kwargs)
+
+
+class InvGaussGAM(LinGAM):
+    """Univariate Wood GAM with an inverse Gaussian response and default 1/mu^2 link."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        if "family" in kwargs and kwargs["family"] not in ("inverse_gaussian", "inv_gauss"):
+            raise ValueError("InvGaussGAM requires family='inverse_gaussian'")
+        kwargs["family"] = "inverse_gaussian"
+        super().__init__(*args, **kwargs)

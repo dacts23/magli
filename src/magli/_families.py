@@ -1,4 +1,4 @@
-"""Shared response-family and link functions for Gaussian, binomial, and Poisson GAMs."""
+"""Shared response-family and link functions for exponential and quasi GAMs."""
 
 from __future__ import annotations
 
@@ -6,14 +6,90 @@ from dataclasses import dataclass
 
 import numpy as np
 from scipy.optimize import brentq
-from scipy.special import expit, gammaln, log_ndtr, logit, ndtr, ndtri, xlogy
+from scipy.special import (
+    digamma,
+    expit,
+    gammaln,
+    log_ndtr,
+    logit,
+    ndtr,
+    ndtri,
+    polygamma,
+    xlogy,
+)
 
 _LOG_SQRT_2PI = 0.5 * np.log(2.0 * np.pi)
 SUPPORTED_LINKS: dict[str, tuple[str, ...]] = {
     "gaussian": ("identity", "log", "inverse"),
     "binomial": ("logit", "probit", "cloglog"),
     "poisson": ("log", "sqrt", "identity"),
+    "gamma": ("log", "inverse", "identity"),
+    "inverse_gaussian": ("inv_squared", "log", "inverse", "identity"),
+    "quasibinomial": ("logit", "probit", "cloglog"),
+    "quasipoisson": ("log", "sqrt", "identity"),
 }
+CANONICAL_LINKS: dict[str, str] = {
+    "gaussian": "identity",
+    "binomial": "logit",
+    "poisson": "log",
+    "gamma": "inverse",
+    "inverse_gaussian": "inv_squared",
+    "quasibinomial": "logit",
+    "quasipoisson": "log",
+}
+CANONICAL_Q: dict[str, float] = {
+    "gaussian": 1.0,
+    "binomial": 1.0,
+    "poisson": 1.0,
+    "gamma": -1.0,
+    "inverse_gaussian": -0.5,
+    "quasibinomial": 1.0,
+    "quasipoisson": 1.0,
+}
+KNOWN_SCALE_FAMILIES = frozenset(("binomial", "poisson"))
+FAMILY_ALIASES: dict[str, str] = {"inv_gauss": "inverse_gaussian"}
+LINK_ALIASES: dict[str, str] = {"1/mu^2": "inv_squared"}
+
+
+def _stirling_gamma_const(a: np.ndarray) -> np.ndarray:
+    inv_a = 1.0 / a
+    return -_LOG_SQRT_2PI + 0.5 * np.log(a) - inv_a / 12.0 + (inv_a**3) / 360.0
+
+
+def _gamma_ls_terms(
+    y_a: np.ndarray, w_a: np.ndarray, scale: float
+) -> tuple[float, float, float]:
+    """Compute Gamma saturated log-likelihood and phi-derivatives with Stirling tail."""
+    if w_a.size == 0:
+        return 0.0, 0.0, 0.0
+    scale = max(float(scale), 1e-150, float(np.max(w_a)) / 1e150)
+    a = w_a / scale
+    large = a > 1e6
+    ls0 = np.empty_like(a, dtype=float)
+    ls1 = np.empty_like(a, dtype=float)
+    ls2 = np.empty_like(a, dtype=float)
+    if np.any(~large):
+        al = a[~large]
+        log_al = np.log(al)
+        psi_diff = digamma(al) - log_al
+        ls0[~large] = -gammaln(al) + al * log_al - al - np.log(y_a[~large])
+        ls1[~large] = (al * psi_diff) / scale
+        ls2[~large] = (
+            al * (-al * polygamma(1, al) + 1.0 - 2.0 * psi_diff)
+        ) / (scale**2)
+    if np.any(large):
+        ah = a[large]
+        inv_a = 1.0 / ah
+        inv_a3 = inv_a**3
+        ls0[large] = _stirling_gamma_const(ah) - np.log(y_a[large])
+        ls1[large] = (-0.5 - inv_a / 12.0 + inv_a3 / 120.0) / scale
+        ls2[large] = (0.5 + inv_a3 / 60.0) / (scale**2)
+    return float(np.sum(ls0)), float(np.sum(ls1)), float(np.sum(ls2))
+
+
+def _weighted_logsumexp(vals: np.ndarray, w: np.ndarray) -> float:
+    m = float(np.max(vals))
+    return m + float(np.log(np.sum(w * np.exp(vals - m))))
 
 
 def _norm_pdf(eta: np.ndarray) -> np.ndarray:
@@ -123,6 +199,9 @@ class Link:
         if self.name == "inverse":
             mu_arr = np.asarray(mu, dtype=float)
             return 1.0 / mu_arr
+        if self.name == "inv_squared":
+            mu_arr = np.asarray(mu, dtype=float)
+            return 1.0 / (mu_arr**2)
         raise ValueError(f"unsupported link {self.name!r}")
 
     def link_inv(self, eta):
@@ -143,6 +222,11 @@ class Link:
             eta_arr = np.asarray(eta, dtype=float)
             nz = eta_arr != 0.0
             return np.where(nz, 1.0 / np.where(nz, eta_arr, 1.0), np.inf)
+        if self.name == "inv_squared":
+            eta_arr = np.asarray(eta, dtype=float)
+            pos = eta_arr > 0.0
+            safe = np.where(pos, eta_arr, 1.0)
+            return np.where(pos, safe**-0.5, np.nan)
         raise ValueError(f"unsupported link {self.name!r}")
 
     def dmu_deta(self, eta):
@@ -164,6 +248,11 @@ class Link:
             eta_arr = np.asarray(eta, dtype=float)
             nz = eta_arr != 0.0
             return np.where(nz, -1.0 / np.where(nz, eta_arr, 1.0) ** 2, np.inf)
+        if self.name == "inv_squared":
+            eta_arr = np.asarray(eta, dtype=float)
+            pos = eta_arr > 0.0
+            safe = np.where(pos, eta_arr, 1.0)
+            return np.where(pos, -0.5 * safe**-1.5, np.nan)
         raise ValueError(f"unsupported link {self.name!r}")
 
     def d2mu_deta2(self, eta):
@@ -186,6 +275,11 @@ class Link:
             eta_arr = np.asarray(eta, dtype=float)
             nz = eta_arr != 0.0
             return np.where(nz, 2.0 / np.where(nz, eta_arr, 1.0) ** 3, np.inf)
+        if self.name == "inv_squared":
+            eta_arr = np.asarray(eta, dtype=float)
+            pos = eta_arr > 0.0
+            safe = np.where(pos, eta_arr, 1.0)
+            return np.where(pos, 0.75 * safe**-2.5, np.nan)
         raise ValueError(f"unsupported link {self.name!r}")
 
     def d3mu_deta3(self, eta):
@@ -209,6 +303,11 @@ class Link:
             eta_arr = np.asarray(eta, dtype=float)
             nz = eta_arr != 0.0
             return np.where(nz, -6.0 / np.where(nz, eta_arr, 1.0) ** 4, np.inf)
+        if self.name == "inv_squared":
+            eta_arr = np.asarray(eta, dtype=float)
+            pos = eta_arr > 0.0
+            safe = np.where(pos, eta_arr, 1.0)
+            return np.where(pos, -1.875 * safe**-3.5, np.nan)
         raise ValueError(f"unsupported link {self.name!r}")
 
 
@@ -219,17 +318,34 @@ class Family:
     known_scale: bool
     default_scale: float
     canonical_link: str
+    canonical_q: float = 1.0
 
     @property
     def is_gaussian_identity(self) -> bool:
         return self.name == "gaussian" and self.link.name == "identity"
+
+    @property
+    def is_quasi(self) -> bool:
+        return self.name in ("quasibinomial", "quasipoisson")
+
+    @property
+    def supports_2col_binomial(self) -> bool:
+        return self.name in ("binomial", "quasibinomial")
+
+    @property
+    def _base_family(self) -> str:
+        if self.name == "quasibinomial":
+            return "binomial"
+        if self.name == "quasipoisson":
+            return "poisson"
+        return self.name
 
     def normalize_y_weights(
         self, y, weights
     ) -> tuple[np.ndarray, np.ndarray | None]:
         """Convert 2-column binomial ``(successes, failures)`` into proportions and weights."""
         y_arr = np.asarray(y, dtype=float)
-        if self.name == "binomial" and y_arr.ndim == 2 and y_arr.shape[1] == 2:
+        if self.supports_2col_binomial and y_arr.ndim == 2 and y_arr.shape[1] == 2:
             if np.any(~np.isfinite(y_arr)) or np.any(y_arr < 0.0):
                 raise ValueError(
                     "binomial (successes, failures) counts must be finite and non-negative"
@@ -256,24 +372,32 @@ class Family:
         del weights
         y = np.asarray(y, dtype=float)
         if y.ndim != 1:
-            if self.name == "binomial" and y.ndim == 2 and y.shape[1] == 2:
+            if self.supports_2col_binomial and y.ndim == 2 and y.shape[1] == 2:
                 raise ValueError(
                     "pass two-column binomial responses through normalize_y_weights() first"
                 )
             raise ValueError("y must be a one-dimensional array")
-        if self.name == "gaussian" and np.any(~np.isfinite(y)):
+        base = self._base_family
+        if base == "gaussian" and np.any(~np.isfinite(y)):
             raise ValueError("gaussian y values must be finite")
-        if self.name == "binomial" and (
+        if base == "binomial" and (
             np.any(~np.isfinite(y)) or np.any((y < 0.0) | (y > 1.0))
         ):
-            raise ValueError("binomial y values must be between 0 and 1")
-        if self.name == "poisson" and (np.any(~np.isfinite(y)) or np.any(y < 0.0)):
-            raise ValueError("poisson y values must be finite and non-negative")
+            raise ValueError(f"{self.name} y values must be between 0 and 1")
+        if base == "poisson" and (np.any(~np.isfinite(y)) or np.any(y < 0.0)):
+            raise ValueError(f"{self.name} y values must be finite and non-negative")
+        if base in ("gamma", "inverse_gaussian") and (
+            np.any(~np.isfinite(y)) or np.any(y <= 0.0)
+        ):
+            raise ValueError(f"{self.name} y values must be finite and strictly positive")
         return y
 
     def init_mu(self, y, weights) -> np.ndarray:
         y = self.validate_y(y, weights)
-        if self.name == "gaussian":
+        base = self._base_family
+        if base in ("gamma", "inverse_gaussian"):
+            return y.copy()
+        if base == "gaussian":
             if self.link.name == "identity":
                 return y.copy()
             if self.link.name == "log":
@@ -296,37 +420,63 @@ class Family:
             sign = -1.0 if float(np.mean(y[nz])) < 0.0 else 1.0
             fill = sign * max(float(np.mean(np.abs(y[nz]))) * 0.1, 1e-3)
             return np.where(nz, y, fill)
-        if self.name == "poisson":
+        if base == "poisson":
             return y + 0.1
         w = np.asarray(weights, dtype=float)
         return (w * y + 0.5) / (w + 1.0)
 
     def variance(self, mu):
-        if self.name == "gaussian":
+        base = self._base_family
+        if base == "gaussian":
             return np.ones_like(mu, dtype=float)
-        if self.name == "poisson":
+        if base == "poisson":
             return np.asarray(mu, dtype=float)
+        if base == "gamma":
+            return np.asarray(mu, dtype=float) ** 2
+        if base == "inverse_gaussian":
+            return np.asarray(mu, dtype=float) ** 3
         return mu * (1.0 - mu)
 
     def dvar_dmu(self, mu):
-        if self.name == "gaussian":
+        base = self._base_family
+        if base == "gaussian":
             return np.zeros_like(mu, dtype=float)
-        if self.name == "poisson":
+        if base == "poisson":
             return np.ones_like(mu, dtype=float)
+        if base == "gamma":
+            return 2.0 * np.asarray(mu, dtype=float)
+        if base == "inverse_gaussian":
+            return 3.0 * np.asarray(mu, dtype=float) ** 2
         return 1.0 - 2.0 * mu
 
     def d2var_dmu2(self, mu):
-        if self.name in ("gaussian", "poisson"):
+        base = self._base_family
+        if base in ("gaussian", "poisson"):
             return np.zeros_like(mu, dtype=float)
+        if base == "gamma":
+            return np.full_like(mu, 2.0, dtype=float)
+        if base == "inverse_gaussian":
+            return 6.0 * np.asarray(mu, dtype=float)
         return np.full_like(mu, -2.0, dtype=float)
 
     def deviance_resids(self, y, mu, weights):
         y = np.asarray(y, dtype=float)
         w = np.asarray(weights, dtype=float)
-        if self.name == "gaussian":
+        base = self._base_family
+        if base == "gaussian":
             return w * (y - mu) ** 2
+        if base in ("gamma", "inverse_gaussian"):
+            active = w > 0.0
+            mu_s = np.where(active, self.clip_mu(mu), 1.0)
+            y_s = np.where(active, y, 1.0)
+            if base == "gamma":
+                r = y_s / mu_s
+                return np.where(active, np.maximum(2.0 * w * (r - 1.0 - np.log(r)), 0.0), 0.0)
+            return np.where(
+                active, np.maximum(w * ((y_s - mu_s) ** 2) / (y_s * mu_s**2), 0.0), 0.0
+            )
         mu = self.clip_mu(mu)
-        if self.name == "poisson":
+        if base == "poisson":
             unit = xlogy(y, y) - xlogy(y, mu) - (y - mu)
             return np.maximum(2.0 * w * unit, 0.0)
         unit = xlogy(y, y) - xlogy(y, mu)
@@ -339,7 +489,8 @@ class Family:
         eta = np.asarray(eta, dtype=float)
         w = np.asarray(weights, dtype=float)
         active = w > 0.0
-        if self.name == "binomial":
+        base = self._base_family
+        if base == "binomial":
             if self.link.name == "logit":
                 abs_eta = np.abs(eta)
                 # Overflow-free exact logit deviance avoids clipping plateaus past |eta| ~ 27.6.
@@ -373,7 +524,7 @@ class Family:
                 lm = np.where(1.0 - y > 0.0, -(1.0 - y) * u, 0.0)
                 unit = xlogy(y, y) + xlogy(1.0 - y, 1.0 - y) - lp - lm
                 return float(np.sum(np.maximum(2.0 * w * unit, 0.0)))
-        if self.name == "poisson":
+        if base == "poisson":
             if self.link.name == "log":
                 if np.any(eta[active] > 700.0):
                     return float("inf")
@@ -388,7 +539,31 @@ class Family:
             if np.any(~np.isfinite(mu[active])):
                 return float("inf")
             return self.deviance(y, mu, w)
-        if self.name == "gaussian":
+        if base in ("gamma", "inverse_gaussian"):
+            if self.link.name == "log":
+                if np.any(~np.isfinite(eta[active])):
+                    return float("inf")
+                eta_safe = np.where(active, eta, 0.0)
+                y_safe = np.where(active, y, 1.0)
+                t = np.where(active, np.log(y_safe) - eta_safe, 0.0)
+                cap = 700.0 if base == "gamma" else 350.0
+                if np.any(t[active] > cap):
+                    return float("inf")
+                unit = (
+                    2.0 * (np.expm1(t) - t)
+                    if base == "gamma"
+                    else (np.expm1(t) ** 2) / y_safe
+                )
+                dev = float(np.sum(np.maximum(w * unit, 0.0)))
+                return dev if np.isfinite(dev) else float("inf")
+            if np.any(~np.isfinite(eta[active])) or np.any(eta[active] <= 0.0):
+                return float("inf")
+            eta_safe = np.where(active, eta, 1.0)
+            mu = self.link.link_inv(eta_safe)
+            if np.any(~np.isfinite(mu[active])) or np.any(mu[active] <= 0.0):
+                return float("inf")
+            return self.deviance(y, mu, w)
+        if base == "gaussian":
             if self.link.name == "identity":
                 eta_safe = np.where(active, eta, 0.0)
                 return float(np.sum(w * (y - eta_safe) ** 2))
@@ -423,13 +598,15 @@ class Family:
         dmu = self.link.dmu_deta(eta)
         d2mu = self.link.d2mu_deta2(eta)
         off_cap = (active & (np.abs(eta) < 50.0)) if self.link.has_exp_eta_cap else active
+        base = self._base_family
 
         if self.link.name == self.canonical_link:
-            W_F = np.where(active, np.maximum(w * dmu, eps), 0.0)
-            dW = np.where(off_cap & (W_F > eps), w * d2mu, 0.0)
+            q_c = self.canonical_q
+            W_F = np.where(active, np.maximum(w * q_c * dmu, eps), 0.0)
+            dW = np.where(off_cap & (W_F > eps), w * q_c * d2mu, 0.0)
             return W_F, W_F, dW, dW
 
-        if self.name == "binomial" and self.link.name == "probit":
+        if base == "binomial" and self.link.name == "probit":
             q, wf_unit, qp, qpp = _probit_q_terms(eta)
             W_F_raw = w * wf_unit
             W_F = np.where(active, np.maximum(W_F_raw, eps), 0.0)
@@ -442,7 +619,7 @@ class Family:
             )
             return W_F, W_N, dW_F, dW_N
 
-        if self.name == "binomial" and self.link.name == "cloglog":
+        if base == "binomial" and self.link.name == "cloglog":
             u, q, t, qp, qpp = _cloglog_q_terms(eta)
             one_m_t = np.where(u < 1e-7, 0.5 * u - (u**2) / 12.0, 1.0 - t)
             W_F_raw = w * u * t
@@ -498,17 +675,19 @@ class Family:
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return ``(W_F, score)`` using tail-safe ``q = dmu / V`` for PIRLS updates."""
         eps = np.finfo(float).eps
+        base = self._base_family
         if self.link.name == self.canonical_link:
             dmu = self.link.dmu_deta(eta)
-            W_F = np.where(active, np.maximum(w * dmu, eps), 0.0)
-            score = np.where(active, w * (y - mu), 0.0)
+            q_c = self.canonical_q
+            W_F = np.where(active, np.maximum(w * q_c * dmu, eps), 0.0)
+            score = np.where(active, w * q_c * (y - mu), 0.0)
             return W_F, score
-        if self.name == "binomial" and self.link.name == "probit":
+        if base == "binomial" and self.link.name == "probit":
             q, wf_unit, _, _ = _probit_q_terms(eta)
             W_F = np.where(active, np.maximum(w * wf_unit, eps), 0.0)
             score = np.where(active, w * (y - mu) * q, 0.0)
             return W_F, score
-        if self.name == "binomial" and self.link.name == "cloglog":
+        if base == "binomial" and self.link.name == "cloglog":
             u, q, t, _, _ = _cloglog_q_terms(eta)
             W_F = np.where(active, np.maximum(w * u * t, eps), 0.0)
             score = np.where(active, w * (y * q - u), 0.0)
@@ -611,27 +790,40 @@ class Family:
             return self.deviance(y, intercept + off, w)
 
         # Without an offset, every exponential family's intercept-only MLE equals the weighted mean.
+        base = self._base_family
         if np.all(off[active] == 0.0):
             y_bar = float(np.sum(w[active] * y[active])) / total
-            if self.name == "poisson" and y_bar <= 0.0:
+            if base == "poisson" and y_bar <= 0.0:
                 return 0.0
-            if self.name == "binomial" and (y_bar <= 0.0 or y_bar >= 1.0):
+            if base == "binomial" and (y_bar <= 0.0 or y_bar >= 1.0):
                 return 0.0
-            if self.name == "gaussian" and self.link.name == "log" and y_bar <= 0.0:
+            if base == "gaussian" and self.link.name == "log" and y_bar <= 0.0:
                 return float(np.sum(w[active] * y[active] ** 2))
             return self.deviance(y, np.full_like(y, y_bar), w)
 
-        if self.name == "poisson" and self.link.name == "log":
+        if base == "poisson" and self.link.name == "log":
             sum_wy = float(np.sum(w[active] * y[active]))
             if sum_wy <= 0.0:
                 return 0.0
-            off_act = off[active]
-            off_max = float(np.max(off_act))
-            log_denom = off_max + float(np.log(np.sum(w[active] * np.exp(off_act - off_max))))
+            log_denom = _weighted_logsumexp(off[active], w[active])
             eta0 = float(np.log(sum_wy)) - log_denom
             return self.deviance_from_eta(y, eta0 + off, w)
 
-        if self.name == "binomial":
+        if base == "gamma" and self.link.name == "log":
+            eta0 = _weighted_logsumexp(np.log(y[active]) - off[active], w[active]) - float(
+                np.log(total)
+            )
+            return self.deviance_from_eta(y, eta0 + off, w)
+
+        if base == "inverse_gaussian" and self.link.name == "log":
+            log_num = _weighted_logsumexp(
+                np.log(y[active]) - 2.0 * off[active], w[active]
+            )
+            log_den = _weighted_logsumexp(-off[active], w[active])
+            eta0 = log_num - log_den
+            return self.deviance_from_eta(y, eta0 + off, w)
+
+        if base == "binomial":
             target = float(np.sum(w[active] * y[active]))
             if target <= 0.0 or target >= total:
                 return 0.0
@@ -653,7 +845,14 @@ class Family:
             eta0 = brentq(score, lo, hi, xtol=1e-12)
             return self.deviance_from_eta(y, eta0 + off, w)
 
-        if self.name == "poisson" and self.link.name in ("sqrt", "identity"):
+        if (
+            (base == "poisson" and self.link.name in ("sqrt", "identity"))
+            or (base == "gamma" and self.link.name in ("inverse", "identity"))
+            or (
+                base == "inverse_gaussian"
+                and self.link.name in ("inv_squared", "inverse", "identity")
+            )
+        ):
             sum_wy = float(np.sum(w[active] * y[active]))
             if sum_wy <= 0.0:
                 return 0.0
@@ -680,14 +879,23 @@ class Family:
         return self._null_intercept_irls(y, w, off, active)
 
     def loglik(
-        self, y, mu, weights, scale: float | None = None, trials=None
+        self,
+        y,
+        mu,
+        weights,
+        scale: float | None = None,
+        trials=None,
+        *,
+        scale_known: bool = False,
     ) -> float:
+        if self.is_quasi:
+            return float("nan")
         y = np.asarray(y, dtype=float)
         w = np.asarray(weights, dtype=float)
         active = w > 0.0
         n_obs = int(np.sum(active))
+        tiny = np.finfo(float).tiny
         if self.name == "gaussian":
-            tiny = np.finfo(float).tiny
             log_w = float(np.sum(np.log(w[active]))) if n_obs > 0 else 0.0
             if scale is not None:
                 sumw = float(np.sum(w[active]))
@@ -701,47 +909,131 @@ class Family:
             s2 = max(dev / max(n_obs, 1), tiny)
             return float(-0.5 * n_obs * (np.log(2.0 * np.pi * s2) + 1.0) + 0.5 * log_w)
         mu = self.clip_mu(mu)
+        if self.name == "gamma":
+            y_a = y[active]
+            mu_a = mu[active]
+            w_a = w[active]
+            sumw = float(np.sum(w_a))
+            if scale is None:
+                disp = max(self.deviance(y, mu, w) / max(sumw, tiny), 1e-150)
+            else:
+                disp = max(float(scale), 1e-150)
+            a = 1.0 / disp
+            if a > 1e6:
+                ll_i = (
+                    _stirling_gamma_const(np.asarray(a, dtype=float))
+                    + a * (np.log(y_a / mu_a) - y_a / mu_a + 1.0)
+                    - np.log(y_a)
+                )
+            else:
+                ll_i = (
+                    -gammaln(a)
+                    + a * np.log(a)
+                    + (a - 1.0) * np.log(y_a)
+                    - a * np.log(mu_a)
+                    - a * (y_a / mu_a)
+                )
+            ll = float(np.sum(w_a * ll_i))
+            return ll - 1.0 if scale_known else ll
+        if self.name == "inverse_gaussian":
+            y_a = y[active]
+            w_a = w[active]
+            sumw = float(np.sum(w_a))
+            if scale is None:
+                disp = max(self.deviance(y, mu, w) / max(sumw, tiny), tiny)
+            else:
+                disp = max(float(scale), tiny)
+            aic_m = (
+                sumw * (1.0 + np.log(disp * 2.0 * np.pi))
+                + 3.0 * float(np.sum(w_a * np.log(y_a)))
+                + 2.0
+            )
+            return (0.0 if scale_known else 1.0) - 0.5 * aic_m
         if self.name == "poisson":
             return float(np.sum(w * (xlogy(y, mu) - mu - gammaln(y + 1.0))))
         lchoose = _binomial_lchoose(y, w, trials=trials)
         terms = xlogy(y, mu) + xlogy(1.0 - y, 1.0 - mu)
         return float(np.sum(lchoose + w * terms))
 
-    def ls_sat(self, y, weights, scale: float = 1.0, trials=None) -> float:
-        """Saturated log-likelihood matching ``mgcv::fix.family.ls()$ls``."""
+    def ls_sat_and_derivs(
+        self, y, weights, scale: float = 1.0, trials=None
+    ) -> tuple[float, float, float]:
+        """Saturated log-likelihood and phi-derivatives matching ``mgcv::fix.family.ls()$ls``."""
         y = np.asarray(y, dtype=float)
         w = np.asarray(weights, dtype=float)
+        active = w > 0.0
+        n_obs = int(np.sum(active))
+        scale_val = max(float(scale), np.finfo(float).tiny)
         if self.name == "gaussian":
-            active = w > 0.0
-            n_obs = int(np.sum(active))
-            scale_val = max(float(scale), np.finfo(float).tiny)
             log_w = float(np.sum(np.log(w[active]))) if n_obs > 0 else 0.0
-            return float(-0.5 * n_obs * np.log(2.0 * np.pi * scale_val) + 0.5 * log_w)
+            return (
+                float(-0.5 * n_obs * np.log(2.0 * np.pi * scale_val) + 0.5 * log_w),
+                float(-0.5 * n_obs / scale_val),
+                float(0.5 * n_obs / (scale_val**2)),
+            )
+        if self.name == "gamma":
+            return _gamma_ls_terms(y[active], w[active], scale_val)
+        if self.name == "inverse_gaussian":
+            y_a = y[active]
+            w_a = w[active]
+            ls0 = float(
+                -0.5 * np.sum(np.log(2.0 * np.pi * scale_val * y_a**3))
+                + 0.5 * np.sum(np.log(w_a))
+            )
+            return (
+                ls0,
+                float(-0.5 * n_obs / scale_val),
+                float(0.5 * n_obs / (scale_val**2)),
+            )
+        if self.is_quasi:
+            log_w = float(np.sum(np.log(w[active]))) if n_obs > 0 else 0.0
+            return (
+                float(-0.5 * n_obs * np.log(scale_val) + 0.5 * log_w),
+                float(-0.5 * n_obs / scale_val),
+                float(0.5 * n_obs / (scale_val**2)),
+            )
         if self.name == "poisson":
-            return float(np.sum(w * (xlogy(y, y) - y - gammaln(y + 1.0))))
+            return float(np.sum(w * (xlogy(y, y) - y - gammaln(y + 1.0)))), 0.0, 0.0
         lchoose = _binomial_lchoose(y, w, trials=trials)
-        return float(np.sum(lchoose + w * (xlogy(y, y) + xlogy(1.0 - y, 1.0 - y))))
+        return (
+            float(np.sum(lchoose + w * (xlogy(y, y) + xlogy(1.0 - y, 1.0 - y)))),
+            0.0,
+            0.0,
+        )
+
+    def ls_sat(self, y, weights, scale: float = 1.0, trials=None) -> float:
+        """Saturated log-likelihood matching ``mgcv::fix.family.ls()$ls``."""
+        return self.ls_sat_and_derivs(y, weights, scale=scale, trials=trials)[0]
 
     def clip_mu(self, mu) -> np.ndarray:
         if self.name == "gaussian":
             return np.asarray(mu, dtype=float)
-        if self.name == "poisson":
+        if self._base_family == "poisson" or self.name in ("gamma", "inverse_gaussian"):
             return np.maximum(np.asarray(mu, dtype=float), np.finfo(float).tiny)
         return np.clip(mu, 1e-12, 1.0 - 1e-12)
 
 
 def resolve_family(family: str = "gaussian", link: str | None = None) -> Family:
-    supported = SUPPORTED_LINKS.get(family)
+    fam_name = FAMILY_ALIASES.get(family, family)
+    supported = SUPPORTED_LINKS.get(fam_name)
     if supported is None:
+        valid = ", ".join(repr(k) for k in SUPPORTED_LINKS)
         raise ValueError(
-            f"family {family!r} is not implemented yet; "
-            "only 'gaussian', 'binomial', and 'poisson' are supported"
+            f"family {family!r} is not implemented; supported families are {valid}"
         )
-    canonical = supported[0]
-    link = canonical if link is None else link
-    if link not in supported:
+    default_link = supported[0]
+    link_raw = default_link if link is None else link
+    link_name = LINK_ALIASES.get(link_raw, link_raw)
+    if link_name not in supported:
         raise ValueError(
-            f"link {link!r} is not implemented for family {family!r}; "
+            f"link {link!r} is not implemented for family {fam_name!r}; "
             f"supported links are {', '.join(repr(x) for x in supported)}"
         )
-    return Family(family, Link(link), family in ("binomial", "poisson"), 1.0, canonical)
+    return Family(
+        fam_name,
+        Link(link_name),
+        fam_name in KNOWN_SCALE_FAMILIES,
+        1.0,
+        CANONICAL_LINKS[fam_name],
+        CANONICAL_Q[fam_name],
+    )
