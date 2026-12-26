@@ -1,6 +1,23 @@
 Changelog
 =========
 
+Version 2.6.0
+-------------
+*Released 2026-12-25*
+
+* **Logistic GAMs (``family="binomial"``, logit link, binary ``0/1``)**:
+  - Added ``magli.wood.LogisticGAM`` and ``magli.eilers.LogisticGAM``, plus ``family=`` / ``link=`` constructor parameters (defaulting to ``family="gaussian"``, ``link=None``, preserved in ``get_params()`` / ``clone()``) on ``GAMCore`` and ``LinGAM`` for both backends.
+  - Added shared ``src/magli/_families.py`` (``Family``, ``Link``, ``resolve_family``) with overflow-free exact logit deviance (``deviance_from_eta``), clipped boundary deviance/log-likelihood, bracketed null deviance with link-scale offsets, and non-negative ``deviance_resids`` floor.
+  - Added Wood (2011) non-Gaussian PIRLS engine in ``src/magli/wood/_pirls.py`` with raw prior weights, unclipped canonical Newton scores past ``|eta| = 50``, outer UBRE optimization (including the ``dW/deta`` term in ``d(edf)/d(rho)``), and Laplace ``REML`` / ``ML`` with ``Vc``, ``edf2``, and ``sp_vcov()`` via shared ``_assemble_vc_and_edf2()``.
+  - Added Eilers non-Gaussian PIRLS solver (``solve_pirls_family``) with penalized-deviance step-halving, stall/non-finite ``RuntimeWarning`` detection, final-iterate factor recomputation, and UBRE gridsearch (``src/magli/eilers/_gridsearch.py``).
+  - Updated shared inference to be family-aware while keeping Gaussian fast paths isolated: ``predict(type="response")`` returns probabilities with delta-method SEs (``type="link"`` for log-odds), link-scale ``confidence_intervals()`` mapped through ``link_inv``, ``prediction_intervals()`` raising ``NotImplementedError`` for non-Gaussian families, all five ``residuals()`` types (with ``NaN`` working residuals on zero-weight rows), ``loglikelihood()`` / ``aic()`` / ``bic()``, ``summary()`` / ``summary_dict()`` (``Family: binomial``, ``Link function: logit``, ``UBRE``, ``z`` / ``Chi.sq``), ``influence()`` / ``cooks_distance()``, ``vcov(sandwich=True)`` matching ``mgcv:::gam.sandwich``, ``anova()`` defaulting to ``"Chisq"``, ``check()``, and ``plot_diagnostics()``.
+* **Packaging & Cleanup**:
+  - Committed modular v2.5/v2.6 package splits (``_linalg.py``, ``_validation.py``, ``_terms.py``, ``_prediction.py``, ``wood/_criteria.py``, ``wood/_inference.py``, ``wood/_pirls.py``, ``py.typed``) and updated ``pyproject.toml`` with ``dev`` extras, ``py.typed`` package data, and tool configuration.
+  - Removed the unreachable duplicate Gaussian gridsearch runner from ``eilers/_gridsearch.py``, deduplicated ``Vc`` / ``edf2`` assembly between ``wood/_inference.py`` and ``wood/_pirls.py``, skipped unused ``_qr_cache`` on non-Gaussian Wood gridsearch, and rejected invalid ``scale=`` overrides for known-scale families and non-binomial overrides in ``LogisticGAM``.
+* **Tests & Docs**:
+  - Added ``tests/test_families.py``, ``tests/test_family_prediction.py``, ``tests/test_family_inference.py``, ``tests/test_eilers_logistic_vs_pygam.py``, and ``tests/test_wood_logistic_vs_r.py`` verifying numerical parity against ``pygam`` and R ``mgcv 1.9.4`` (with CI-safe ``Rscript`` / ``pygam`` skip guards).
+  - Updated ``README.md``, ``docs/quickstart.rst``, ``docs/api.rst``, and ``ROADMAP.md`` with worked examples and intentional differences.
+
 Version 2.5.0
 -------------
 *Released 2026-12-25*

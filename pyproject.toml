@@ -56,6 +56,12 @@ docs = [
     "furo",
     "sphinx-copybutton",
 ]
+dev = [
+    "pytest>=7.0",
+    "matplotlib>=3.5",
+    "ruff>=0.8",
+    "mypy>=1.10",
+]
 notebooks = [
     "nbformat>=5.0",
     "nbclient>=0.7",
@@ -71,6 +77,27 @@ Documentation = "https://dacts23.github.io/magli/"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+magli = ["py.typed"]
+
 [tool.setuptools.dynamic]
 version = {attr = "magli.__version__"}
+
+[tool.ruff]
+target-version = "py39"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "RUF"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
