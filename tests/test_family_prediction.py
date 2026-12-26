@@ -121,3 +121,69 @@ def test_predict_response_matches_pygam_fixed_lam():
     reference = pygam.LogisticGAM(pygam.s(0, n_splines=10, lam=0.6)).fit(x, y)
 
     np.testing.assert_allclose(model.predict(x), reference.predict_mu(x), rtol=1e-4)
+
+
+def test_saturated_mu_residuals_use_eta_and_clipped_variance():
+    rng = np.random.default_rng(7)
+    x0 = np.linspace(-1.0, 1.0, 12)
+    formula_offset = np.array([0.0, 0.2, -0.3, 0.1, 20.0, 20.0, -20.0, 0.4, 21.0, 0.0, -0.5, 0.3])
+    explicit_offset = np.array([0.1, -0.2, 0.0, 0.2, 20.0, 20.0, -20.0, -0.1, 21.0, 0.3, 0.2, -0.2])
+    X = np.column_stack([x0, formula_offset])
+    y = np.array([0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1], dtype=float)
+    weights = rng.uniform(0.5, 1.5, len(y))
+
+    model = GAMCore("l(0) + offset(1)", family="binomial").fit(
+        X, y, weights=weights, offset=explicit_offset
+    )
+    eta = model.predict(X, type="link", offset=explicit_offset)
+    mu = expit(eta)
+    # Force literal float64 saturation (expit(>=37) == 1.0) on extreme rows.
+    assert np.any(mu == 1.0)
+    model._training_fitted = mu.copy()
+
+    expected_working = (y - mu) / model._fam.link.dmu_deta(eta)
+    working = model.residuals("working")
+    assert np.all(np.isfinite(working))
+    np.testing.assert_allclose(working, expected_working, rtol=1e-12, atol=1e-12)
+
+    expected_pearson = (
+        np.sqrt(weights) * (y - mu) / np.sqrt(model._fam.variance(model._fam.clip_mu(mu)))
+    )
+    pearson = model.residuals("pearson")
+    scaled = model.residuals("scaled.pearson")
+    assert np.all(np.isfinite(pearson))
+    assert np.all(np.isfinite(scaled))
+    np.testing.assert_allclose(pearson, expected_pearson, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(scaled, expected_pearson, rtol=1e-12, atol=1e-12)
+
+    # Fallback path when _training_x is unavailable must also stay finite on mu in {0, 1}.
+    model._training_x = None
+    model._training_fitted = np.where(np.arange(len(y)) % 2 == 0, 0.0, 1.0)
+    fallback_working = model.residuals("working")
+    assert np.all(np.isfinite(fallback_working))
+
+
+def test_zero_weight_rows_with_saturated_mu_residuals():
+    rng = np.random.default_rng(19)
+    x = np.linspace(-2.0, 2.0, 20)
+    y = rng.binomial(1, expit(0.5 * x)).astype(float)
+    weights = rng.uniform(0.5, 1.5, len(x))
+    zero_rows = np.array([0, 1, 2, 3])
+    weights[zero_rows] = 0.0
+    y[zero_rows] = np.array([0.0, 1.0, 0.0, 1.0])
+
+    model = GAMCore("l(0)", family="binomial").fit(x, y, weights=weights)
+    mu = model.fitted()
+    mu[zero_rows] = np.array([0.0, 0.0, 1.0, 1.0])
+    model._training_fitted = mu
+
+    pearson = model.residuals("pearson")
+    scaled = model.residuals("scaled.pearson")
+    working = model.residuals("working")
+
+    np.testing.assert_array_equal(pearson[zero_rows], np.zeros(len(zero_rows)))
+    np.testing.assert_array_equal(scaled[zero_rows], np.zeros(len(zero_rows)))
+    assert np.all(np.isnan(working[zero_rows]))
+    assert np.all(np.isfinite(np.delete(pearson, zero_rows)))
+    assert np.all(np.isfinite(np.delete(scaled, zero_rows)))
+    assert np.all(np.isfinite(np.delete(working, zero_rows)))

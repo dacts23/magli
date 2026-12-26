@@ -273,17 +273,27 @@ class _GAMBase:
             if type == "response":
                 return y - mu
             if type == "working":
-                eta = family.link.link(mu)
+                if self._training_x is not None:
+                    eta = np.asarray(
+                        self._predict_aligned(
+                            self._training_x,
+                            type="link",
+                            offset=self._training_explicit_offset,
+                        ),
+                        dtype=float,
+                    )
+                else:
+                    eta = family.link.link(family.clip_mu(mu))
                 with np.errstate(divide="ignore", invalid="ignore"):
                     res = (y - mu) / family.link.dmu_deta(eta)
                 return np.where(w > 0.0, res, np.nan)
             if type == "deviance":
                 return np.sign(y - mu) * np.sqrt(family.deviance_resids(y, mu, w))
             with np.errstate(divide="ignore", invalid="ignore"):
-                res = np.sqrt(w) * (y - mu) / np.sqrt(family.variance(mu))
+                res = np.sqrt(w) * (y - mu) / np.sqrt(family.variance(family.clip_mu(mu)))
                 if type == "scaled.pearson":
                     res = res / np.sqrt(self._scale_variance())
-            return res
+            return np.where(w > 0.0, res, 0.0)
         if type == "response":
             return y - mu
         if type == "working":
