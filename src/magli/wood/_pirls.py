@@ -1,0 +1,339 @@
+"""Non-Gaussian PIRLS engine for the Wood (2011) GAM backend."""
+
+from __future__ import annotations
+
+import warnings
+from typing import Any
+
+import numpy as np
+
+from .._families import Family
+from .._linalg import _qr_compress
+from .._validation import _normalize_wood_method, _validate_scale
+from ._criteria import _setup_penalties, _solve_penalized_system
+from ._inference import _assess_fit_degeneracy, _compute_term_tests
+
+
+def _pirls_wood(
+    X: np.ndarray,
+    y: np.ndarray,
+    w: np.ndarray,
+    offset: np.ndarray | None,
+    S_total: np.ndarray,
+    family: Family,
+    max_iter: int = 100,
+    tol: float = 1e-10,
+) -> dict[str, Any]:
+    """Fit a penalized non-Gaussian Wood GAM via Fisher-scoring PIRLS.
+
+    Uses raw prior weights (no ``w_norm`` normalization), caps ``|eta|`` at 50,
+    floors active working weights at float epsilon, and recomputes all factors
+    at the final ``(eta, mu)``.
+    """
+    n, p = X.shape
+    w_arr = np.asarray(w, dtype=float)
+    y_arr = family.validate_y(y, w_arr)
+    off = (
+        np.zeros(n, dtype=float)
+        if offset is None
+        else np.broadcast_to(np.asarray(offset, dtype=float), y_arr.shape)
+    )
+    active = w_arr > 0.0
+    eps = np.finfo(float).eps
+    eye_p = np.eye(p, dtype=float)
+
+    def _evaluate(beta: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
+        eta_new = np.clip(X @ beta + off, -50.0, 50.0)
+        mu_new = family.clip_mu(family.link.link_inv(eta_new))
+        dev_new = family.deviance(y_arr, mu_new, w_arr)
+        obj_new = 0.5 * dev_new + 0.5 * float(beta @ S_total @ beta)
+        return eta_new, mu_new, dev_new, obj_new
+
+    def _factor_at(
+        cur_eta: np.ndarray, cur_mu: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
+        dmu = family.link.dmu_deta(cur_eta)
+        var = family.variance(cur_mu)
+        W_cur = np.zeros_like(cur_mu)
+        np.divide(w_arr * dmu**2, var, out=W_cur, where=var > 0.0)
+        W_cur = np.where(active, np.maximum(W_cur, eps), 0.0)
+        # Avoid dividing (y - mu) by tiny dmu when |eta| approaches the cap.
+        score = np.zeros_like(cur_mu)
+        np.divide(w_arr * dmu * (y_arr - cur_mu), var, out=score, where=var > 0.0)
+        score = np.where(active, score, 0.0)
+        XtWX_cur = X.T @ (W_cur[:, None] * X)
+        Xty_cur = X.T @ (W_cur * (cur_eta - off) + score)
+        coef_cur, log_det_H_cur, _, _, H_inv_cur = _solve_penalized_system(
+            XtWX_cur + S_total, Xty_cur, eye_p, need_inv=True
+        )
+        assert H_inv_cur is not None
+        return W_cur, XtWX_cur, H_inv_cur, log_det_H_cur, coef_cur
+
+    mu_init = family.init_mu(y_arr, w_arr)
+    eta_init = np.clip(family.link.link(mu_init), -50.0, 50.0)
+    if np.any(active) and p > 0:
+        coef = np.linalg.lstsq(X[active], (eta_init - off)[active], rcond=None)[0]
+    else:
+        coef = np.zeros(p, dtype=float)
+    eta, mu, deviance, objective = _evaluate(coef)
+
+    best_state = (coef, eta, mu, deviance, objective)
+    converged = False
+    n_iter = 0
+    for _ in range(max_iter):
+        n_iter += 1
+        _, _, _, _, coef_new = _factor_at(eta, mu)
+        prev_coef = coef
+        prev_obj = objective
+
+        if np.all(np.isfinite(coef_new)):
+            for halving in range(26):
+                step = 0.5**halving
+                trial_coef = coef + step * (coef_new - coef)
+                trial_eta, trial_mu, trial_dev, trial_obj = _evaluate(trial_coef)
+                if np.isfinite(trial_obj) and trial_obj <= prev_obj:
+                    break
+            else:
+                trial_coef = coef
+                trial_eta, trial_mu, trial_dev, trial_obj = eta, mu, deviance, objective
+        else:
+            trial_coef = coef
+            trial_eta, trial_mu, trial_dev, trial_obj = eta, mu, deviance, objective
+
+        coef = trial_coef
+        eta, mu = trial_eta, trial_mu
+        deviance, objective = trial_dev, trial_obj
+        if np.isfinite(objective) and np.all(np.isfinite(coef)) and objective <= best_state[4]:
+            best_state = (coef, eta, mu, deviance, objective)
+
+        coef_diff = float(np.max(np.abs(coef - prev_coef))) if p > 0 else 0.0
+        coef_scale = max(1.0, float(np.max(np.abs(coef)))) if p > 0 else 1.0
+        if (
+            np.isfinite(prev_obj)
+            and abs(prev_obj - objective) < tol * max(abs(prev_obj), eps)
+            and coef_diff <= tol * coef_scale
+        ):
+            converged = True
+            break
+
+    coef, eta, mu, deviance, _ = best_state
+    W, XtWX, H_inv, log_det_H, _ = _factor_at(eta, mu)
+    edf = float(np.sum(H_inv * XtWX))
+
+    if not converged:
+        warnings.warn(
+            f"Wood family PIRLS did not converge in {n_iter} iterations; "
+            "returning the best finite iterate.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
+    return {
+        "coef": coef,
+        "H_inv": H_inv,
+        "log_det_H": log_det_H,
+        "W": W,
+        "XtWX": XtWX,
+        "mu": mu,
+        "eta": eta,
+        "deviance": deviance,
+        "edf": edf,
+        "n_iter": n_iter,
+        "converged": converged,
+    }
+
+
+def fit_wood_family_engine(
+    X: np.ndarray,
+    y: np.ndarray,
+    S_list: list[np.ndarray],
+    sp_fixed: list[float | None] | None = None,
+    method: str = "REML",
+    gamma: float = 1.0,
+    coef_slices: list[tuple[int, int]] | None = None,
+    weights: np.ndarray | None = None,
+    compute_inference: bool = True,
+    sp_opt: list[float] | None = None,
+    offset: np.ndarray | None = None,
+    scale: float | None = None,
+    _qr_cache: tuple[np.ndarray, np.ndarray, float] | None = None,
+    *,
+    family: Family,
+) -> dict[str, Any]:
+    """Fit a non-Gaussian GAM using Wood (2011) PIRLS (fixed smoothing parameters).
+
+    Returns the same statistics dictionary schema as ``fit_wood_engine`` with
+    raw prior weights (``w_scale = 1.0``), known scale ``1.0``, and unscaled
+    ``Vp = H^{-1}`` and ``Ve = H^{-1} (X' W X) H^{-1}``.
+    """
+    del _qr_cache  # Non-Gaussian PIRLS updates working weights every iteration.
+    n, p = X.shape
+    method = _normalize_wood_method(method)
+    if not np.isfinite(gamma) or gamma <= 0.0:
+        raise ValueError("gamma must be finite and positive.")
+    _validate_scale(scale)
+
+    w = np.ones(n, dtype=float) if weights is None else np.asarray(weights, dtype=float)
+    y_arr = family.validate_y(y, w)
+    if offset is not None:
+        off = np.asarray(offset, dtype=float).ravel()
+        if len(off) != n:
+            raise ValueError(f"offset length ({len(off)}) must match n_samples ({n}).")
+        if not np.all(np.isfinite(off)):
+            raise ValueError("offset must be finite.")
+    else:
+        off = np.zeros(n, dtype=float)
+
+    active = w > 0.0
+    n_obs = int(np.sum(active))
+    log_w_sum = float(np.sum(np.log(w[active]))) if weights is not None else 0.0
+
+    pen = _setup_penalties(S_list, sp_fixed, p)
+    n_pens = pen["n_pens"]
+    free_indices = pen["free_indices"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+
+    if len(free_indices) > 0:
+        if (
+            sp_opt is not None
+            and len(sp_opt) == n_pens
+            and all(
+                sp_opt[idx] is not None and np.isfinite(sp_opt[idx]) and sp_opt[idx] > 0.0
+                for idx in free_indices
+            )
+        ):
+            best_sp = list(pen["sp_vals"])
+            for idx in free_indices:
+                best_sp[idx] = float(sp_opt[idx])
+            opt_message = "smoothing parameters supplied"
+        else:
+            raise NotImplementedError(
+                "Free smoothing parameter estimation for non-Gaussian Wood GAMs "
+                "is not implemented yet; supply fixed sp= values."
+            )
+    else:
+        best_sp = list(pen["sp_vals"])
+        opt_message = "fixed smoothing parameters"
+
+    S_final = np.zeros((p, p), dtype=float)
+    S_unit = np.zeros((p, p), dtype=float)
+    for (s0, s1), sub, l_val in zip(pen_bounds, pen_sub, best_sp):
+        if s1 > s0:
+            S_final[s0:s1, s0:s1] += l_val * sub
+            if l_val > 0.0:
+                s_norm = float(np.max(np.abs(sub)))
+                if s_norm > 0.0:
+                    S_unit[s0:s1, s0:s1] += sub / s_norm
+
+    pirls = _pirls_wood(X, y_arr, w, off, S_final, family)
+    coef = pirls["coef"]
+    H_inv = pirls["H_inv"]
+    W = pirls["W"]
+    XtWX = pirls["XtWX"]
+    deviance = float(pirls["deviance"])
+
+    Vp = H_inv
+    H_inv_XtWX = H_inv @ XtWX
+    Ve = H_inv_XtWX @ H_inv
+    se = np.sqrt(np.maximum(np.diag(Vp), 0.0))
+    edf_per_coef = np.diag(H_inv_XtWX)
+    total_edf = float(np.sum(edf_per_coef))
+    edf1_per_coef = 2.0 * edf_per_coef - np.einsum("ij,ji->i", H_inv_XtWX, H_inv_XtWX)
+
+    if n_obs > 0 and p > 0:
+        w_sqrt = np.sqrt(W[active])
+        R, _, _ = _qr_compress(X[active] * w_sqrt[:, None], np.zeros(n_obs, dtype=float))
+    else:
+        R = np.zeros((0, p), dtype=float)
+
+    optimizer_info: dict[str, Any] = {
+        "success": bool(pirls["converged"]),
+        "nit": int(pirls["n_iter"]),
+        "nfev": 0,
+        "grad_norm": 0.0,
+        "hessian_positive_definite": None,
+        "at_lower_bound": False,
+        "at_upper_bound": False,
+        "n_starts": 0,
+        "message": opt_message,
+        "grad": None,
+        "hess": None,
+    }
+    constant_response, zero_scale, is_saturated, zero_scale_floor = _assess_fit_degeneracy(
+        y_arr, weights, n, n_obs, deviance, total_edf,
+        family.default_scale, R, XtWX + S_final, p, compute_inference, optimizer_info,
+    )
+
+    if compute_inference and coef_slices is not None:
+        if constant_response:
+            edf_per_term = [float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices]
+            f_stat_per_term = [0.0] * len(coef_slices)
+            p_values_per_term = [1.0] * len(coef_slices)
+            ref_df_per_term = [0.0] * len(coef_slices)
+        else:
+            edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = (
+                _compute_term_tests(
+                    coef, R, S_final, Vp, family.default_scale, coef_slices, pen_bounds,
+                    edf_per_coef, edf1_per_coef, -1.0, S_unit=S_unit,
+                )
+            )
+    else:
+        edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = [], [], [], []
+
+    has_intercept = bool(p > 0 and np.all(X[:, -1] == 1.0))
+    null_deviance = family.null_deviance(y_arr, w, off, has_intercept)
+    dev_explained = (
+        float(1.0 - deviance / null_deviance) if null_deviance > 0.0 else float("nan")
+    )
+    reported_method = "UBRE" if method == "GCV.CP" else method
+    ubre = (
+        float(deviance / n_obs - 1.0 + 2.0 * gamma * total_edf / n_obs)
+        if n_obs > 0
+        else float("nan")
+    )
+
+    return {
+        "coef": coef,
+        "sp": list(best_sp),
+        "full_sp": list(best_sp),
+        "free_sp": [best_sp[idx] for idx in free_indices],
+        "scale": float(family.default_scale),
+        "Vp": Vp,
+        "Ve": Ve,
+        "Vc": None,
+        "Vp_unscaled": Vp,
+        "Ve_unscaled": Ve,
+        "se": se,
+        "edof": total_edf,
+        "edof1": float(np.sum(edf1_per_coef)),
+        "edof_per_coef": edf_per_coef,
+        "edf_per_term": edf_per_term,
+        "f_stat_per_term": f_stat_per_term,
+        "ref_df_per_term": ref_df_per_term,
+        "edof_aic": total_edf,
+        "p_values_per_term": p_values_per_term,
+        "rss": deviance,
+        "deviance": deviance,
+        "null_deviance": null_deviance,
+        "deviance_explained": dev_explained,
+        "r_sq_adj": float("nan"),
+        "GCV": ubre,
+        "UBRE": ubre,
+        "score": ubre,
+        "method": reported_method,
+        "scale_estimated": False,
+        "log_weights_sum": log_w_sum,
+        "n_samples": n,
+        "zero_scale": zero_scale,
+        "zero_scale_floor": zero_scale_floor,
+        "constant_response": constant_response,
+        "saturated": is_saturated,
+        "working_weights": W,
+        "R": R,
+        "_S_final": S_final,
+        "_S_unit": S_unit,
+        "_pen_bounds": pen_bounds,
+        "_edof1_per_coef": edf1_per_coef,
+        "optimizer": optimizer_info,
+    }

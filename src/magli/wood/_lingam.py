@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import copy
-from typing import Optional, Tuple
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import (
+from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
+from .._validation import (
     _check_univariate_x,
     _iter_1d,
     _require_bool,
@@ -18,10 +18,9 @@ from .._base import (
     _resolve_weights_arg,
     _validate_xyw,
 )
-from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
+from ._criteria import _weighted_qr
 from ._gam import GAMCore, _finalize_gridsearch_best
-from ._optimizer import _weighted_qr
-from ._terms import _WoodSplineTerm, _default_spline_m_1d
+from ._terms import _default_spline_m_1d, _WoodSplineTerm
 
 
 class LinGAM(GAMCore):
@@ -75,17 +74,19 @@ class LinGAM(GAMCore):
 
     def __init__(
         self,
-        n_splines: Optional[int] = None,
-        lam: Optional[float] = None,
+        n_splines: int | None = None,
+        lam: float | None = None,
         spline_order: int = 3,
-        constraint: Optional[str] = None,
-        k: Optional[int] = None,
-        sp: Optional[float] = None,
+        constraint: str | None = None,
+        k: int | None = None,
+        sp: float | None = None,
         bs: str = "tp",
         method: str = "REML",
         gamma: float = 1.0,
         fit_intercept: bool = True,
-        scale: Optional[float] = None,
+        scale: float | None = None,
+        family: str = "gaussian",
+        link: str | None = None,
     ) -> None:
         n_splines_val, lam_val, spline_order_val = _resolve_lingam_params(
             n_splines, k, lam, sp, spline_order, default_lam=None
@@ -106,8 +107,8 @@ class LinGAM(GAMCore):
             raise ValueError(f"n_splines (k) must be at least {min_k}.")
 
         self.constraint = constraint
-        self.edge_knots_: Optional[np.ndarray] = None
-        self.knots_: Optional[np.ndarray] = None
+        self.edge_knots_: np.ndarray | None = None
+        self.knots_: np.ndarray | None = None
 
         m_param = _default_spline_m_1d(bs_lower, spline_order_val)
         fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
@@ -118,6 +119,8 @@ class LinGAM(GAMCore):
             fit_intercept=fit_intercept,
             spline_order=spline_order_val,
             scale=scale,
+            family=family,
+            link=link,
         )
         self._init_params = {
             "n_splines": n_splines,
@@ -131,6 +134,8 @@ class LinGAM(GAMCore):
             "gamma": gamma,
             "fit_intercept": fit_intercept,
             "scale": scale,
+            "family": family,
+            "link": link,
         }
 
     @property
@@ -171,12 +176,12 @@ class LinGAM(GAMCore):
     k = n_splines
 
     @property
-    def lam(self) -> Optional[float]:
+    def lam(self) -> float | None:
         """Fixed smoothing parameter, or the fitted estimate after :meth:`fit`."""
         return self._term.sp[0] if self._term.sp else None
 
     @lam.setter
-    def lam(self, val: Optional[float]) -> None:
+    def lam(self, val: float | None) -> None:
         new_val = _require_nonneg_float(val, "lam' / 'sp") if val is not None else None
         if new_val != self.lam:
             self._clear_fit_state()
@@ -201,7 +206,7 @@ class LinGAM(GAMCore):
         return self._term.n_coefs if self._term.n_coefs else self.n_splines
 
     @property
-    def design_matrix_(self) -> Optional[np.ndarray]:
+    def design_matrix_(self) -> np.ndarray | None:
         return self._design_matrix_
 
     def __repr__(self) -> str:
@@ -247,10 +252,10 @@ class LinGAM(GAMCore):
         self,
         x: ArrayLike,
         y: ArrayLike,
-        weights: Optional[ArrayLike] = None,
-        offset: Optional[ArrayLike] = None,
-        sample_weight: Optional[ArrayLike] = None,
-    ) -> "LinGAM":
+        weights: ArrayLike | None = None,
+        offset: ArrayLike | None = None,
+        sample_weight: ArrayLike | None = None,
+    ) -> LinGAM:
         r"""Fit single-term GAM model using Simon Wood's REML, ML, GCV, or UBRE criterion.
 
         Parameters
@@ -302,17 +307,17 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         return super().partial_dependence(term_idx, x, se_fit=se_fit)
 
-    def gridsearch(
+    def gridsearch(  # type: ignore[override]  # univariate LinGAM narrows GAMCore signature
         self,
         x: ArrayLike,
         y: ArrayLike,
-        n_splines: Optional[ArrayLike] = None,
-        lam: Optional[ArrayLike] = None,
-        gamma: Optional[float] = None,
-        weights: Optional[ArrayLike] = None,
-        offset: Optional[ArrayLike] = None,
-        sample_weight: Optional[ArrayLike] = None,
-    ) -> "LinGAM":
+        n_splines: ArrayLike | None = None,
+        lam: ArrayLike | None = None,
+        gamma: float | None = None,
+        weights: ArrayLike | None = None,
+        offset: ArrayLike | None = None,
+        sample_weight: ArrayLike | None = None,
+    ) -> LinGAM:
         r"""Select optimal basis dimension `k` (and optionally `lam`) via REML, ML, GCV, or UBRE.
 
         Candidate selection criterion: with ``method='REML'`` and a grid that
@@ -384,8 +389,8 @@ class LinGAM(GAMCore):
             else "score"
         )
         best_score = np.inf
-        best_cand: Optional[LinGAM] = None
-        last_err: Optional[Exception] = None
+        best_cand: LinGAM | None = None
+        last_err: Exception | None = None
 
         for k_cand in k_list:
             try:
@@ -399,6 +404,8 @@ class LinGAM(GAMCore):
                     spline_order=self.spline_order,
                     fit_intercept=self.fit_intercept,
                     scale=self.scale,
+                    family=self.family,
+                    link=self.link,
                 )
                 cand_base._compile(x_compile)
             except (ValueError, np.linalg.LinAlgError) as exc:
@@ -431,6 +438,7 @@ class LinGAM(GAMCore):
                         x_arr, y_arr, w_arr, compute_inference=False,
                         clear_cache=False, offset=offset, _qr_cache=qr_cache,
                     )
+                    assert cand.statistics_ is not None
                     if best_cand is None or cand.statistics_[crit_key] < best_score:
                         best_score = cand.statistics_[crit_key]
                         best_cand = cand
@@ -448,14 +456,14 @@ class LinGAM(GAMCore):
 
         raise ValueError(f"All gridsearch candidates failed; last error: {last_err}") from last_err
 
-    def plot_decomposition(
+    def plot_decomposition(  # type: ignore[override]  # univariate LinGAM narrows GAMCore signature
         self,
         x: ArrayLike,
         y: ArrayLike,
         n_grid: int = 300,
-        figsize: Tuple[int, int] = (16, 5),
+        figsize: tuple[int, int] = (16, 5),
         show_weighted: bool = False,
-    ) -> Tuple:
+    ) -> tuple:
         """Plot basis decomposition, coefficients, and overall fit."""
         self._check_fitted()
         if self.bs == "re":
@@ -482,3 +490,11 @@ class LinGAM(GAMCore):
             n_grid=n_grid,
             figsize=figsize,
         )
+
+
+class LogisticGAM(LinGAM):
+    """Univariate Wood GAM with a binomial response and logit link."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        kwargs["family"] = "binomial"
+        super().__init__(*args, **kwargs)

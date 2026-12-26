@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import copy
 from itertools import product as cartesian_product
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._base import (
-    _GAMBase,
+from .._base import _GAMBase
+from .._families import resolve_family
+from .._formula import parse_formula
+from .._plotting import plot_gamcore_decomposition
+from .._validation import (
     _bind_named_configs,
     _iter_1d,
     _normalize_wood_method,
@@ -20,8 +23,6 @@ from .._base import (
     _validate_scale,
     _validate_xyw,
 )
-from .._formula import parse_formula
-from .._plotting import plot_gamcore_decomposition
 from ._optimizer import fit_wood_engine
 from ._terms import (
     _WoodFactorTerm,
@@ -77,7 +78,9 @@ class GAMCore(_GAMBase):
         fit_intercept: bool = True,
         spline_order: int = 3,
         select: bool = False,
-        scale: Optional[float] = None,
+        scale: float | None = None,
+        family: str = "gaussian",
+        link: str | None = None,
     ) -> None:
         self._init_params = {
             "formula": formula,
@@ -87,6 +90,8 @@ class GAMCore(_GAMBase):
             "spline_order": spline_order,
             "select": select,
             "scale": scale,
+            "family": family,
+            "link": link,
         }
         self.formula = formula
         self.method = _normalize_wood_method(method)
@@ -99,6 +104,9 @@ class GAMCore(_GAMBase):
             raise ValueError("spline_order must be >= 1.")
         self.select = _require_bool(select, "select")
         self.scale = _validate_scale(scale)
+        self.family = family
+        self.link = link
+        self._fam = resolve_family(family, link)
 
         configs = parse_formula(formula)
         raw_offset_features = [
@@ -123,22 +131,14 @@ class GAMCore(_GAMBase):
             self._offset_features,
         ) = _bind_named_configs(deduped, raw_offset_features)
         self._term_configs = configs
-        self._terms: List[_WoodTerm] = instantiate_wood_terms(
+        self._terms: list[_WoodTerm] = instantiate_wood_terms(
             configs,
             select=self.select,
             fit_intercept=self.fit_intercept,
             spline_order=self.spline_order,
         )
 
-        self._coef_slices: List[Tuple[int, int]] = []
-        self.coef_: Optional[np.ndarray] = None
-        self.statistics_: Optional[Dict[str, Any]] = None
-        self._design_matrix_: Optional[np.ndarray] = None
-        self._training_weights: Optional[np.ndarray] = None
-        self._training_y: Optional[np.ndarray] = None
-        self._training_x: Optional[np.ndarray] = None
-        self._training_fitted: Optional[np.ndarray] = None
-        self._training_explicit_offset: Optional[np.ndarray] = None
+        self._init_fit_state()
 
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
@@ -152,10 +152,10 @@ class GAMCore(_GAMBase):
         self,
         x: ArrayLike,
         y: ArrayLike,
-        weights: Optional[ArrayLike] = None,
-        offset: Optional[ArrayLike] = None,
-        sample_weight: Optional[ArrayLike] = None,
-    ) -> "GAMCore":
+        weights: ArrayLike | None = None,
+        offset: ArrayLike | None = None,
+        sample_weight: ArrayLike | None = None,
+    ) -> GAMCore:
         r"""Fit multi-term GAM model using REML or GCV criteria.
 
         Parameters
@@ -194,26 +194,26 @@ class GAMCore(_GAMBase):
         self,
         x_arr: np.ndarray,
         y_arr: np.ndarray,
-        w_arr: Optional[np.ndarray],
+        w_arr: np.ndarray | None,
         compute_inference: bool = True,
         clear_cache: bool = True,
-        sp_opt: Optional[List[float]] = None,
-        offset: Optional[ArrayLike] = None,
-        _qr_cache: Optional[Tuple[np.ndarray, np.ndarray, float]] = None,
-    ) -> "GAMCore":
+        sp_opt: list[float] | None = None,
+        offset: ArrayLike | None = None,
+        _qr_cache: tuple[np.ndarray, np.ndarray, float] | None = None,
+    ) -> GAMCore:
         self._compute_coef_slices()
         X = self._build_model_matrix(x_arr)
         if clear_cache:
             for term in self._terms:
-                if hasattr(term, "_cached_X"):
+                if isinstance(term, (_WoodSplineTerm, _WoodTensorTerm)):
                     term._cached_X = None
                     term._cached_cols = None
         self._design_matrix_ = X if self._store_design_matrix else None
         p = X.shape[1]
 
-        S_list: List[np.ndarray] = []
-        sp_fixed: List[Optional[float]] = []
-        pen_counts: List[int] = []
+        S_list: list[np.ndarray] = []
+        sp_fixed: list[float | None] = []
+        pen_counts: list[int] = []
 
         for i, term in enumerate(self._terms):
             start, end = self._coef_slices[i]
@@ -259,18 +259,24 @@ class GAMCore(_GAMBase):
             offset=offset_vec,
             scale=self.scale,
             _qr_cache=_qr_cache,
+            family=self._fam,
         )
 
         self.coef_ = fit_res["coef"]
         self._training_x = np.array(x_arr, copy=True)
         self._training_explicit_offset = explicit_offset
-        self._training_fitted = np.asarray(
-            X @ self.coef_ + offset_vec, dtype=float
-        ).copy()
+        if self._fam.is_gaussian_identity:
+            self._training_fitted = np.asarray(
+                X @ self.coef_ + offset_vec, dtype=float
+            ).copy()
+        else:
+            self._training_fitted = np.asarray(
+                self._fam.link.link_inv(X @ self.coef_ + offset_vec), dtype=float
+            ).copy()
 
         sp_idx = 0
         for term, n_pens in zip(self._terms, pen_counts):
-            if n_pens > 0:
+            if n_pens > 0 and isinstance(term, (_WoodSplineTerm, _WoodTensorTerm)):
                 term.sp = fit_res["sp"][sp_idx : sp_idx + n_pens]
                 sp_idx += n_pens
 
@@ -289,15 +295,15 @@ class GAMCore(_GAMBase):
         self,
         x: ArrayLike,
         y: ArrayLike,
-        n_splines_grids: Optional[Any] = None,
-        gamma: Optional[float] = None,
-        n_splines: Optional[Any] = None,
-        search_terms: Optional[Any] = None,
-        weights: Optional[ArrayLike] = None,
-        offset: Optional[ArrayLike] = None,
-        sample_weight: Optional[ArrayLike] = None,
+        n_splines_grids: Any | None = None,
+        gamma: float | None = None,
+        n_splines: Any | None = None,
+        search_terms: Any | None = None,
+        weights: ArrayLike | None = None,
+        offset: ArrayLike | None = None,
+        sample_weight: ArrayLike | None = None,
         **kwargs: Any,
-    ) -> "GAMCore":
+    ) -> GAMCore:
         """Search over candidate basis dimensions k for smooth terms via GCV.
 
         Candidate configurations are always ranked by their GCV score
@@ -380,7 +386,7 @@ class GAMCore(_GAMBase):
                 raise
 
         if n_splines_grids is None:
-            grids = [
+            grids: list[Any] = [
                 np.array([4, 6, 8])
                 if isinstance(self._terms[i], _WoodTensorTerm)
                 else np.arange(6, 16, 2)
@@ -414,7 +420,7 @@ class GAMCore(_GAMBase):
         n_features = x_arr.shape[1] if x_arr.ndim > 1 else 1
         x_compile = x_arr
         searched_set = set(smooth_indices)
-        term_cache: Dict[Tuple[int, Optional[int]], _WoodTerm] = {}
+        term_cache: dict[tuple[int, int | None], _WoodTerm] = {}
         for i in range(len(self._terms)):
             if i not in searched_set:
                 t = copy.copy(self._terms[i])
@@ -422,8 +428,8 @@ class GAMCore(_GAMBase):
                 term_cache[(i, None)] = t
 
         best_gcv = np.inf
-        best_model: Optional[GAMCore] = None
-        last_err: Optional[Exception] = None
+        best_model: GAMCore | None = None
+        last_err: Exception | None = None
 
         for combo in cartesian_product(*grids):
             configs_copy = [dict(cfg) for cfg in self._term_configs]
@@ -431,7 +437,7 @@ class GAMCore(_GAMBase):
                 term_i: int(combo[idx_in_smooth])
                 for idx_in_smooth, term_i in enumerate(smooth_indices)
             }
-            cand_terms: List[_WoodTerm] = []
+            cand_terms: list[_WoodTerm] = []
             try:
                 for i, cfg in enumerate(configs_copy):
                     if i in k_by_term:
@@ -440,7 +446,7 @@ class GAMCore(_GAMBase):
                         term_kw.pop("n_splines", None)
                         term_kw["k"] = k_val
                         cfg["kwargs"] = term_kw
-                        cache_key: Tuple[int, Optional[int]] = (i, k_val)
+                        cache_key: tuple[int, int | None] = (i, k_val)
                         if cache_key not in term_cache:
                             built = instantiate_wood_terms(
                                 [cfg],
@@ -453,7 +459,7 @@ class GAMCore(_GAMBase):
                     else:
                         cache_key = (i, None)
                     t_copy = copy.copy(term_cache[cache_key])
-                    if hasattr(t_copy, "_user_sp"):
+                    if isinstance(t_copy, (_WoodSplineTerm, _WoodTensorTerm)):
                         user_sp = t_copy._user_sp
                         t_copy.sp = list(user_sp) if user_sp is not None else None
                     cand_terms.append(t_copy)
@@ -470,6 +476,9 @@ class GAMCore(_GAMBase):
                 cand_model.spline_order = self.spline_order
                 cand_model.select = self.select
                 cand_model.scale = self.scale
+                cand_model.family = self.family
+                cand_model.link = self.link
+                cand_model._fam = self._fam
                 cand_model._offset_features = list(self._offset_features)
                 cand_model._store_design_matrix = self._store_design_matrix
                 cand_model.n_features_in_ = n_features
@@ -479,7 +488,11 @@ class GAMCore(_GAMBase):
                     x_arr, y_arr, w_arr, compute_inference=False,
                     clear_cache=False, offset=offset,
                 )
-                if best_model is None or cand_model.statistics_["GCV"] < best_gcv:
+                if best_model is None or (
+                    cand_model.statistics_ is not None
+                    and cand_model.statistics_["GCV"] < best_gcv
+                ):
+                    assert cand_model.statistics_ is not None
                     best_gcv = cand_model.statistics_["GCV"]
                     best_model = cand_model
             except (ValueError, np.linalg.LinAlgError) as exc:
@@ -495,7 +508,7 @@ class GAMCore(_GAMBase):
 
         raise ValueError(f"All gridsearch candidates failed; last error: {last_err}") from last_err
 
-    def _adopt_fit(self, other: "GAMCore") -> None:
+    def _adopt_fit(self, other: GAMCore) -> None:
         self.n_features_in_ = other.n_features_in_
         if hasattr(other, "feature_names_in_"):
             self.feature_names_in_ = other.feature_names_in_
@@ -516,9 +529,9 @@ class GAMCore(_GAMBase):
         x: ArrayLike,
         y: ArrayLike,
         n_grid: int = 200,
-        figsize: Optional[Tuple[int, int]] = None,
-        feature_names: Optional[List[str]] = None,
-    ) -> Tuple:
+        figsize: tuple[int, int] | None = None,
+        feature_names: list[str] | None = None,
+    ) -> tuple:
         """Plot partial dependence for all terms in the GAM."""
         return plot_gamcore_decomposition(
             self,
@@ -535,23 +548,24 @@ def _finalize_gridsearch_best(
     best_model: GAMCore,
     x_arr: np.ndarray,
     y_arr: np.ndarray,
-    w_arr: Optional[np.ndarray],
-    offset: Optional[ArrayLike],
+    w_arr: np.ndarray | None,
+    offset: ArrayLike | None,
 ) -> None:
     """Refit winning gridsearch candidate with full inference while preserving optimizer info."""
-    prev_opt = dict(best_model.statistics_.get("optimizer") or {})
+    assert best_model.statistics_ is not None
+    prev_stats = best_model.statistics_
+    prev_opt = dict(prev_stats.get("optimizer") or {})
     best_model._fit_compiled(
         x_arr,
         y_arr,
         w_arr,
         compute_inference=True,
         clear_cache=True,
-        sp_opt=best_model.statistics_.get(
-            "full_sp", best_model.statistics_["sp"]
-        ),
+        sp_opt=prev_stats.get("full_sp", prev_stats["sp"]),
         offset=offset,
     )
     if prev_opt.get("n_starts", 0) > 0:
+        assert best_model.statistics_ is not None
         opt_cur = best_model.statistics_["optimizer"]
         for key in (
             "success",
