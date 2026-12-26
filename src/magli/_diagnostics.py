@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import copy
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
 from scipy.linalg import solve_triangular
 from scipy.spatial import cKDTree
+
+from ._validation import _require_int, _validate_scale, _validate_y
 
 
 def _term_contribution_without_by(
@@ -26,11 +28,11 @@ def _term_contribution_without_by(
 
 
 def _format_optimizer_diag(
-    stats: Dict[str, Any], n_coef: int, method: str, scale_is_var: bool
-) -> Tuple[List[str], int]:
+    stats: dict[str, Any], n_coef: int, method: str, scale_is_var: bool
+) -> tuple[list[str], int]:
     """Format optimizer convergence and Hessian diagnostics for check()."""
     opt = stats.get("optimizer") or {}
-    diag_lines: List[str] = []
+    diag_lines: list[str] = []
     if opt:
         opt_name = "L-BFGS-B"
         if int(opt.get("nit", 0)) == 0 and int(opt.get("n_starts", 0)) == 0:
@@ -101,19 +103,17 @@ def check_basis_dim(
     y: ArrayLike,
     subsample: int = 5000,
     n_rep: int = 400,
-    seed: Optional[int] = None,
+    seed: int | None = None,
     plot: bool = False,
-    weights: Optional[ArrayLike] = None,
-    offset: Optional[ArrayLike] = None,
-) -> Dict[str, Any]:
+    weights: ArrayLike | None = None,
+    offset: ArrayLike | None = None,
+) -> dict[str, Any]:
     """Run mgcv-style basis dimension adequacy checks using weighted residuals.
 
     Numerically zero weighted residuals (exact fits / constant responses) return
     NaN k-index and p-value as a safety guard instead of mgcv's roundoff-driven
     ``p=0``/``NaN`` values.
     """
-    from ._base import _require_int, _validate_y
-
     model._check_fitted()
     subsample = _require_int(subsample, "subsample")
     n_rep = _require_int(n_rep, "n_rep")
@@ -125,9 +125,17 @@ def check_basis_dim(
         raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
 
     w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
-    rsd = y_arr - model._predict_aligned(x_arr, offset=off_arr)
-    if w_arr is not None:
-        rsd = np.sqrt(w_arr) * rsd
+    family = getattr(model, "_fam", None)
+    mu_fit = model._predict_aligned(x_arr, offset=off_arr)
+    if family is not None and not family.is_gaussian_identity:
+        w_eff = np.ones_like(y_arr) if w_arr is None else w_arr
+        rsd = np.sign(y_arr - mu_fit) * np.sqrt(
+            family.deviance_resids(y_arr, mu_fit, w_eff)
+        )
+    else:
+        rsd = y_arr - mu_fit
+        if w_arr is not None:
+            rsd = np.sqrt(w_arr) * rsd
     if not np.all(np.isfinite(rsd)):
         raise ValueError("Input data contains NaN or infinity.")
     rng = np.random.default_rng(seed)
@@ -152,7 +160,7 @@ def check_basis_dim(
     # or permutation p-value; mgcv instead reports p=0 or roundoff-driven values.
     zero_rsd = ms_rsd <= np.finfo(float).eps * y_scale
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     for i, t in enumerate(model._terms):
         tname = type(t).__name__
         if "SplineTerm" not in tname and "TensorTerm" not in tname:
@@ -267,7 +275,7 @@ def check_basis_dim(
         "method": method,
         "optimizer": dict(opt) if opt else None,
         "rank": rank,
-        "n": int(len(y_arr)),
+        "n": len(y_arr),
         "summary": "\n".join(lines),
     }
 
@@ -275,10 +283,10 @@ def check_basis_dim(
 class _ConcurvityResult(np.ndarray):
     """Concurvity matrix with mgcv-style row and column labels."""
 
-    rows: Tuple[str, ...]
-    columns: List[str]
+    rows: tuple[str, ...]
+    columns: list[str]
 
-    def __new__(cls, arr: np.ndarray, labels: List[str]):
+    def __new__(cls, arr: np.ndarray, labels: list[str]):
         obj = np.asarray(arr, dtype=float).view(cls)
         obj.rows = ("worst", "observed", "estimate")
         obj.columns = list(labels)
@@ -288,12 +296,12 @@ class _ConcurvityResult(np.ndarray):
         if obj is None:
             return
         self.rows = getattr(obj, "rows", ("worst", "observed", "estimate"))
-        self.columns = getattr(obj, "columns", None)
+        self.columns = getattr(obj, "columns", [])
 
 
 def _concurvity_measures(
     Xi: np.ndarray, Xj: np.ndarray, beta: np.ndarray
-) -> Tuple[float, float, float]:
+) -> tuple[float, float, float]:
     _, R2 = np.linalg.qr(np.column_stack([Xi, Xj]), mode="reduced")
     r = Xi.shape[1]
     R_rest = R2[:, r:]
@@ -339,9 +347,9 @@ def concurvity(model: Any, full: bool = True) -> Any:
         raise RuntimeError("Training covariates are not available.")
     Xfull = np.asarray(model.model_matrix(), dtype=float)
     coef = np.asarray(model.coef_, dtype=float)
-    blocks: List[np.ndarray] = []
-    coef_blocks: List[np.ndarray] = []
-    smooth_groups: List[Tuple[int, int, str]] = []
+    blocks: list[np.ndarray] = []
+    coef_blocks: list[np.ndarray] = []
+    smooth_groups: list[tuple[int, int, str]] = []
     col = 0
     if model.fit_intercept:
         blocks.append(Xfull[:, -1:])
@@ -351,7 +359,7 @@ def concurvity(model: Any, full: bool = True) -> Any:
     for term in model._terms:
         tname = term.__class__.__name__
         smooth_flags.append("SplineTerm" in tname or "TensorTerm" in tname)
-    for j, term in enumerate(model._terms):
+    for j, _term in enumerate(model._terms):
         if smooth_flags[j]:
             continue
         s0, s1 = model._coef_slices[j]
@@ -372,11 +380,11 @@ def concurvity(model: Any, full: bool = True) -> Any:
         raise ValueError("nothing to do for this model (no smooth terms)")
     X = np.column_stack(blocks) if blocks else Xfull
     coef_mg = np.concatenate(coef_blocks) if coef_blocks else np.zeros(0)
-    groups: List[Tuple[int, int, str]] = list(smooth_groups)
+    groups: list[tuple[int, int, str]] = list(smooth_groups)
     if min(st[0] for st in smooth_groups) > 0:
         # mgcv 1.9.4 prepends start=1 then computes stop=min(start)-1=0, so its
         # "para" group selects only the first model-matrix column.
-        groups = [(0, 1, "para")] + groups
+        groups = [(0, 1, "para"), *groups]
     if np.any(~np.isfinite(X)):
         X = X[np.all(np.isfinite(X), axis=1)]
     _, Rfull = np.linalg.qr(X, mode="reduced")
@@ -415,8 +423,8 @@ def concurvity(model: Any, full: bool = True) -> Any:
 
 
 def _single_model_anova_result(
-    model: Any, freq: bool = False, dispersion: Optional[float] = None
-) -> Dict[str, Any]:
+    model: Any, freq: bool = False, dispersion: float | None = None
+) -> dict[str, Any]:
     """Structured mgcv-like single-model anova/summary tables."""
     data = model.summary_dict(freq=freq, dispersion=dispersion)
     data["res_df"] = data["residual_df"]
@@ -426,10 +434,10 @@ def _single_model_anova_result(
 def compare_anova(
     model: Any,
     *others: Any,
-    test: Optional[str] = None,
-    dispersion: Optional[float] = None,
+    test: str | None = None,
+    dispersion: float | None = None,
     freq: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Compare nested Gaussian GAM fits via residual deviance and F/chi-square tests."""
     model._check_fitted()
     if not others:
@@ -443,15 +451,13 @@ def compare_anova(
         raise ValueError(
             f"Un-supported test '{test}'. Choose 'F', 'Chisq', or 'LRT'."
         )
-    from ._base import _validate_scale
-
     if dispersion is not None:
         dispersion = _validate_scale(dispersion)
 
-    models: Tuple[Any, ...] = (model, *others)
+    models: tuple[Any, ...] = (model, *others)
     n_samples_set = set()
-    res_dfs: List[float] = []
-    res_devs: List[float] = []
+    res_dfs: list[float] = []
+    res_devs: list[float] = []
     responses = []
     weights_list = []
     for m in models:
@@ -491,18 +497,24 @@ def compare_anova(
     big_s = float(big_m.statistics_["scale"])
     default_disp = big_s if big_m._scale_is_var else big_s**2
     disp_df = res_dfs[big_idx]
+    all_known_scale = all(
+        not bool(m.statistics_.get("scale_estimated", True)) for m in models
+    )
     test_eff = (
         "Chisq"
-        if (test in ("Chisq", "LRT") or (test is None and dispersion is not None))
+        if (
+            test in ("Chisq", "LRT")
+            or (test is None and (dispersion is not None or all_known_scale))
+        )
         else "F"
     )
     chi_scale = dispersion if dispersion is not None else default_disp
 
-    dfs: List[Optional[float]] = [None]
-    devs: List[Optional[float]] = [None]
-    f_stats: List[Optional[float]] = [None]
-    chisqs: List[Optional[float]] = [None]
-    p_values: List[Optional[float]] = [None]
+    dfs: list[float | None] = [None]
+    devs: list[float | None] = [None]
+    f_stats: list[float | None] = [None]
+    chisqs: list[float | None] = [None]
+    p_values: list[float | None] = [None]
     for i in range(1, len(models)):
         df_i = res_dfs[i - 1] - res_dfs[i]
         dev_i = res_devs[i - 1] - res_devs[i]
@@ -536,19 +548,23 @@ def compare_anova(
     else:
         lines.append("Model  Resid. Df Resid. Dev      Df Deviance Pr(>Chi)")
     for i, m in enumerate(models):
-        df_s = f"{dfs[i]:7.3f}" if dfs[i] is not None else "       "
-        dv_s = f"{devs[i]:8.4f}" if devs[i] is not None else "        "
+        df_val = dfs[i]
+        dv_val = devs[i]
+        f_val = f_stats[i]
+        p_val = p_values[i]
+        df_s = f"{df_val:7.3f}" if df_val is not None else "       "
+        dv_s = f"{dv_val:8.4f}" if dv_val is not None else "        "
         if test_eff == "F":
             stat_s = (
-                f"{f_stats[i]:7.3f}"
-                if f_stats[i] is not None and np.isfinite(f_stats[i])
+                f"{f_val:7.3f}"
+                if f_val is not None and np.isfinite(f_val)
                 else "       "
             )
         else:
             stat_s = ""
         p_s = (
-            f"{p_values[i]:8.4g}"
-            if p_values[i] is not None and np.isfinite(p_values[i])
+            f"{p_val:8.4g}"
+            if p_val is not None and np.isfinite(p_val)
             else "        "
         )
         lines.append(

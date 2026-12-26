@@ -2,20 +2,22 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 from scipy import stats
+
+from ._validation import _validate_scale
 
 
 def _term_rows(
     model: Any,
     *,
-    se_all: Optional[np.ndarray] = None,
-    cov_scaled: Optional[np.ndarray] = None,
-    est_disp: Optional[bool] = None,
+    se_all: np.ndarray | None = None,
+    cov_scaled: np.ndarray | None = None,
+    est_disp: bool | None = None,
     recompute_param_terms: bool = False,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Collect parametric coefficient rows, parametric term rows, and smooth rows."""
     st = model.statistics_
     n = int(st["n_samples"])
@@ -30,11 +32,11 @@ def _term_rows(
         and not bool(st.get("saturated", False))
         and bool(getattr(model, "fit_intercept", False))
     )
-    p_rows: List[Dict[str, Any]] = []
-    p_terms_rows: List[Dict[str, Any]] = []
-    s_rows: List[Dict[str, Any]] = []
+    p_rows: list[dict[str, Any]] = []
+    p_terms_rows: list[dict[str, Any]] = []
+    s_rows: list[dict[str, Any]] = []
 
-    def _param_row(name: str, idx: int) -> Dict[str, Any]:
+    def _param_row(name: str, idx: int) -> dict[str, Any]:
         b = float(model.coef_[idx])
         se_b = float(se_all[idx])
         if is_const_int and name != "(Intercept)":
@@ -67,7 +69,7 @@ def _term_rows(
             "p_value": p_b,
         }
 
-    def _param_term_row(name: str, i: int, start: int, end: int) -> Dict[str, Any]:
+    def _param_term_row(name: str, i: int, start: int, end: int) -> dict[str, Any]:
         if is_const_int:
             return {
                 "name": name,
@@ -208,18 +210,18 @@ def _term_rows(
 
 def _recompute_smooth_tests_for_dispersion(
     model: Any,
-    st: Dict[str, Any],
+    st: dict[str, Any],
     disp_used: float,
     sig2: float,
-    s_rows: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
+    s_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
     """Recompute smooth term chi-square tests with Vp scaled by known dispersion."""
     R_fit = st.get("R")
     term_R = st.get("_term_R")
     Vp = st.get("Vp")
     Vp_unsc_stored = st.get("Vp_unscaled")
     if Vp_unsc_stored is not None:
-        Vp_unsc_arr: Optional[np.ndarray] = np.asarray(Vp_unsc_stored, dtype=float)
+        Vp_unsc_arr: np.ndarray | None = np.asarray(Vp_unsc_stored, dtype=float)
     elif Vp is not None and np.isfinite(sig2) and sig2 > 0.0:
         Vp_unsc_arr = np.asarray(Vp, dtype=float) / sig2
     else:
@@ -234,7 +236,7 @@ def _recompute_smooth_tests_for_dispersion(
     Vp_scaled = disp_used * Vp_unsc_arr
     S_final = st.get("_S_final")
     if S_final is not None:
-        from .wood._optimizer import _compute_term_tests
+        from .wood._inference import _compute_term_tests
 
         if model._training_weights is not None:
             w_pos = np.asarray(model._training_weights, dtype=float)
@@ -309,12 +311,15 @@ def _recompute_smooth_tests_for_dispersion(
     return new_s_rows
 
 
-def _render_summary(model: Any, data: Dict[str, Any]) -> str:
+def _render_summary(model: Any, data: dict[str, Any]) -> str:
     """Render structured summary tables as the human-readable summary string."""
+    family = getattr(model, "_fam", None)
+    fam_name = family.name if family is not None else "gaussian"
+    link_name = family.link.name if family is not None else "identity"
     lines = [
         "",
-        "Family: gaussian ",
-        "Link function: identity ",
+        f"Family: {fam_name} ",
+        f"Link function: {link_name} ",
         "",
         f"Formula: {data['formula']}",
         "",
@@ -386,11 +391,9 @@ def _render_summary(model: Any, data: Dict[str, Any]) -> str:
 
 
 def build_summary_dict(
-    model: Any, freq: bool = False, dispersion: Optional[float] = None
-) -> Dict[str, Any]:
+    model: Any, freq: bool = False, dispersion: float | None = None
+) -> dict[str, Any]:
     """Return structured mgcv-like summary tables and metadata."""
-    from ._base import _validate_scale
-
     model._check_fitted()
     st = model.statistics_
     n = int(st["n_samples"])
@@ -444,13 +447,16 @@ def build_summary_dict(
             model, st, disp_used, sig2, s_rows
         )
 
+    family = getattr(model, "_fam", None)
+    non_gaussian = family is not None and not family.is_gaussian_identity
     score_val = float(st.get("score", st["GCV"]))
-    method = str(st.get("method", getattr(model, "method", "GCV"))).upper()
+    default_method = "UBRE" if non_gaussian and "UBRE" in st else "GCV"
+    method = str(st.get("method", getattr(model, "method", default_method))).upper()
     if method == "REML":
         method_label = "-REML"
     elif method == "ML":
         method_label = "-ML"
-    elif method == "UBRE":
+    elif method == "UBRE" or (non_gaussian and "UBRE" in st and method == "GCV"):
         method_label = "UBRE"
     else:
         method_label = "GCV"
@@ -461,13 +467,12 @@ def build_summary_dict(
     p_terms_chi = np.array([row["chi_sq"] for row in p_terms_rows], dtype=float)
     p_terms_pv = np.array([row["p_value"] for row in p_terms_rows], dtype=float)
     s_edf = np.array([row["edf"] for row in s_rows], dtype=float)
-    s_stat = np.array([row["stat"] for row in s_rows], dtype=float)
     s_chi = np.array([row.get("chi_sq", row["stat"]) for row in s_rows], dtype=float)
     s_pv = np.array([row["p_value"] for row in s_rows], dtype=float)
     # Reorder coefficient-vector metadata to mgcv order (parametric first,
     # then smooth blocks) while p_table/pTerms/s_table keep mgcv row order.
-    param_indices: List[int] = []
-    smooth_indices: List[int] = []
+    param_indices: list[int] = []
+    smooth_indices: list[int] = []
     if getattr(model, "fit_intercept", False):
         param_indices.append(len(model.coef_) - 1)
     for i, t in enumerate(model._terms):
@@ -491,7 +496,7 @@ def build_summary_dict(
         if isinstance(st.get("optimizer"), dict)
         else len(model.coef_)
     )
-    data: Dict[str, Any] = {
+    data: dict[str, Any] = {
         "p_table": p_rows,
         "p_terms_table": p_terms_rows,
         "pTerms_table": p_terms_rows,

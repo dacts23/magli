@@ -448,11 +448,15 @@ class _GAMBase:
         """Return hat-matrix diagonal (leverage) values at the training data."""
         _, st = self._fitted_state()
         X = self.model_matrix()
-        w = (
-            np.ones(X.shape[0], dtype=float)
-            if self._training_weights is None
-            else np.asarray(self._training_weights, dtype=float)
-        )
+        family = getattr(self, "_fam", None)
+        if family is not None and not family.is_gaussian_identity:
+            w = np.asarray(st["working_weights"], dtype=float)
+        else:
+            w = (
+                np.ones(X.shape[0], dtype=float)
+                if self._training_weights is None
+                else np.asarray(self._training_weights, dtype=float)
+            )
         Vp_unsc = st.get("Vp_unscaled")
         if Vp_unsc is not None:
             Vp_u = np.asarray(Vp_unsc, dtype=float)
@@ -1213,6 +1217,18 @@ class _GAMBase:
         bic : Bayesian Information Criterion.
         """
         _, st = self._fitted_state()
+        family = getattr(self, "_fam", None)
+        if family is not None and not family.is_gaussian_identity:
+            if self._training_y is None or self._training_fitted is None:
+                raise RuntimeError("Training data are not available for loglikelihood.")
+            y = np.asarray(self._training_y, dtype=float)
+            mu = np.asarray(self._training_fitted, dtype=float)
+            w = (
+                np.ones_like(y)
+                if self._training_weights is None
+                else np.asarray(self._training_weights, dtype=float)
+            )
+            return float(family.loglik(y, mu, w))
         n = st["n_samples"]
         rss = st["rss"]
         s = st["scale"]
