@@ -57,7 +57,6 @@ def _fit_family(
         model.fit_intercept,
     )
     coef = result["coef"]
-    mu = result["mu"]
     R = result["R"]
     B_q = result["B_q"]
     V_inv = result["V_inv"]
@@ -72,7 +71,7 @@ def _fit_family(
     edof = float(result["edf"])
     edf1_per_coef = 2.0 * edof_per_coef - np.einsum("ij,ji->i", F_mat, F_mat)
 
-    deviance = model._fam.deviance(y, mu, w)
+    deviance = float(result["deviance"])
     null_deviance = model._fam.null_deviance(y, w, offset_vec, model.fit_intercept)
     dev_explained = 1.0 - deviance / null_deviance if null_deviance > 0.0 else float("nan")
     n_obs = int(np.sum(w > 0.0))

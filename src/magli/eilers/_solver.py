@@ -282,7 +282,6 @@ def solve_pirls_family(
 
     # Recompute factors at the final (eta, mu) so returned weights, covariance, and edf match coef.
     working_weights, R, U1, B_q, V_inv, _ = _factor_at(eta, mu, coef)
-    deviance = family.deviance(y, mu, w)
 
     if not converged:
         warnings.warn(

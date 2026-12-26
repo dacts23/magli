@@ -56,17 +56,17 @@ Running the tutorial notebooks needs the Jupyter stack (``pip install -e .[noteb
 Scope and Known Differences
 ---------------------------
 
-magli fits **Gaussian identity-link** and **binomial logit-link** (binary 0/1)
+magli fits **Gaussian identity-link**, **binomial logit-link** (binary 0/1), and **Poisson log-link**
 models with observation weights and additive offsets (``offset(i)`` /
 ``offset=``).  Other non-Gaussian families/links (probit/cloglog, two-column
-``(successes, failures)``, Poisson, Gamma, InverseGaussian), ``P-REML``/``P-ML``/
+``(successes, failures)``, sqrt/identity Poisson, Gamma, InverseGaussian), ``P-REML``/``P-ML``/
 ``GACV.Cp``/``NCV``, factor ``by``, ``t2()``, multivariate ``tp``/``ts``, and
 ``bam``/``gamm`` are not implemented and raise clear ``ValueError`` errors where
 applicable.  Wood models default to ``method='REML'`` whereas R ``mgcv::gam``
 defaults to ``GCV.Cp``; ``'REML'``, ``'ML'``, ``'GCV.Cp'``, and the ``'GCV'``
 alias (normalized to ``'GCV.CP'``) are accepted case-insensitively.  Passing a
 known positive residual variance ``scale=`` switches ``GCV.Cp`` to ``UBRE``
-(matching R ``mgcv``); for binomial models, Wood ``REML``/``ML`` currently uses
+(matching R ``mgcv``); for non-Gaussian models, Wood ``REML``/``ML`` currently uses
 ``gamma=1.0``.  Intentional divergences (binomial ``predict()`` returning
 probabilities instead of ``pygam`` class labels, non-Gaussian
 ``prediction_intervals()`` raising ``NotImplementedError``, UBRE constant shift
@@ -194,6 +194,36 @@ link scale and mapped through ``link_inv``; ``prediction_intervals()`` raises
 ``NotImplementedError`` for non-Gaussian families.
 
 
+4. Poisson GAM (Counts, Log Link & Exposure Offset)
+--------------------------------------------------
+
+Both backends support ``family='poisson'`` (default ``link='log'``) via
+``PoissonGAM``, ``LinGAM(..., family='poisson')``, and
+``GAMCore(..., family='poisson')``:
+
+.. code-block:: python
+
+   import numpy as np
+   import magli.eilers
+   import magli.wood
+
+   rng = np.random.default_rng(42)
+   x = np.linspace(0.0, 1.0, 160)
+   log_exposure = np.log(rng.uniform(0.5, 3.0, len(x)))
+   y = rng.poisson(np.exp(0.5 + np.sin(2.0 * np.pi * x) + log_exposure)).astype(float)
+   X = np.column_stack([x, log_exposure])
+
+   # Eilers & Marx: UBRE gridsearch with log-exposure offset
+   eilers_pois = magli.eilers.GAMCore(
+       "s(0, n_splines=10) + offset(1)", family="poisson"
+   ).gridsearch(X, y)
+   rates = eilers_pois.predict(X)
+
+   # Wood: Laplace REML by default (also method='ML' or 'GCV.Cp')
+   wood_pois = magli.wood.GAMCore("s(0) + offset(1)", family="poisson").fit(X, y)
+   print(wood_pois.summary())
+
+
 Formula syntax
 --------------
 
@@ -263,8 +293,8 @@ with zero extra required dependencies, so they work directly with ``clone()``,
    ``plot_diagnostics()``; if both are given, they are summed.
 
 Model-level options in ``GAMCore`` and ``LinGAM`` (both backends):
-   * ``family='gaussian' | 'binomial'`` (default ``'gaussian'``): response distribution. Only ``'gaussian'`` and ``'binomial'`` (binary 0/1) are supported so far; other families raise ``ValueError``.
-   * ``link=None``: link function (defaults to ``'identity'`` for Gaussian and ``'logit'`` for binomial; other links raise ``ValueError``).
+   * ``family='gaussian' | 'binomial' | 'poisson'`` (default ``'gaussian'``): response distribution. Only ``'gaussian'``, ``'binomial'`` (binary 0/1), and ``'poisson'`` (non-negative counts) are supported so far; other families raise ``ValueError``.
+   * ``link=None``: link function (defaults to ``'identity'`` for Gaussian, ``'logit'`` for binomial, and ``'log'`` for Poisson; other links raise ``ValueError``).
 
 Model-level options in ``GAMCore`` (wood backend):
    * ``method='REML' | 'ML' | 'GCV.Cp' | 'GCV'``: smoothing selection criterion (default ``'REML'``; Laplace ``REML``/``ML`` for binomial currently uses ``gamma=1.0``).

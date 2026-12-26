@@ -1,6 +1,19 @@
 Changelog
 =========
 
+Version 2.7.0
+-------------
+*Released 2026-12-26*
+
+* **Poisson GAMs (``family="poisson"``, log link, non-negative responses)**:
+  - Added ``magli.wood.PoissonGAM`` and ``magli.eilers.PoissonGAM``, plus ``family="poisson"`` support on ``GAMCore`` and ``LinGAM`` across both backends (with optional prior weights, additive ``offset(col)`` / ``offset=`` log-exposure offsets, and Eilers shape constraints).
+  - Extended shared ``src/magli/_families.py`` with the ``log`` link (``link``, ``link_inv``, ``dmu_deta``, ``d2mu_deta2``, ``d3mu_deta3`` reusing ``link_inv`` clipped to ``[-700, 700]``) and Poisson family methods (non-negative finite validation, ``y + 0.1`` initialization, variance ``mu``, exact ``deviance_from_eta`` returning ``inf`` on active-row overflow, closed-form log-sum-exp ``null_deviance``, ``gammaln``-based ``loglik``, and saturated log-likelihood ``ls_sat()``).
+  - Extended Wood (2011) non-Gaussian PIRLS in ``src/magli/wood/_pirls.py`` with the canonical Poisson ``dW/deta = W`` derivative in ``_dW_deta_canonical`` and ``ls_sat`` subtraction in Laplace ``REML`` / ``ML`` scoring for exact R ``mgcv`` parity.
+* **Numerical Precision Fixes**:
+  - Lowered Poisson's ``clip_mu()`` floor from ``1e-12`` to ``np.finfo(float).tiny`` and preserved exact unclipped ``deviance_from_eta()`` results in ``wood/_pirls.py``, ``eilers/_solver.py``, and ``eilers/_family_fit.py``, matching R ``mgcv`` to machine precision on rare-event / tiny-exposure offsets (e.g. ``mu ~ 4e-15``) and keeping analytic ``REML`` / ``UBRE`` gradients exact.
+* **Tests & Docs**:
+  - Added ``tests/test_eilers_poisson_vs_pygam.py`` and ``tests/test_wood_poisson_vs_r.py`` (including ``wood.PoissonGAM.gridsearch()``, no-intercept ``null_deviance``, and tiny-exposure R ``mgcv`` parity tests), expanded ``tests/test_families.py``, and updated ``README.md``, ``docs/quickstart.rst``, ``docs/api.rst``, and ``ROADMAP.md``.
+
 Version 2.6.0
 -------------
 *Released 2026-12-25*

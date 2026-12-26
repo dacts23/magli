@@ -120,9 +120,9 @@
     "semantic_hash": ""
   },
   "src/magli/__init__.py": {
-    "mtime": 1798250679.844436,
-    "seen": 1798250686.4382553,
-    "ast_hash": "2964493034da66881afb0b1e7f01f91d",
+    "mtime": 1798273870.1725023,
+    "seen": 1798274067.230946,
+    "ast_hash": "cd228ec2edaf3583b991a528566a1a39",
     "semantic_hash": ""
   },
   "src/magli/_base.py": {
@@ -138,9 +138,9 @@
     "semantic_hash": ""
   },
   "src/magli/eilers/__init__.py": {
-    "mtime": 1798250677.8575878,
-    "seen": 1798250686.438274,
-    "ast_hash": "0c8d6be4f5c24e19c357354913a727a4",
+    "mtime": 1798272686.4892967,
+    "seen": 1798273136.192564,
+    "ast_hash": "a964527327ec294c3a5cb289d215273e",
     "semantic_hash": ""
   },
   "src/magli/eilers/_bspline.py": {
@@ -156,9 +156,9 @@
     "semantic_hash": ""
   },
   "src/magli/eilers/_lingam.py": {
-    "mtime": 1798250677.8645563,
-    "seen": 1798250686.4382815,
-    "ast_hash": "09d104438b8a8a9b228a8bc9351a52e3",
+    "mtime": 1798272686.2852757,
+    "seen": 1798273136.1925724,
+    "ast_hash": "a90df1dcb4cf3b2f4211dd752ee2133b",
     "semantic_hash": ""
   },
   "src/magli/eilers/_penalty.py": {
@@ -168,9 +168,9 @@
     "semantic_hash": ""
   },
   "src/magli/eilers/_solver.py": {
-    "mtime": 1798250677.8681452,
-    "seen": 1798250686.4382844,
-    "ast_hash": "34442b3be6a2e80a42b6c81edc0b1569",
+    "mtime": 1798273693.254717,
+    "seen": 1798273741.3230982,
+    "ast_hash": "a8b06e321a5301d20777071860e70aed",
     "semantic_hash": ""
   },
   "src/magli/eilers/_terms.py": {
@@ -180,9 +180,9 @@
     "semantic_hash": ""
   },
   "src/magli/wood/__init__.py": {
-    "mtime": 1798250677.8728614,
-    "seen": 1798250686.438287,
-    "ast_hash": "39fb192ed34863b811241d1784ca44cf",
+    "mtime": 1798272686.912303,
+    "seen": 1798273136.1925786,
+    "ast_hash": "9f8466669aacf9afffcc94c99225fe58",
     "semantic_hash": ""
   },
   "src/magli/wood/_gam.py": {
@@ -192,9 +192,9 @@
     "semantic_hash": ""
   },
   "src/magli/wood/_lingam.py": {
-    "mtime": 1798250677.8806431,
-    "seen": 1798250686.4382927,
-    "ast_hash": "7e1b0096a1f5fafcf0006de8fd630872",
+    "mtime": 1798272686.722741,
+    "seen": 1798273136.1925852,
+    "ast_hash": "5dac649a4195cbaae62da1681f90868d",
     "semantic_hash": ""
   },
   "src/magli/wood/_optimizer.py": {
@@ -222,9 +222,9 @@
     "semantic_hash": ""
   },
   "tests/test_api_parity.py": {
-    "mtime": 1798250680.088353,
-    "seen": 1798250686.4383068,
-    "ast_hash": "ceb864fb0175b435e22a36654ee0216f",
+    "mtime": 1798273870.3403413,
+    "seen": 1798274067.2310016,
+    "ast_hash": "a14767e5947d0aee62bd7558aba8f078",
     "semantic_hash": ""
   },
   "tests/test_eilers_features.py": {
@@ -252,21 +252,21 @@
     "semantic_hash": ""
   },
   "README.md": {
-    "mtime": 1798250677.8128684,
-    "seen": 1798250686.4383333,
-    "ast_hash": "e41ee055cadde8ddaeaa8fdf4a44d1dd",
+    "mtime": 1798273182.8435597,
+    "seen": 1798273741.3231895,
+    "ast_hash": "c1ace1171ace0b4ac60bdd734dd7b7bf",
     "semantic_hash": ""
   },
   "docs/api.rst": {
-    "mtime": 1798250677.815982,
-    "seen": 1798250686.438338,
-    "ast_hash": "950d17aa54f8ceb10e7e23ff41d334e1",
+    "mtime": 1798272884.8528318,
+    "seen": 1798273136.192635,
+    "ast_hash": "1ec40c0d499238a95ee32cf0969461e8",
     "semantic_hash": ""
   },
   "docs/changelog.rst": {
-    "mtime": 1798250680.3373528,
-    "seen": 1798250686.4383395,
-    "ast_hash": "6a50a54237c7a452f9eacf1f0f1d4d35",
+    "mtime": 1798273870.6739867,
+    "seen": 1798274067.2310388,
+    "ast_hash": "3916cb19bb8e9e8f16bb823faba9e27d",
     "semantic_hash": ""
   },
   "docs/constraints.rst": {
@@ -342,9 +342,9 @@
     "semantic_hash": ""
   },
   "docs/quickstart.rst": {
-    "mtime": 1798250677.8175883,
-    "seen": 1798250686.4383607,
-    "ast_hash": "cb02a963a0325719aace1db9007d5159",
+    "mtime": 1798273693.5715983,
+    "seen": 1798273741.32322,
+    "ast_hash": "e20b35a63039f2449dc254a72527800a",
     "semantic_hash": ""
   },
   "examples/EXAMPLE_10_README.md": {
@@ -582,9 +582,9 @@
     "semantic_hash": ""
   },
   "ROADMAP.md": {
-    "mtime": 1798250677.8144002,
-    "seen": 1798250686.4383347,
-    "ast_hash": "16dda969b0fd7d9e2ce3787b5acc0991",
+    "mtime": 1798273870.4994316,
+    "seen": 1798274067.2310336,
+    "ast_hash": "890a83f10c6c6b3f402499e99d86c7d6",
     "semantic_hash": ""
   },
   "src/magli/_linalg.py": {
@@ -630,15 +630,15 @@
     "semantic_hash": ""
   },
   "src/magli/_families.py": {
-    "mtime": 1798250677.843441,
-    "seen": 1798250686.438261,
-    "ast_hash": "5a824a8b17fd7aa833670cf737872cc2",
+    "mtime": 1798273692.9308753,
+    "seen": 1798273741.3230467,
+    "ast_hash": "bde6164036eea8cb2f673fbea91fffd5",
     "semantic_hash": ""
   },
   "tests/test_families.py": {
-    "mtime": 1798250677.9146137,
-    "seen": 1798250686.438315,
-    "ast_hash": "c820ca0a2e9c9b5330f1fb816743a522",
+    "mtime": 1798273693.7438068,
+    "seen": 1798273741.3231657,
+    "ast_hash": "dddae587b00c809590109a4c1893163e",
     "semantic_hash": ""
   },
   "tests/test_eilers_logistic_vs_pygam.py": {
@@ -648,9 +648,9 @@
     "semantic_hash": ""
   },
   "src/magli/eilers/_family_fit.py": {
-    "mtime": 1798250677.8605318,
-    "seen": 1798250686.4382768,
-    "ast_hash": "ae74a0e882fc58ec65a1c9c600229520",
+    "mtime": 1798273746.913505,
+    "seen": 1798274067.2309692,
+    "ast_hash": "1fe3ed79b3297e4bc8ce87228abcaa93",
     "semantic_hash": ""
   },
   "tests/test_family_prediction.py": {
@@ -666,15 +666,27 @@
     "semantic_hash": ""
   },
   "src/magli/wood/_pirls.py": {
-    "mtime": 1798250677.8849628,
-    "seen": 1798250686.4382958,
-    "ast_hash": "27f8c8273b7ad17934043836f8bd28fa",
+    "mtime": 1798273693.102135,
+    "seen": 1798273741.3231237,
+    "ast_hash": "337083690f7986a9672d425fa7c9f94e",
     "semantic_hash": ""
   },
   "tests/test_wood_logistic_vs_r.py": {
     "mtime": 1798250677.9212441,
     "seen": 1798250686.4383245,
     "ast_hash": "efa4621f3ff4585bf8d3235e2f1c1f32",
+    "semantic_hash": ""
+  },
+  "tests/test_eilers_poisson_vs_pygam.py": {
+    "mtime": 1798272804.6110563,
+    "seen": 1798273136.192608,
+    "ast_hash": "d21388d27a49e9b33e81623b2dc26ab8",
+    "semantic_hash": ""
+  },
+  "tests/test_wood_poisson_vs_r.py": {
+    "mtime": 1798273703.7395291,
+    "seen": 1798273741.3231819,
+    "ast_hash": "b9e28f0f6df9e40755bfeb631754ba94",
     "semantic_hash": ""
   }
 }

@@ -307,3 +307,13 @@ class LogisticGAM(LinGAM):
             raise ValueError("LogisticGAM requires family='binomial'")
         kwargs["family"] = "binomial"
         super().__init__(*args, **kwargs)
+
+
+class PoissonGAM(LinGAM):
+    """Univariate Eilers GAM with a Poisson response and log link."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        if "family" in kwargs and kwargs["family"] != "poisson":
+            raise ValueError("PoissonGAM requires family='poisson'")
+        kwargs["family"] = "poisson"
+        super().__init__(*args, **kwargs)

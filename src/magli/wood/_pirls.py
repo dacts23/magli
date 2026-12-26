@@ -152,9 +152,8 @@ def _pirls_wood(
             converged = True
             break
 
-    coef, eta, mu, _, _ = best_state
+    coef, eta, mu, deviance, _ = best_state
     W, XtWX, H_inv, log_det_H, _ = _factor_at(eta, mu, coef)
-    deviance = family.deviance(y_arr, mu, w_arr)
     edf = float(np.sum(H_inv * XtWX))
 
     if not converged:
@@ -208,6 +207,10 @@ def _dW_deta_canonical(
         return np.where(
             active & (W > eps) & (np.abs(eta) < 50.0), W * (1.0 - 2.0 * mu), 0.0
         )
+    if family.name == "poisson":
+        eps = np.finfo(float).eps
+        # For log: W = w * exp(eta), so dW/deta = W off the cap/floor.
+        return np.where(active & (W > eps) & (np.abs(eta) < 50.0), W, 0.0)
     raise NotImplementedError(
         f"Working-weight derivative dW/deta is not implemented for family '{family.name}'."
     )
@@ -279,6 +282,7 @@ def _laplace_reml_score_and_grad(
     pen: dict[str, Any],
     family: Family,
     compute_grad: bool,
+    ls_sat: float = 0.0,
 ) -> tuple[float, np.ndarray | None]:
     """Compute Wood (2011) Laplace REML/ML score and optional analytic gradient w.r.t. rho."""
     n_pens = pen["n_pens"]
@@ -317,7 +321,7 @@ def _laplace_reml_score_and_grad(
         log_det_H_ld = float(pirls["log_det_H"])
         H_tr = H_inv if compute_grad else None
 
-    score = 0.5 * Dp + 0.5 * log_det_H_ld - 0.5 * log_det_S
+    score = 0.5 * Dp + 0.5 * log_det_H_ld - 0.5 * log_det_S - ls_sat
     if method != "ML":
         score -= 0.5 * pen["M_p"] * np.log(2.0 * np.pi)
 
@@ -430,6 +434,7 @@ def _eval_wood_family_criterion(
     *,
     compute_details: bool = False,
     compute_grad: bool = False,
+    ls_sat: float | None = None,
 ) -> Any:
     """Evaluate non-Gaussian Wood smoothing criterion at log smoothing parameters ``rho_vec``.
 
@@ -454,8 +459,18 @@ def _eval_wood_family_criterion(
             X, pirls, active, n_obs, gamma, current_sp, S_total, pen, family, compute_grad
         )
     elif method in ("REML", "ML"):
+        ls_val = family.ls_sat(y, w) if ls_sat is None else ls_sat
         score, grad = _laplace_reml_score_and_grad(
-            X, pirls, active, method, current_sp, S_total, pen, family, compute_grad
+            X,
+            pirls,
+            active,
+            method,
+            current_sp,
+            S_total,
+            pen,
+            family,
+            compute_grad,
+            ls_sat=ls_val,
         )
     else:
         raise NotImplementedError(
@@ -522,6 +537,7 @@ def fit_wood_family_engine(
     active = w > 0.0
     n_obs = int(np.sum(active))
     log_w_sum = float(np.sum(np.log(w[active]))) if weights is not None else 0.0
+    ls_sat = family.ls_sat(y_arr, w)
 
     pen = _setup_penalties(S_list, sp_fixed, p)
     n_pens = pen["n_pens"]
@@ -548,6 +564,7 @@ def fit_wood_family_engine(
             family,
             compute_details=compute_details,
             compute_grad=compute_grad,
+            ls_sat=ls_sat,
         )
 
     opt_x: np.ndarray | None = None
@@ -703,7 +720,16 @@ def fit_wood_family_engine(
     )
     if method in ("REML", "ML"):
         score_out, _ = _laplace_reml_score_and_grad(
-            X, pirls, active, method, best_sp, S_final, pen, family, compute_grad=False
+            X,
+            pirls,
+            active,
+            method,
+            best_sp,
+            S_final,
+            pen,
+            family,
+            compute_grad=False,
+            ls_sat=ls_sat,
         )
     else:
         score_out = ubre

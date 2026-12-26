@@ -143,12 +143,13 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    term significance; saturated models (``n <= edof``) report NaN term tests and
    scale with a summary note while retaining finite information criteria.
    Family and link support: ``GAMCore`` and ``LinGAM`` on both backends accept
-   ``family='gaussian'`` (default) or ``family='binomial'`` (binary 0/1
-   responses, optional prior weights) and ``link=None`` (defaults to
-   ``'identity'`` for Gaussian and ``'logit'`` for binomial); both backends
-   also export ``LogisticGAM``. Other families/links (probit/cloglog,
-   two-column ``(successes, failures)``, Poisson, Gamma, InverseGaussian) raise
-   ``ValueError``. For binomial models: ``predict(x)`` /
+   ``family='gaussian'`` (default), ``family='binomial'`` (binary 0/1
+   responses, optional prior weights), or ``family='poisson'`` (non-negative
+   responses, optional prior weights/offsets) and ``link=None`` (defaults to
+   ``'identity'`` for Gaussian, ``'logit'`` for binomial, and ``'log'`` for
+   Poisson); both backends also export ``LogisticGAM`` and ``PoissonGAM``.
+   Other families/links (probit/cloglog, sqrt/identity Poisson, two-column
+   ``(successes, failures)``, Gamma, InverseGaussian) raise ``ValueError``. For binomial models: ``predict(x)`` /
    ``predict(x, type='response')`` returns probabilities in ``(0, 1)`` (unlike
    ``pygam.LogisticGAM.predict``, which returns class labels; use
    ``type='link'`` for log-odds); ``confidence_intervals()`` are computed on
@@ -231,6 +232,7 @@ null-space constraint absorption, and continuous REML / GCV smoothing optimizati
 
    wood.LinGAM
    wood.LogisticGAM
+   wood.PoissonGAM
    wood.GAMCore
 
 Eilers-Marx Engine (:mod:`magli.eilers`)
@@ -245,4 +247,5 @@ following Eilers & Marx (1996).
 
    eilers.LinGAM
    eilers.LogisticGAM
+   eilers.PoissonGAM
    eilers.GAMCore
