@@ -240,14 +240,6 @@ def test_wood_logistic_constant_response():
     assert np.isnan(m.statistics_["deviance_explained"])
 
 
-def test_free_sp_raises_not_implemented():
-    rng = np.random.default_rng(0)
-    x = np.linspace(0.0, 1.0, 40)
-    y = rng.binomial(1, 0.5, 40).astype(float)
-    with pytest.raises(NotImplementedError):
-        LogisticGAM(k=8, bs="cr").fit(x, y)
-
-
 def test_invalid_y_raises_value_error():
     x = np.linspace(0.0, 1.0, 10)
     X = np.column_stack([np.ones(10), x])
@@ -482,3 +474,347 @@ def test_free_sp_ubre_separation_and_constant_response():
     assert np.all(np.isfinite(m_const.coef_))
     assert np.all(np.isfinite(m_const.fitted()))
     assert np.isnan(m_const.statistics_["deviance_explained"])
+
+
+@pytest.fixture(scope="module")
+def r_free_sp_reml_ml_suite():
+    if RSCRIPT_PATH is None:
+        pytest.skip("Rscript not installed.")
+
+    rng = np.random.default_rng(321)
+    n = 150
+    x = np.linspace(0.0, 1.0, n)
+    eta = 1.7 * np.sin(2.0 * np.pi * x) - 0.25
+    y = rng.binomial(1, expit(eta)).astype(float)
+
+    weights = rng.uniform(0.5, 2.5, n)
+    weights[8] = 0.0
+    weights[63] = 0.0
+    offset = 0.35 * (x - 0.5)
+
+    n_multi = 250
+    x0 = rng.uniform(0.0, 1.0, n_multi)
+    x1 = rng.uniform(0.0, 1.0, n_multi)
+    x2 = rng.uniform(0.0, 1.0, n_multi)
+    x3 = rng.normal(0.0, 1.0, n_multi)
+    eta_multi = (
+        1.5 * np.sin(2.0 * np.pi * x0)
+        + 2.0 * np.sin(2.0 * np.pi * x1) * np.sin(2.0 * np.pi * x2)
+        - 0.65 * x3
+        + 0.15
+    )
+    y_multi = rng.binomial(1, expit(eta_multi)).astype(float)
+
+    script = """
+    df <- data.frame(
+      x = as.numeric(payload$x),
+      y = as.numeric(payload$y),
+      w = as.numeric(payload$w),
+      off = as.numeric(payload$off)
+    )
+    df_m <- data.frame(
+      x0 = as.numeric(payload$x0),
+      x1 = as.numeric(payload$x1),
+      x2 = as.numeric(payload$x2),
+      x3 = as.numeric(payload$x3),
+      y_multi = as.numeric(payload$y_multi)
+    )
+    ctrl <- list(epsilon = 1e-12, maxit = 200)
+
+    mr_fix <- gam(y ~ s(x, bs="cr", k=10, sp=0.6), data=df, family=binomial(), method="REML", control=ctrl)
+    mm_fix <- gam(y ~ s(x, bs="cr", k=10, sp=0.6), data=df, family=binomial(), method="ML", control=ctrl)
+    mr_wo_fix <- gam(
+      y ~ s(x, bs="cr", k=10, sp=0.6) + offset(off),
+      data=df, weights=w, family=binomial(), method="REML", control=ctrl
+    )
+
+    mr1 <- gam(y ~ s(x, bs="cr", k=10), data=df, family=binomial(), method="REML", control=ctrl)
+    mm1 <- gam(y ~ s(x, bs="cr", k=10), data=df, family=binomial(), method="ML", control=ctrl)
+    mr_wo <- gam(
+      y ~ s(x, bs="cr", k=10) + offset(off),
+      data=df, weights=w, family=binomial(), method="REML", control=ctrl
+    )
+
+    mr_multi <- gam(
+      y_multi ~ s(x0, bs="cr", k=8) + te(x1, x2, bs="cr", k=4) + x3,
+      data=df_m, family=binomial(), method="REML", control=ctrl
+    )
+    mm_multi <- gam(
+      y_multi ~ s(x0, bs="cr", k=8) + te(x1, x2, bs="cr", k=4) + x3,
+      data=df_m, family=binomial(), method="ML", control=ctrl
+    )
+
+    pack <- function(m, with_vc=FALSE) {
+      out <- list(
+        sp = as.numeric(m$sp),
+        fitted = as.numeric(fitted(m)),
+        edf = as.numeric(sum(m$edf)),
+        edf2 = as.numeric(sum(m$edf2)),
+        se = as.numeric(summary(m)$se),
+        aic = as.numeric(AIC(m)),
+        gcv_ubre = as.numeric(m$gcv.ubre),
+        deviance = as.numeric(deviance(m))
+      )
+      if (with_vc) {
+        out$Vc <- unname(vcov(m, unconditional=TRUE))
+        out$sp_vcov <- unname(mgcv::sp.vcov(m))
+      }
+      out
+    }
+
+    cat(toJSON(list(
+      reml_fix = list(gcv_ubre = as.numeric(mr_fix$gcv.ubre)),
+      ml_fix = list(gcv_ubre = as.numeric(mm_fix$gcv.ubre)),
+      reml_wo_fix = list(gcv_ubre = as.numeric(mr_wo_fix$gcv.ubre)),
+      reml_single = pack(mr1, with_vc=TRUE),
+      ml_single = pack(mm1, with_vc=TRUE),
+      reml_wo = pack(mr_wo, with_vc=TRUE),
+      reml_multi = pack(mr_multi, with_vc=TRUE),
+      ml_multi = pack(mm_multi, with_vc=TRUE)
+    ), digits=15, auto_unbox=TRUE))
+    """
+    r = run_r(
+        script,
+        payload={
+            "x": x,
+            "y": y,
+            "w": weights,
+            "off": offset,
+            "x0": x0,
+            "x1": x1,
+            "x2": x2,
+            "x3": x3,
+            "y_multi": y_multi,
+        },
+    )
+    return {
+        "x": x,
+        "y": y,
+        "w": weights,
+        "off": offset,
+        "X_multi": np.column_stack([x0, x1, x2, x3]),
+        "y_multi": y_multi,
+        "r": r,
+    }
+
+
+@pytest.mark.parametrize("method", ["REML", "ML"])
+def test_laplace_reml_gradient_matches_finite_differences(method):
+    rng = np.random.default_rng(987)
+    n = 140
+    x0 = rng.uniform(0.0, 1.0, n)
+    x1 = rng.uniform(0.0, 1.0, n)
+    x2 = rng.uniform(0.0, 1.0, n)
+    eta = 1.5 * np.sin(2.0 * np.pi * x0) + 1.4 * (x1 - 0.5) * (x2 - 0.5) - 0.2
+    y = rng.binomial(1, expit(eta)).astype(float)
+    w = rng.uniform(0.6, 1.8, n)
+    w[12] = 0.0
+    off = 0.25 * (x0 - 0.5)
+    n_obs = int(np.sum(w > 0.0))
+
+    X_multi = np.column_stack([x0, x1, x2])
+    model = GAMCore(
+        "s(0, bs='cr', k=8) + te(1, 2, bs='cr', k=4)",
+        family="binomial",
+        method=method,
+    )
+    model._compile(X_multi)
+    model._compute_coef_slices()
+    X_design = model._build_model_matrix(X_multi)
+    p = X_design.shape[1]
+    S_list = []
+    for term, (s0, s1) in zip(model._terms, model._coef_slices):
+        for P_sub in term.build_penalties():
+            P_full = np.zeros((p, p), dtype=float)
+            P_full[s0:s1, s0:s1] = P_sub
+            S_list.append(P_full)
+    pen = _setup_penalties(S_list, None, p)
+    fam = resolve_family("binomial")
+
+    rho = np.array([-0.4, 0.7, 1.5], dtype=float)
+    _, grad = _eval_wood_family_criterion(
+        rho, X_design, y, w, off, n_obs, method, 1.0, pen, fam, compute_grad=True
+    )
+
+    h = 1e-4
+    fd_grad = np.zeros_like(rho)
+    for j in range(len(rho)):
+        step = np.zeros_like(rho)
+        step[j] = h
+        f_plus = _eval_wood_family_criterion(
+            rho + step, X_design, y, w, off, n_obs, method, 1.0, pen, fam
+        )[0]
+        f_minus = _eval_wood_family_criterion(
+            rho - step, X_design, y, w, off, n_obs, method, 1.0, pen, fam
+        )[0]
+        fd_grad[j] = (f_plus - f_minus) / (2.0 * h)
+
+    assert np.allclose(grad, fd_grad, rtol=1e-5, atol=1e-7)
+
+
+def test_reml_score_at_fixed_sp_matches_mgcv(r_free_sp_reml_ml_suite):
+    x, y = r_free_sp_reml_ml_suite["x"], r_free_sp_reml_ml_suite["y"]
+    w, off = r_free_sp_reml_ml_suite["w"], r_free_sp_reml_ml_suite["off"]
+    r = r_free_sp_reml_ml_suite["r"]
+
+    mr = LogisticGAM(k=10, bs="cr", sp=0.6, method="REML").fit(x, y)
+    assert mr.statistics_["method"] == "REML"
+    assert mr.scale_ == 1.0
+    assert np.isclose(mr.statistics_["score"], r["reml_fix"]["gcv_ubre"], rtol=1e-6)
+
+    mm = LogisticGAM(k=10, bs="cr", sp=0.6, method="ML").fit(x, y)
+    assert mm.statistics_["method"] == "ML"
+    assert mm.scale_ == 1.0
+    assert np.isclose(mm.statistics_["score"], r["ml_fix"]["gcv_ubre"], rtol=1e-6)
+
+    mr_wo = LogisticGAM(k=10, bs="cr", sp=0.6, method="REML").fit(
+        x, y, weights=w, offset=off
+    )
+    assert np.isclose(
+        mr_wo.statistics_["score"], r["reml_wo_fix"]["gcv_ubre"], rtol=1e-6
+    )
+
+
+def test_reml_free_sp_matches_mgcv(r_free_sp_reml_ml_suite):
+    x, y = r_free_sp_reml_ml_suite["x"], r_free_sp_reml_ml_suite["y"]
+    w, off = r_free_sp_reml_ml_suite["w"], r_free_sp_reml_ml_suite["off"]
+    X_m, y_m = r_free_sp_reml_ml_suite["X_multi"], r_free_sp_reml_ml_suite["y_multi"]
+    r = r_free_sp_reml_ml_suite["r"]
+
+    m1 = LogisticGAM(k=10, bs="cr", method="REML").fit(x, y)
+    r1 = r["reml_single"]
+    perm1 = _to_mgcv_order(m1)
+    assert m1.statistics_["method"] == "REML"
+    assert m1.scale_ == 1.0
+    assert np.allclose(m1.statistics_["sp"], [r1["sp"]], rtol=1e-2)
+    assert np.allclose(m1.fitted(), r1["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m1.edf_, r1["edf"], atol=1e-3)
+    assert np.allclose(m1.statistics_["se"][perm1], r1["se"], rtol=1e-3, atol=1e-6)
+    assert np.isclose(m1.aic(), r1["aic"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m1.statistics_["score"], r1["gcv_ubre"], rtol=1e-4, atol=1e-6)
+
+    m_wo = LogisticGAM(k=10, bs="cr", method="REML").fit(x, y, weights=w, offset=off)
+    r_wo = r["reml_wo"]
+    perm_wo = _to_mgcv_order(m_wo)
+    assert np.allclose(m_wo.statistics_["sp"], [r_wo["sp"]], rtol=1e-2)
+    assert np.allclose(m_wo.fitted(), r_wo["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m_wo.edf_, r_wo["edf"], atol=1e-3)
+    assert np.allclose(m_wo.statistics_["se"][perm_wo], r_wo["se"], rtol=1e-3, atol=1e-6)
+    # R binomial()$aic rounds non-integer prior weights via dbinom(round(y*w), round(w), mu);
+    # magli uses exact unrounded deviance / 2 + edf2.
+    assert np.isclose(
+        m_wo.aic(), r_wo["deviance"] + 2.0 * r_wo["edf2"], rtol=1e-4, atol=1e-6
+    )
+
+    mm = GAMCore(
+        "s(0, bs='cr', k=8) + te(1, 2, bs='cr', k=4) + l(3)",
+        family="binomial",
+        method="REML",
+    ).fit(X_m, y_m)
+    rm = r["reml_multi"]
+    perm_m = _to_mgcv_order(mm)
+    assert np.allclose(mm.statistics_["sp"], rm["sp"], rtol=1e-2)
+    assert np.allclose(mm.fitted(), rm["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(mm.edf_, rm["edf"], atol=1e-3)
+    assert np.allclose(mm.statistics_["se"][perm_m], rm["se"], rtol=1e-3, atol=1e-6)
+    assert np.isclose(mm.aic(), rm["aic"], rtol=1e-4, atol=1e-6)
+
+
+def test_ml_free_sp_matches_mgcv(r_free_sp_reml_ml_suite):
+    x, y = r_free_sp_reml_ml_suite["x"], r_free_sp_reml_ml_suite["y"]
+    X_m, y_m = r_free_sp_reml_ml_suite["X_multi"], r_free_sp_reml_ml_suite["y_multi"]
+    r = r_free_sp_reml_ml_suite["r"]
+
+    m1 = LogisticGAM(k=10, bs="cr", method="ML").fit(x, y)
+    r1 = r["ml_single"]
+    perm1 = _to_mgcv_order(m1)
+    assert m1.statistics_["method"] == "ML"
+    assert m1.scale_ == 1.0
+    assert np.allclose(m1.statistics_["sp"], [r1["sp"]], rtol=1e-2)
+    assert np.allclose(m1.fitted(), r1["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m1.edf_, r1["edf"], atol=1e-3)
+    assert np.allclose(m1.statistics_["se"][perm1], r1["se"], rtol=1e-3, atol=1e-6)
+    assert np.isclose(m1.aic(), r1["aic"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(m1.statistics_["score"], r1["gcv_ubre"], rtol=1e-4, atol=1e-6)
+
+    mm = GAMCore(
+        "s(0, bs='cr', k=8) + te(1, 2, bs='cr', k=4) + l(3)",
+        family="binomial",
+        method="ML",
+    ).fit(X_m, y_m)
+    rm = r["ml_multi"]
+    perm_m = _to_mgcv_order(mm)
+    assert np.allclose(mm.statistics_["sp"], rm["sp"], rtol=1e-2)
+    assert np.allclose(mm.fitted(), rm["fitted"], rtol=1e-4, atol=1e-6)
+    assert np.isclose(mm.edf_, rm["edf"], atol=1e-3)
+    assert np.allclose(mm.statistics_["se"][perm_m], rm["se"], rtol=1e-3, atol=1e-6)
+    assert np.isclose(mm.aic(), rm["aic"], rtol=1e-4, atol=1e-6)
+
+
+def test_vc_edf2_sp_vcov_match_mgcv(r_free_sp_reml_ml_suite):
+    x, y = r_free_sp_reml_ml_suite["x"], r_free_sp_reml_ml_suite["y"]
+    w, off = r_free_sp_reml_ml_suite["w"], r_free_sp_reml_ml_suite["off"]
+    X_m, y_m = r_free_sp_reml_ml_suite["X_multi"], r_free_sp_reml_ml_suite["y_multi"]
+    r = r_free_sp_reml_ml_suite["r"]
+
+    for model, ref in [
+        (LogisticGAM(k=10, bs="cr", method="REML").fit(x, y), r["reml_single"]),
+        (LogisticGAM(k=10, bs="cr", method="ML").fit(x, y), r["ml_single"]),
+        (
+            LogisticGAM(k=10, bs="cr", method="REML").fit(x, y, weights=w, offset=off),
+            r["reml_wo"],
+        ),
+        (
+            GAMCore(
+                "s(0, bs='cr', k=8) + te(1, 2, bs='cr', k=4) + l(3)",
+                family="binomial",
+                method="REML",
+            ).fit(X_m, y_m),
+            r["reml_multi"],
+        ),
+        (
+            GAMCore(
+                "s(0, bs='cr', k=8) + te(1, 2, bs='cr', k=4) + l(3)",
+                family="binomial",
+                method="ML",
+            ).fit(X_m, y_m),
+            r["ml_multi"],
+        ),
+    ]:
+        perm = _to_mgcv_order(model)
+        vc = model.vcov(unconditional=True)
+        assert model.statistics_["Vc"] is not None
+        assert np.allclose(vc[np.ix_(perm, perm)], ref["Vc"], rtol=1e-3, atol=1e-5)
+        assert np.isclose(model.statistics_["edof_aic"], ref["edf2"], rtol=1e-3, atol=1e-3)
+        sp_vcov = model.sp_vcov()
+        assert sp_vcov is not None
+        assert np.allclose(sp_vcov, np.atleast_2d(ref["sp_vcov"]), rtol=1e-3, atol=1e-5)
+
+
+def test_reml_stress_quasi_separation_and_extreme_eta():
+    x = np.linspace(-1.0, 1.0, 80)
+    y = (x > 0.0).astype(float)
+    # Quasi-separation: flip two boundary points so MLE is extreme but finite.
+    y[39] = 1.0
+    y[40] = 0.0
+
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        m_quasi = LogisticGAM(k=8, bs="cr", method="REML").fit(x, y)
+    assert np.all(np.isfinite(m_quasi.coef_))
+    assert np.all(np.isfinite(m_quasi.fitted()))
+    assert np.isfinite(m_quasi.deviance())
+    vc_quasi = m_quasi.vcov(unconditional=True)
+    assert np.all(np.isfinite(vc_quasi))
+    if m_quasi.statistics_["Vc"] is not None:
+        assert np.all(np.isfinite(m_quasi.statistics_["Vc"]))
+
+    # Pure separation + extreme offset exercises |eta| cap path.
+    y_sep = (x > 0.0).astype(float)
+    off = 20.0 * x
+    with warnings.catch_warnings(record=True):
+        warnings.simplefilter("always")
+        m_sep = LogisticGAM(k=8, bs="cr", method="REML").fit(x, y_sep, offset=off)
+    assert np.all(np.isfinite(m_sep.coef_))
+    assert np.all(np.isfinite(m_sep.fitted()))
+    assert np.all(np.isfinite(m_sep.vcov(unconditional=True)))

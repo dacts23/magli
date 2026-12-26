@@ -6,13 +6,32 @@ import warnings
 from typing import Any
 
 import numpy as np
+from scipy import linalg
 
 from .._families import Family
 from .._linalg import _qr_compress
 from .._validation import _normalize_wood_method, _validate_scale
-from ._criteria import _setup_penalties, _solve_penalized_system
+from ._criteria import (
+    _ml_range_logdet_and_inv,
+    _overlap_log_det_and_grad,
+    _setup_penalties,
+    _solve_penalized_system,
+)
 from ._inference import _assess_fit_degeneracy, _compute_term_tests
 from ._optimizer import _optimize_wood_rho
+
+
+def _penalty_energy(
+    coef: np.ndarray,
+    pen: dict[str, Any],
+    sp_vals: list[float],
+) -> float:
+    """Evaluate ``coef' S_lambda coef`` via ``pen_sqrt`` factors to avoid cancellation at high sp."""
+    total = 0.0
+    for (s0, s1), sqrt_s, l_val in zip(pen["pen_bounds"], pen["pen_sqrt"], sp_vals):
+        if s1 > s0 and l_val > 0.0 and sqrt_s.shape[0] > 0:
+            total += l_val * float(np.sum((sqrt_s @ coef[s0:s1]) ** 2))
+    return total
 
 
 def _pirls_wood(
@@ -24,6 +43,8 @@ def _pirls_wood(
     family: Family,
     max_iter: int = 100,
     tol: float = 1e-10,
+    pen: dict[str, Any] | None = None,
+    sp_vals: list[float] | None = None,
 ) -> dict[str, Any]:
     """Fit a penalized non-Gaussian Wood GAM via Fisher-scoring PIRLS.
 
@@ -47,7 +68,12 @@ def _pirls_wood(
         eta_new = np.clip(X @ beta + off, -50.0, 50.0)
         mu_new = family.clip_mu(family.link.link_inv(eta_new))
         dev_new = family.deviance(y_arr, mu_new, w_arr)
-        obj_new = 0.5 * dev_new + 0.5 * float(beta @ S_total @ beta)
+        pen_e = (
+            _penalty_energy(beta, pen, sp_vals)
+            if (pen is not None and sp_vals is not None)
+            else float(beta @ S_total @ beta)
+        )
+        obj_new = 0.5 * dev_new + 0.5 * pen_e
         return eta_new, mu_new, dev_new, obj_new
 
     def _factor_at(
@@ -236,6 +262,189 @@ def _ubre_score_and_grad(
     return score, grad
 
 
+def _laplace_reml_score_and_grad(
+    X: np.ndarray,
+    pirls: dict[str, Any],
+    active: np.ndarray,
+    method: str,
+    current_sp: list[float],
+    S_total: np.ndarray,
+    pen: dict[str, Any],
+    family: Family,
+    compute_grad: bool,
+) -> tuple[float, np.ndarray | None]:
+    """Compute Wood (2011) Laplace REML/ML score and optional analytic gradient w.r.t. rho."""
+    n_pens = pen["n_pens"]
+    free_indices = pen["free_indices"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+    rank_S_list = pen["rank_S_list"]
+    log_det_const = pen["log_det_const"]
+    pen_active = pen["active"]
+    overlapping = pen["overlapping"]
+    overlap_groups = pen["overlap_groups"]
+
+    coef = pirls["coef"]
+    H_inv = pirls["H_inv"]
+    XtWX = pirls["XtWX"]
+    Dp = float(pirls["deviance"]) + _penalty_energy(coef, pen, current_sp)
+
+    log_det_S = sum(
+        rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
+        for i in range(n_pens)
+        if pen_active[i] and not overlapping[i]
+    )
+    dlogS_overlap: dict[int, float] = {}
+    for grp, r_dim, proj_subs in overlap_groups:
+        ld_grp, dlogS_grp, _ = _overlap_log_det_and_grad(
+            grp, r_dim, proj_subs, current_sp, compute_grad
+        )
+        log_det_S += ld_grp
+        dlogS_overlap.update(dlogS_grp)
+
+    if method == "ML":
+        log_det_H_ld, H_tr = _ml_range_logdet_and_inv(
+            XtWX + S_total, pen["U_range"], need_inv=compute_grad
+        )
+    else:
+        log_det_H_ld = float(pirls["log_det_H"])
+        H_tr = H_inv if compute_grad else None
+
+    score = 0.5 * Dp + 0.5 * log_det_H_ld - 0.5 * log_det_S
+    if method != "ML":
+        score -= 0.5 * pen["M_p"] * np.log(2.0 * np.pi)
+
+    if not compute_grad:
+        return float(score), None
+
+    grad = np.zeros(len(free_indices), dtype=float)
+    if not free_indices or H_tr is None:
+        return float(score), grad
+
+    # Weight-derivative term uses H_tr (H^{-1} for REML, range-projected inverse for ML).
+    X_H_tr = X @ H_tr
+    h_diag = np.sum(X_H_tr * X, axis=1)
+    dW_deta = _dW_deta_canonical(pirls["W"], pirls["mu"], pirls["eta"], active, family)
+    grad_beta_part = X.T @ (h_diag * dW_deta)
+
+    pen_sqrt = pen["pen_sqrt"]
+    for k_i, idx in enumerate(free_indices):
+        s0, s1 = pen_bounds[idx]
+        lam_j = current_sp[idx]
+        if s1 <= s0 or lam_j <= 0.0:
+            continue
+        sub = pen_sub[idx]
+        sqrt_s = pen_sqrt[idx]
+        b_sub = coef[s0:s1]
+        s_b = sqrt_s @ b_sub
+        dDp = lam_j * float(np.sum(s_b**2))
+        dlogH_direct = lam_j * float(np.sum(H_tr[s0:s1, s0:s1] * sub))
+        dbeta = -(H_inv[:, s0:s1] @ (lam_j * (sqrt_s.T @ s_b)))
+        dlogH_weight = float(grad_beta_part @ dbeta)
+        dlogS = dlogS_overlap[idx] if overlapping[idx] else float(rank_S_list[idx])
+        grad[k_i] = 0.5 * (dDp + dlogH_direct + dlogH_weight - dlogS)
+    return float(score), grad
+
+
+def _laplace_outer_inference(
+    opt_x: np.ndarray,
+    coef: np.ndarray,
+    H_inv: np.ndarray,
+    XtWX: np.ndarray,
+    S_final: np.ndarray,
+    best_sp: list[float],
+    pen: dict[str, Any],
+    edf1_per_coef: np.ndarray,
+    _eval: Any,
+    optimizer_info: dict[str, Any],
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Compute edf2, Vc, and outer Hessian via central FD of the Laplace gradient.
+
+    Duplicates the Vc = Vp + J V_rho J' + Vb.corr assembly from
+    ``wood._inference._edf2_per_coef`` with known scale = 1.0 to keep the
+    Gaussian inference module untouched.
+    """
+    free = pen["free_indices"]
+    bounds = pen["pen_bounds"]
+    subs = pen["pen_sub"]
+    m = len(free)
+    p = len(coef)
+    if m == 0:
+        return None, None
+
+    hess = np.zeros((m, m), dtype=float)
+    step = 1e-4 * np.maximum(1.0, np.abs(opt_x))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for i in range(m):
+            xp = opt_x.copy()
+            xm = opt_x.copy()
+            xp[i] += step[i]
+            xm[i] -= step[i]
+            gp = _eval(xp, compute_grad=True)[1]
+            gm = _eval(xm, compute_grad=True)[1]
+            hess[:, i] = (gp - gm) / (2.0 * step[i])
+    hess = 0.5 * (hess + hess.T)
+    if not np.all(np.isfinite(hess)):
+        return None, None
+
+    optimizer_info["hess"] = hess.copy()
+    d, U = np.linalg.eigh(hess)
+    optimizer_info["hessian_positive_definite"] = bool(np.all(d > 0.0))
+    pos = d > 0.0
+    V_rho = (U[:, pos] / d[pos]) @ U[:, pos].T
+    W_mat = U / np.sqrt(np.where(pos, d, 0.0) + 0.1)
+
+    J = np.zeros((p, m), dtype=float)
+    for k, idx in enumerate(free):
+        s0, s1 = bounds[idx]
+        if s1 > s0:
+            J[:, k] = -H_inv[:, s0:s1] @ (best_sp[idx] * (subs[idx] @ coef[s0:s1]))
+
+    is_pen = np.zeros(p, dtype=bool)
+    for act, (s0, s1) in zip(pen["active"], bounds):
+        if act and s1 > s0:
+            is_pen[s0:s1] = True
+    # Match mgcv:::Vb.corr's [parametric, smooths] column order for Cholesky differentiation.
+    perm = np.concatenate([np.flatnonzero(~is_pen), np.flatnonzero(is_pen)])
+    inv_perm = np.argsort(perm)
+
+    H_c = (XtWX + S_final)[np.ix_(perm, perm)]
+    try:
+        Rc = np.linalg.cholesky(H_c).T
+    except np.linalg.LinAlgError:
+        max_d = float(np.max(np.diag(H_c))) if p > 0 else 0.0
+        jitter = (max_d * 1e-12) if max_d > 0.0 else 1e-12
+        Rc = np.linalg.cholesky(H_c + jitter * np.eye(p)).T
+    Ri = linalg.solve_triangular(Rc, np.eye(p), check_finite=False)
+    dRi = []
+    for idx in free:
+        s0, s1 = bounds[idx]
+        if s1 > s0:
+            Ri_sub = Ri[inv_perm[s0:s1], :]
+            A = Ri_sub.T @ (best_sp[idx] * subs[idx]) @ Ri_sub
+            dRc = (np.triu(A) - 0.5 * np.diag(np.diag(A))) @ Rc
+            dRi.append(-Ri @ dRc @ Ri)
+        else:
+            dRi.append(np.zeros((p, p), dtype=float))
+    Vb_corr = np.zeros((p, p), dtype=float)
+    for col in range(W_mat.shape[1]):
+        a = W_mat[0, col] * dRi[0]
+        for w_k, d_mat in zip(W_mat[1:, col], dRi[1:]):
+            a += w_k * d_mat
+        Vb_corr += a @ a.T
+    Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
+    Vc = H_inv + J @ V_rho @ J.T + Vb_corr
+    if not np.all(np.isfinite(Vc)):
+        return None, None
+    edf2 = np.einsum("ij,ji->i", Vc, XtWX)
+    if not np.all(np.isfinite(edf2)):
+        return None, Vc
+    if edf2.sum() > edf1_per_coef.sum():
+        edf2 = edf1_per_coef
+    return edf2, Vc
+
+
 def _eval_wood_family_criterion(
     rho_vec: np.ndarray,
     X: np.ndarray,
@@ -266,17 +475,21 @@ def _eval_wood_family_criterion(
         current_sp[idx] = float(np.exp(rho_vec[i]))
 
     S_total = _assemble_penalty(pen_bounds, pen_sub, current_sp, p)
-    pirls = _pirls_wood(X, y, w, off, S_total, family)
+    pirls = _pirls_wood(X, y, w, off, S_total, family, pen=pen, sp_vals=current_sp)
     active = w > 0.0
 
     if method in ("GCV", "GCV.CP", "UBRE"):
         score, grad = _ubre_score_and_grad(
             X, pirls, active, n_obs, gamma, current_sp, S_total, pen, family, compute_grad
         )
+    elif method in ("REML", "ML"):
+        score, grad = _laplace_reml_score_and_grad(
+            X, pirls, active, method, current_sp, S_total, pen, family, compute_grad
+        )
     else:
         raise NotImplementedError(
             f"Free smoothing parameter estimation for non-Gaussian Wood GAMs "
-            f"with method='{method}' is not implemented yet; supply fixed sp= values."
+            f"with method='{method}' is not implemented."
         )
 
     if compute_grad:
@@ -342,6 +555,28 @@ def fit_wood_family_engine(
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
 
+    def _eval(
+        rho_vec: np.ndarray,
+        *,
+        compute_details: bool = False,
+        compute_grad: bool = False,
+    ) -> Any:
+        return _eval_wood_family_criterion(
+            rho_vec,
+            X,
+            y_arr,
+            w,
+            off,
+            n_obs,
+            method,
+            gamma,
+            pen,
+            family,
+            compute_details=compute_details,
+            compute_grad=compute_grad,
+        )
+
+    opt_x: np.ndarray | None = None
     opt_updates: dict[str, Any] | None = None
     if len(free_indices) > 0:
         if (
@@ -355,8 +590,9 @@ def fit_wood_family_engine(
             best_sp = list(pen["sp_vals"])
             for idx in free_indices:
                 best_sp[idx] = float(sp_opt[idx])
+            opt_x = np.log(np.array([best_sp[idx] for idx in free_indices], dtype=float))
             opt_message = "smoothing parameters supplied"
-        elif method in ("GCV", "GCV.CP", "UBRE"):
+        elif method in ("GCV", "GCV.CP", "UBRE", "REML", "ML"):
             mu_init = family.init_mu(y_arr, w)
             eta_init = np.clip(family.link.link(mu_init), -50.0, 50.0)
             dmu_init = family.link.dmu_deta(eta_init)
@@ -366,31 +602,10 @@ def fit_wood_family_engine(
             W_init = np.where(active, np.maximum(W_init, np.finfo(float).eps), 0.0)
             XtWX_init = X.T @ (W_init[:, None] * X)
 
-            def _eval(
-                rho_vec: np.ndarray,
-                *,
-                compute_details: bool = False,
-                compute_grad: bool = False,
-            ) -> Any:
-                return _eval_wood_family_criterion(
-                    rho_vec,
-                    X,
-                    y_arr,
-                    w,
-                    off,
-                    n_obs,
-                    method,
-                    gamma,
-                    pen,
-                    family,
-                    compute_details=compute_details,
-                    compute_grad=compute_grad,
-                )
-
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
                 (
-                    _, _, _, _, _, _, _, best_sp, opt_updates, warn_outward,
+                    opt_x, _, _, _, _, _, _, best_sp, opt_updates, warn_outward,
                 ) = _optimize_wood_rho(
                     XtWX_init, pen, free_indices, p, method, _eval, y_energy=1.0
                 )
@@ -405,7 +620,7 @@ def fit_wood_family_engine(
         else:
             raise NotImplementedError(
                 "Free smoothing parameter estimation for non-Gaussian Wood GAMs "
-                f"with method='{method}' is not implemented yet; supply fixed sp= values."
+                f"with method='{method}' is not implemented."
             )
     else:
         best_sp = list(pen["sp_vals"])
@@ -419,7 +634,7 @@ def fit_wood_family_engine(
             if s_norm > 0.0:
                 S_unit[s0:s1, s0:s1] += sub / s_norm
 
-    pirls = _pirls_wood(X, y_arr, w, off, S_final, family)
+    pirls = _pirls_wood(X, y_arr, w, off, S_final, family, pen=pen, sp_vals=best_sp)
     coef = pirls["coef"]
     H_inv = pirls["H_inv"]
     W = pirls["W"]
@@ -461,6 +676,24 @@ def fit_wood_family_engine(
         family.default_scale, R, XtWX + S_final, p, compute_inference, optimizer_info,
     )
 
+    edf2_per_coef: np.ndarray | None = None
+    vc_cov: np.ndarray | None = None
+    if (
+        compute_inference
+        and method in ("REML", "ML")
+        and free_indices
+        and not constant_response
+        and opt_x is not None
+    ):
+        try:
+            edf2_per_coef, vc_cov = _laplace_outer_inference(
+                opt_x, coef, H_inv, XtWX, S_final, best_sp, pen, edf1_per_coef,
+                _eval, optimizer_info,
+            )
+        except (linalg.LinAlgError, ValueError):
+            edf2_per_coef = None
+            vc_cov = None
+
     if compute_inference and coef_slices is not None:
         if constant_response:
             edf_per_term = [float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices]
@@ -488,6 +721,12 @@ def fit_wood_family_engine(
         if n_obs > 0
         else float("nan")
     )
+    if method in ("REML", "ML"):
+        score_out, _ = _laplace_reml_score_and_grad(
+            X, pirls, active, method, best_sp, S_final, pen, family, compute_grad=False
+        )
+    else:
+        score_out = ubre
 
     return {
         "coef": coef,
@@ -497,7 +736,7 @@ def fit_wood_family_engine(
         "scale": float(family.default_scale),
         "Vp": Vp,
         "Ve": Ve,
-        "Vc": None,
+        "Vc": vc_cov,
         "Vp_unscaled": Vp,
         "Ve_unscaled": Ve,
         "se": se,
@@ -507,7 +746,9 @@ def fit_wood_family_engine(
         "edf_per_term": edf_per_term,
         "f_stat_per_term": f_stat_per_term,
         "ref_df_per_term": ref_df_per_term,
-        "edof_aic": total_edf,
+        "edof_aic": float(
+            np.sum(edf2_per_coef if edf2_per_coef is not None else edf_per_coef)
+        ),
         "p_values_per_term": p_values_per_term,
         "rss": deviance,
         "deviance": deviance,
@@ -516,7 +757,7 @@ def fit_wood_family_engine(
         "r_sq_adj": float("nan"),
         "GCV": ubre,
         "UBRE": ubre,
-        "score": ubre,
+        "score": score_out,
         "method": reported_method,
         "scale_estimated": False,
         "log_weights_sum": log_w_sum,
