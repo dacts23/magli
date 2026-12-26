@@ -8,6 +8,7 @@ from scipy.special import expit
 
 import magli.eilers as eilers
 import magli.eilers._solver as solver
+from _mgcv_harness import RSCRIPT_PATH, run_r
 from magli._families import resolve_family
 from magli.eilers import GAMCore, LinGAM
 from magli.eilers._solver import solve_pirls_family
@@ -260,8 +261,8 @@ def test_sklearn_clone_logistic():
     assert not cloned.is_fitted
 
 
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_outlier_offset_matches_r_mgcv():
-    from _mgcv_harness import run_r
     from magli.wood import GAMCore as WoodGAMCore
 
     rng = np.random.default_rng(42)
@@ -302,8 +303,8 @@ def test_outlier_offset_matches_r_mgcv():
             np.testing.assert_allclose(mw.deviance(), ro["dev"], rtol=1e-6, atol=1e-6)
 
 
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_fitted_equals_predict_extreme_offset_vs_r_mgcv():
-    from _mgcv_harness import run_r
     from magli.wood import GAMCore as WoodGAMCore
 
     rng = np.random.default_rng(42)
@@ -345,8 +346,6 @@ def test_eilers_logistic_gam_rejects_non_binomial_family():
 
 
 def test_eilers_gridsearch_weighted_offset_multik_parallel():
-    from _mgcv_harness import run_r
-
     rng = np.random.default_rng(123)
     n = 100
     x = np.linspace(0.0, 1.0, n)
@@ -369,27 +368,28 @@ def test_eilers_gridsearch_weighted_offset_multik_parallel():
     assert m_par._terms[0].n_splines == m_seq._terms[0].n_splines
     assert m_par._terms[0].lam == m_seq._terms[0].lam
 
-    # Check weighted + offset GLM UBRE and deviance parity against R mgcv.
-    r = run_r(
-        """
-        library(mgcv)
-        x <- as.numeric(payload$x); y <- as.numeric(payload$y)
-        w <- as.numeric(payload$w); off <- as.numeric(payload$off)
-        m <- gam(y ~ x + offset(off), family=binomial(), weights=w,
-                 control=list(epsilon=1e-12, maxit=200))
-        cat(toJSON(list(
-          coef=as.numeric(coef(m)),
-          dev=as.numeric(deviance(m)),
-          edf=as.numeric(sum(m$edf)),
-          n=nrow(model.frame(m))
-        ), auto_unbox=TRUE, digits=NA))
-        """,
-        {"x": x, "y": y, "w": w, "off": off},
-    )
-    m_glm = GAMCore("l(0)", family="binomial").fit(x, y, weights=w, offset=off)
-    r_coef = np.array([r["coef"][1], r["coef"][0]])
-    np.testing.assert_allclose(m_glm.coef_, r_coef, rtol=1e-6, atol=1e-6)
-    np.testing.assert_allclose(m_glm.deviance(), r["dev"], rtol=1e-6, atol=1e-6)
-    n_obs = int(np.sum(w > 0.0))
-    expected_ubre = r["dev"] / n_obs - 1.0 + 2.0 * 1.4 * r["edf"] / n_obs
-    np.testing.assert_allclose(m_glm.statistics_["UBRE"], expected_ubre, rtol=1e-6, atol=1e-6)
+    if RSCRIPT_PATH is not None:
+        # Check weighted + offset GLM UBRE and deviance parity against R mgcv.
+        r = run_r(
+            """
+            library(mgcv)
+            x <- as.numeric(payload$x); y <- as.numeric(payload$y)
+            w <- as.numeric(payload$w); off <- as.numeric(payload$off)
+            m <- gam(y ~ x + offset(off), family=binomial(), weights=w,
+                     control=list(epsilon=1e-12, maxit=200))
+            cat(toJSON(list(
+              coef=as.numeric(coef(m)),
+              dev=as.numeric(deviance(m)),
+              edf=as.numeric(sum(m$edf)),
+              n=nrow(model.frame(m))
+            ), auto_unbox=TRUE, digits=NA))
+            """,
+            {"x": x, "y": y, "w": w, "off": off},
+        )
+        m_glm = GAMCore("l(0)", family="binomial").fit(x, y, weights=w, offset=off)
+        r_coef = np.array([r["coef"][1], r["coef"][0]])
+        np.testing.assert_allclose(m_glm.coef_, r_coef, rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(m_glm.deviance(), r["dev"], rtol=1e-6, atol=1e-6)
+        n_obs = int(np.sum(w > 0.0))
+        expected_ubre = r["dev"] / n_obs - 1.0 + 2.0 * 1.4 * r["edf"] / n_obs
+        np.testing.assert_allclose(m_glm.statistics_["UBRE"], expected_ubre, rtol=1e-6, atol=1e-6)

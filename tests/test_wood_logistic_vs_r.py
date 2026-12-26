@@ -7,8 +7,8 @@ import warnings
 import numpy as np
 import pytest
 from scipy.special import expit
-from tests._mgcv_harness import RSCRIPT_PATH, run_r
 
+from _mgcv_harness import RSCRIPT_PATH, run_r
 from magli._families import resolve_family
 from magli.wood import GAMCore, LogisticGAM
 from magli.wood._criteria import _setup_penalties
@@ -838,6 +838,7 @@ def test_wood_logistic_gam_rejects_non_binomial_family():
     assert m.family == "binomial"
 
 
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_wood_vcov_sandwich_matches_mgcv():
     rng = np.random.default_rng(7)
     x = np.linspace(0.0, 1.0, 100)
@@ -908,31 +909,33 @@ def test_wood_lingam_gridsearch_skips_qr_cache_matches_mgcv(monkeypatch):
     gs = LogisticGAM(bs="cr", method="GCV.Cp").gridsearch(
         x, y, lam=[0.1, 1.0, 10.0], n_splines=[6, 8]
     )
-    k_best = gs._terms[0].k
-    sp_best = gs._terms[0].sp[0]
-    r = run_r(
-        """
-        library(mgcv)
-        x <- as.numeric(payload$x); y <- as.numeric(payload$y)
-        k <- as.integer(payload$k); sp <- as.numeric(payload$sp)
-        m <- gam(y ~ s(x, k=k, bs='cr', sp=sp), family=binomial(),
-                 method='GCV.Cp', control=list(epsilon=1e-12, maxit=200))
-        cat(toJSON(list(
-          coef=as.numeric(coef(m)),
-          fitted=as.numeric(fitted(m)),
-          deviance=as.numeric(deviance(m)),
-          ubre=as.numeric(m$gcv.ubre)
-        ), auto_unbox=TRUE, digits=NA))
-        """,
-        {"x": x, "y": y, "k": int(k_best), "sp": float(sp_best)},
-    )
-    perm = _to_mgcv_order(gs)
-    np.testing.assert_allclose(gs.coef_[perm], r["coef"], rtol=1e-7, atol=1e-7)
-    np.testing.assert_allclose(gs.fitted(), r["fitted"], rtol=1e-7, atol=1e-7)
-    np.testing.assert_allclose(gs.deviance(), r["deviance"], rtol=1e-7, atol=1e-7)
-    np.testing.assert_allclose(gs.statistics_["UBRE"], r["ubre"], rtol=1e-7, atol=1e-7)
+    if RSCRIPT_PATH is not None:
+        k_best = gs._terms[0].k
+        sp_best = gs._terms[0].sp[0]
+        r = run_r(
+            """
+            library(mgcv)
+            x <- as.numeric(payload$x); y <- as.numeric(payload$y)
+            k <- as.integer(payload$k); sp <- as.numeric(payload$sp)
+            m <- gam(y ~ s(x, k=k, bs='cr', sp=sp), family=binomial(),
+                     method='GCV.Cp', control=list(epsilon=1e-12, maxit=200))
+            cat(toJSON(list(
+              coef=as.numeric(coef(m)),
+              fitted=as.numeric(fitted(m)),
+              deviance=as.numeric(deviance(m)),
+              ubre=as.numeric(m$gcv.ubre)
+            ), auto_unbox=TRUE, digits=NA))
+            """,
+            {"x": x, "y": y, "k": int(k_best), "sp": float(sp_best)},
+        )
+        perm = _to_mgcv_order(gs)
+        np.testing.assert_allclose(gs.coef_[perm], r["coef"], rtol=1e-7, atol=1e-7)
+        np.testing.assert_allclose(gs.fitted(), r["fitted"], rtol=1e-7, atol=1e-7)
+        np.testing.assert_allclose(gs.deviance(), r["deviance"], rtol=1e-7, atol=1e-7)
+        np.testing.assert_allclose(gs.statistics_["UBRE"], r["ubre"], rtol=1e-7, atol=1e-7)
 
 
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_wood_null_deviance_fit_intercept_false_matches_mgcv():
     rng = np.random.default_rng(42)
     x = np.linspace(0.0, 1.0, 80)

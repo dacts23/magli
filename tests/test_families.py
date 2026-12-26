@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from _mgcv_harness import run_r
+from _mgcv_harness import RSCRIPT_PATH, run_r
 from magli._families import resolve_family
 
 
@@ -30,6 +30,7 @@ def test_logit_link_derivatives_match_finite_differences():
         np.testing.assert_allclose(third, link.d3mu_deta3(eta), rtol=1e-4, atol=1e-6)
 
 
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_binomial_deviance_and_aic_match_r():
     y = np.array([0.0, 1.0, 1.0, 0.0])
     mu = np.array([0.05, 0.3, 0.7, 0.95])
@@ -57,6 +58,7 @@ def test_binomial_deviance_and_aic_match_r():
     )
 
 
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_binomial_loglik_matches_r_glm():
     y = np.array([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
     result = run_r(
@@ -82,6 +84,7 @@ def test_binomial_loglik_matches_r_glm():
     )
 
 
+@pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_null_deviance_with_offset_matches_r():
     y = np.array([0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0])
     off = np.array([-0.4, 0.2, 0.7, -0.1, 0.3, -0.8, 0.5, 0.1])
@@ -141,16 +144,17 @@ def test_deviance_resids_nonnegative_and_matches_r():
     assert np.all(exact >= 0.0)
     assert np.max(exact) == 0.0
 
-    y = np.array([0.0, 1.0, 0.25, 0.75, 0.0, 1.0])
-    mu = np.array([1e-8, 1.0 - 1e-8, 0.25, 0.75, 1e-10, 1.0 - 1e-10])
-    w_mix = np.array([1.0, 2.5, 0.5, 3.0, 0.0, 1.5])
-    r = run_r(
-        """
-        dev <- binomial()$dev.resids(payload$y, payload$mu, payload$w)
-        cat(toJSON(list(dev=dev), auto_unbox=TRUE, digits=16))
-        """,
-        {"y": y, "mu": mu, "w": w_mix},
-    )
-    actual = family.deviance_resids(y, mu, w_mix)
-    assert np.all(actual >= 0.0)
-    np.testing.assert_allclose(actual, r["dev"], rtol=1e-12, atol=1e-12)
+    if RSCRIPT_PATH is not None:
+        y = np.array([0.0, 1.0, 0.25, 0.75, 0.0, 1.0])
+        mu = np.array([1e-8, 1.0 - 1e-8, 0.25, 0.75, 1e-10, 1.0 - 1e-10])
+        w_mix = np.array([1.0, 2.5, 0.5, 3.0, 0.0, 1.5])
+        r = run_r(
+            """
+            dev <- binomial()$dev.resids(payload$y, payload$mu, payload$w)
+            cat(toJSON(list(dev=dev), auto_unbox=TRUE, digits=16))
+            """,
+            {"y": y, "mu": mu, "w": w_mix},
+        )
+        actual = family.deviance_resids(y, mu, w_mix)
+        assert np.all(actual >= 0.0)
+        np.testing.assert_allclose(actual, r["dev"], rtol=1e-12, atol=1e-12)
