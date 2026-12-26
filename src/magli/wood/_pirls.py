@@ -17,7 +17,7 @@ from ._criteria import (
     _setup_penalties,
     _solve_penalized_system,
 )
-from ._inference import _assess_fit_degeneracy, _compute_term_tests
+from ._inference import _assemble_vc_and_edf2, _assess_fit_degeneracy, _compute_term_tests
 from ._optimizer import _optimize_wood_rho
 
 
@@ -63,31 +63,37 @@ def _pirls_wood(
     active = w_arr > 0.0
     eps = np.finfo(float).eps
     eye_p = np.eye(p, dtype=float)
+    canonical = family.link.name == family.canonical_link
 
     def _evaluate(beta: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
-        eta_new = np.clip(X @ beta + off, -50.0, 50.0)
-        mu_new = family.clip_mu(family.link.link_inv(eta_new))
-        dev_new = family.deviance(y_arr, mu_new, w_arr)
+        eta_raw = X @ beta + off
+        eta_eval = np.clip(eta_raw, -50.0, 50.0)
+        mu_new = family.link.link_inv(eta_raw)
+        dev_new = family.deviance_from_eta(y_arr, eta_raw, w_arr)
         pen_e = (
             _penalty_energy(beta, pen, sp_vals)
             if (pen is not None and sp_vals is not None)
             else float(beta @ S_total @ beta)
         )
         obj_new = 0.5 * dev_new + 0.5 * pen_e
-        return eta_new, mu_new, dev_new, obj_new
+        return eta_eval, mu_new, dev_new, obj_new
 
     def _factor_at(
         cur_eta: np.ndarray, cur_mu: np.ndarray, cur_coef: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
         dmu = family.link.dmu_deta(cur_eta)
-        var = family.variance(cur_mu)
-        W_cur = np.zeros_like(cur_mu)
-        np.divide(w_arr * dmu**2, var, out=W_cur, where=var > 0.0)
-        W_cur = np.where(active, np.maximum(W_cur, eps), 0.0)
-        # Avoid dividing (y - mu) by tiny dmu when |eta| approaches the cap.
-        score = np.zeros_like(cur_mu)
-        np.divide(w_arr * dmu * (y_arr - cur_mu), var, out=score, where=var > 0.0)
-        score = np.where(active, score, 0.0)
+        if canonical:
+            W_cur = np.where(active, np.maximum(w_arr * dmu, eps), 0.0)
+            score = np.where(active, w_arr * (y_arr - cur_mu), 0.0)
+        else:
+            mu_clipped = family.clip_mu(cur_mu)
+            var = family.variance(mu_clipped)
+            W_cur = np.zeros_like(cur_mu)
+            np.divide(w_arr * dmu**2, var, out=W_cur, where=var > 0.0)
+            W_cur = np.where(active, np.maximum(W_cur, eps), 0.0)
+            score = np.zeros_like(cur_mu)
+            np.divide(w_arr * dmu * (y_arr - mu_clipped), var, out=score, where=var > 0.0)
+            score = np.where(active, score, 0.0)
         XtWX_cur = X.T @ (W_cur[:, None] * X)
         # Use unclipped X @ cur_coef so Newton step matches the penalized gradient past |eta|=50.
         Xty_cur = XtWX_cur @ cur_coef + X.T @ score
@@ -146,8 +152,9 @@ def _pirls_wood(
             converged = True
             break
 
-    coef, eta, mu, deviance, _ = best_state
+    coef, eta, mu, _, _ = best_state
     W, XtWX, H_inv, log_det_H, _ = _factor_at(eta, mu, coef)
+    deviance = family.deviance(y_arr, mu, w_arr)
     edf = float(np.sum(H_inv * XtWX))
 
     if not converged:
@@ -358,15 +365,10 @@ def _laplace_outer_inference(
     _eval: Any,
     optimizer_info: dict[str, Any],
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
-    """Compute edf2, Vc, and outer Hessian via central FD of the Laplace gradient.
-
-    Duplicates the Vc = Vp + J V_rho J' + Vb.corr assembly from
-    ``wood._inference._edf2_per_coef`` with known scale = 1.0 to keep the
-    Gaussian inference module untouched.
-    """
+    """Compute edf2, Vc, and outer Hessian via central FD of the Laplace gradient."""
     free = pen["free_indices"]
     bounds = pen["pen_bounds"]
-    subs = pen["pen_sub"]
+    pen_sqrt = pen["pen_sqrt"]
     m = len(free)
     p = len(coef)
     if m == 0:
@@ -398,46 +400,15 @@ def _laplace_outer_inference(
     J = np.zeros((p, m), dtype=float)
     for k, idx in enumerate(free):
         s0, s1 = bounds[idx]
-        if s1 > s0:
-            J[:, k] = -H_inv[:, s0:s1] @ (best_sp[idx] * (subs[idx] @ coef[s0:s1]))
+        sqrt_s = pen_sqrt[idx]
+        if s1 > s0 and sqrt_s.shape[0] > 0:
+            J[:, k] = -H_inv[:, s0:s1] @ (best_sp[idx] * (sqrt_s.T @ (sqrt_s @ coef[s0:s1])))
 
-    is_pen = np.zeros(p, dtype=bool)
-    for act, (s0, s1) in zip(pen["active"], bounds):
-        if act and s1 > s0:
-            is_pen[s0:s1] = True
-    # Match mgcv:::Vb.corr's [parametric, smooths] column order for Cholesky differentiation.
-    perm = np.concatenate([np.flatnonzero(~is_pen), np.flatnonzero(is_pen)])
-    inv_perm = np.argsort(perm)
-
-    H_c = (XtWX + S_final)[np.ix_(perm, perm)]
-    try:
-        Rc = np.linalg.cholesky(H_c).T
-    except np.linalg.LinAlgError:
-        max_d = float(np.max(np.diag(H_c))) if p > 0 else 0.0
-        jitter = (max_d * 1e-12) if max_d > 0.0 else 1e-12
-        Rc = np.linalg.cholesky(H_c + jitter * np.eye(p)).T
-    Ri = linalg.solve_triangular(Rc, np.eye(p), check_finite=False)
-    dRi = []
-    for idx in free:
-        s0, s1 = bounds[idx]
-        if s1 > s0:
-            Ri_sub = Ri[inv_perm[s0:s1], :]
-            A = Ri_sub.T @ (best_sp[idx] * subs[idx]) @ Ri_sub
-            dRc = (np.triu(A) - 0.5 * np.diag(np.diag(A))) @ Rc
-            dRi.append(-Ri @ dRc @ Ri)
-        else:
-            dRi.append(np.zeros((p, p), dtype=float))
-    Vb_corr = np.zeros((p, p), dtype=float)
-    for col in range(W_mat.shape[1]):
-        a = W_mat[0, col] * dRi[0]
-        for w_k, d_mat in zip(W_mat[1:, col], dRi[1:]):
-            a += w_k * d_mat
-        Vb_corr += a @ a.T
-    Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
-    Vc = H_inv + J @ V_rho @ J.T + Vb_corr
+    edf2, Vc = _assemble_vc_and_edf2(
+        XtWX, S_final, J, V_rho, W_mat, best_sp, pen, H_inv, 1.0
+    )
     if not np.all(np.isfinite(Vc)):
         return None, None
-    edf2 = np.einsum("ij,ji->i", Vc, XtWX)
     if not np.all(np.isfinite(edf2)):
         return None, Vc
     if edf2.sum() > edf1_per_coef.sum():
@@ -520,6 +491,7 @@ def fit_wood_family_engine(
     _qr_cache: tuple[np.ndarray, np.ndarray, float] | None = None,
     *,
     family: Family,
+    fit_intercept: bool | None = None,
 ) -> dict[str, Any]:
     """Fit a non-Gaussian GAM using Wood (2011) PIRLS (fixed smoothing parameters).
 
@@ -712,8 +684,14 @@ def fit_wood_family_engine(
     else:
         edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = [], [], [], []
 
-    has_intercept = bool(p > 0 and np.all(X[:, -1] == 1.0))
-    null_deviance = family.null_deviance(y_arr, w, off, has_intercept)
+    has_intercept = (
+        bool(fit_intercept)
+        if fit_intercept is not None
+        else bool(p > 0 and np.all(X[:, -1] == 1.0))
+    )
+    # Match mgcv 1.9.4 null.deviance: with an intercept it fits glm(y ~ 1 + offset);
+    # without an intercept mgcv fits the unweighted/weighted mean ignoring offset.
+    null_deviance = family.null_deviance(y_arr, w, off if has_intercept else None, True)
     dev_explained = (
         float(1.0 - deviance / null_deviance) if null_deviance > 0.0 else float("nan")
     )

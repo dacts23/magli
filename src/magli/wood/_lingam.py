@@ -413,7 +413,7 @@ class LinGAM(GAMCore):
                 continue
 
             qr_cache = None
-            if len(lam_list) > 1:
+            if len(lam_list) > 1 and self._fam.is_gaussian_identity:
                 cand_base._compute_coef_slices()
                 qr_cache = _weighted_qr(
                     cand_base._build_model_matrix(x_arr), y_arr - offset_vec, w_arr
@@ -496,5 +496,7 @@ class LogisticGAM(LinGAM):
     """Univariate Wood GAM with a binomial response and logit link."""
 
     def __init__(self, *args, **kwargs) -> None:
+        if "family" in kwargs and kwargs["family"] != "binomial":
+            raise ValueError("LogisticGAM requires family='binomial'")
         kwargs["family"] = "binomial"
         super().__init__(*args, **kwargs)

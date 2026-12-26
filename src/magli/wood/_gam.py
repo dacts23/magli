@@ -260,6 +260,7 @@ class GAMCore(_GAMBase):
             scale=self.scale,
             _qr_cache=_qr_cache,
             family=self._fam,
+            fit_intercept=self.fit_intercept,
         )
 
         self.coef_ = fit_res["coef"]

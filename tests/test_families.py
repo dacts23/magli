@@ -131,3 +131,26 @@ def test_resolve_family_rejects_unimplemented():
     assert family.name == "gaussian"
     assert family.link.name == "identity"
     assert family.is_gaussian_identity
+
+
+def test_deviance_resids_nonnegative_and_matches_r():
+    family = resolve_family("binomial")
+    p = np.linspace(1e-6, 1.0 - 1e-6, 1000)
+    w = np.ones_like(p)
+    exact = family.deviance_resids(p, p, w)
+    assert np.all(exact >= 0.0)
+    assert np.max(exact) == 0.0
+
+    y = np.array([0.0, 1.0, 0.25, 0.75, 0.0, 1.0])
+    mu = np.array([1e-8, 1.0 - 1e-8, 0.25, 0.75, 1e-10, 1.0 - 1e-10])
+    w_mix = np.array([1.0, 2.5, 0.5, 3.0, 0.0, 1.5])
+    r = run_r(
+        """
+        dev <- binomial()$dev.resids(payload$y, payload$mu, payload$w)
+        cat(toJSON(list(dev=dev), auto_unbox=TRUE, digits=16))
+        """,
+        {"y": y, "mu": mu, "w": w_mix},
+    )
+    actual = family.deviance_resids(y, mu, w_mix)
+    assert np.all(actual >= 0.0)
+    np.testing.assert_allclose(actual, r["dev"], rtol=1e-12, atol=1e-12)

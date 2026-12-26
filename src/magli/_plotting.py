@@ -466,7 +466,7 @@ def plot_diagnostics(
     if family is not None and not family.is_gaussian_identity:
         w_eff = np.ones_like(y_arr) if w_arr is None else w_arr
         residuals = np.sign(y_arr - y_fit) * np.sqrt(
-            np.maximum(family.deviance_resids(y_arr, y_fit, w_eff), 0.0)
+            family.deviance_resids(y_arr, y_fit, w_eff)
         )
         lin_pred = model._predict_aligned(x_arr, type="link", offset=off_arr)
         dev_expl = float(model.deviance_explained())

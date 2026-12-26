@@ -181,17 +181,18 @@ def solve_pirls_family(
     eps = np.finfo(float).eps
 
     def evaluate(beta):
-        eta_new = np.clip(X @ beta + off, -50.0, 50.0)
-        mu_new = family.clip_mu(family.link.link_inv(eta_new))
-        dev_new = family.deviance(y, mu_new, w)
+        eta_raw = X @ beta + off
+        eta_eval = np.clip(eta_raw, -50.0, 50.0)
+        mu_new = family.link.link_inv(eta_raw)
+        dev_new = family.deviance_from_eta(y, eta_raw, w)
         objective = 0.5 * dev_new + 0.5 * float(beta @ P @ beta)
-        return eta_new, mu_new, dev_new, objective
+        return eta_eval, mu_new, dev_new, objective
 
     if beta_init is None:
-        mu = family.init_mu(y, w)
-        eta = np.clip(family.link.link(mu), -50.0, 50.0)
+        mu_init = family.init_mu(y, w)
+        eta_init = np.clip(family.link.link(mu_init), -50.0, 50.0)
         active = w > 0.0
-        coef = np.linalg.lstsq(X[active], (eta - off)[active], rcond=None)[0]
+        coef = np.linalg.lstsq(X[active], (eta_init - off)[active], rcond=None)[0]
     else:
         coef = np.asarray(beta_init, dtype=float).copy()
     eta, mu, deviance, objective = evaluate(coef)
@@ -200,19 +201,32 @@ def solve_pirls_family(
     constrained = any(
         isinstance(term, _SplineTerm) and term.has_shape_constraint for term in terms
     )
+    canonical = family.link.name == family.canonical_link
 
-    def _factor_at(cur_eta: np.ndarray, cur_mu: np.ndarray):
+    def _factor_at(cur_eta: np.ndarray, cur_mu: np.ndarray, cur_coef: np.ndarray):
         dmu = family.link.dmu_deta(cur_eta)
-        variance = family.variance(cur_mu)
-        ww = np.zeros_like(cur_mu)
-        np.divide(w * dmu**2, variance, out=ww, where=variance > 0.0)
-        ww = np.maximum(ww, eps)
-        ww[w == 0.0] = 0.0
-        z = (cur_eta - off) + (y - cur_mu) / dmu
+        if canonical:
+            ww = np.where(active, np.maximum(w * dmu, eps), 0.0)
+            score = np.where(active, w * (y - cur_mu), 0.0)
+        else:
+            mu_clipped = family.clip_mu(cur_mu)
+            variance = family.variance(mu_clipped)
+            ww = np.zeros_like(cur_mu)
+            np.divide(w * dmu**2, variance, out=ww, where=variance > 0.0)
+            ww = np.where(active, np.maximum(ww, eps), 0.0)
+            score = np.zeros_like(cur_mu)
+            np.divide(w * dmu * (y - mu_clipped), variance, out=score, where=variance > 0.0)
+            score = np.where(active, score, 0.0)
         sqrt_w = np.sqrt(ww)
-        R_cur, qty_cur, _ = _qr_compress(
-            (X * sqrt_w[:, None])[active], (z * sqrt_w)[active]
+        X_act = X[active]
+        eta_no_off = X_act @ cur_coef
+        y_w = sqrt_w[active] * eta_no_off + np.divide(
+            score[active],
+            sqrt_w[active],
+            out=np.zeros_like(score[active]),
+            where=sqrt_w[active] > 0.0,
         )
+        R_cur, qty_cur, _ = _qr_compress(X_act * sqrt_w[active, None], y_w)
         if constrained:
             weight_scale = float(np.mean(ww[ww > 0.0]))
             coef_cur, U1_cur, B_q_cur, V_inv_cur = _solve_constrained(
@@ -226,14 +240,19 @@ def solve_pirls_family(
             )
         else:
             U1_cur, B_q_cur, V_inv_cur = _pirls_factors(R_cur, P)
-            coef_cur = B_q_cur @ qty_cur
+            # Avoid dividing score by sqrt(eps) when active rows hit the working-weight floor.
+            if np.any(ww[active] <= eps * 10.0):
+                rhs = X_act.T @ (ww[active] * eta_no_off + score[active])
+                coef_cur = V_inv_cur @ rhs
+            else:
+                coef_cur = B_q_cur @ qty_cur
         return ww, R_cur, U1_cur, B_q_cur, V_inv_cur, coef_cur
 
     converged = False
     n_iter = 0
     for _ in range(max_iter):
         n_iter += 1
-        _, _, _, _, _, coef_new = _factor_at(eta, mu)
+        _, _, _, _, _, coef_new = _factor_at(eta, mu, coef)
 
         previous_objective = objective
         stalled = False
@@ -262,7 +281,8 @@ def solve_pirls_family(
             break
 
     # Recompute factors at the final (eta, mu) so returned weights, covariance, and edf match coef.
-    working_weights, R, U1, B_q, V_inv, _ = _factor_at(eta, mu)
+    working_weights, R, U1, B_q, V_inv, _ = _factor_at(eta, mu, coef)
+    deviance = family.deviance(y, mu, w)
 
     if not converged:
         warnings.warn(
@@ -274,7 +294,7 @@ def solve_pirls_family(
 
     return {
         "coef": coef,
-        "mu": mu,
+        "mu": family.clip_mu(mu),
         "eta": eta,
         "deviance": deviance,
         "working_weights": working_weights,

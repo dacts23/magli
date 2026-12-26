@@ -829,3 +829,164 @@ def test_binomial_wood_rejects_scale_override():
 
     model = GAMCore("s(0)", family="binomial", scale=1.0).fit(x, y)
     assert np.all(np.isfinite(model.coef_))
+
+
+def test_wood_logistic_gam_rejects_non_binomial_family():
+    with pytest.raises(ValueError, match="binomial"):
+        LogisticGAM(family="gaussian")
+    m = LogisticGAM(k=8, family="binomial")
+    assert m.family == "binomial"
+
+
+def test_wood_vcov_sandwich_matches_mgcv():
+    rng = np.random.default_rng(7)
+    x = np.linspace(0.0, 1.0, 100)
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(-2.0 * (x - 0.5)))).astype(float)
+    w = np.where(x > 0.5, 10.0, 1.0)
+    wz = w.copy()
+    wz[0] = 0.0
+
+    r = run_r(
+        """
+        library(mgcv)
+        x <- as.numeric(payload$x); y <- as.numeric(payload$y)
+        w <- as.numeric(payload$w); wz <- as.numeric(payload$wz)
+        ctrl <- list(epsilon=1e-12, maxit=200)
+        m1 <- gam(y ~ x, family=binomial(), control=ctrl)
+        m2 <- gam(y ~ x, family=binomial(), weights=w, control=ctrl)
+        m3 <- gam(y ~ x, family=binomial(), weights=wz, control=ctrl)
+        ms <- gam(y ~ s(x, k=8, bs='cr'), family=binomial(),
+                  weights=w, method='REML', control=ctrl)
+        cat(toJSON(list(
+          s1=unname(as.matrix(vcov(m1, sandwich=TRUE))),
+          s1f=unname(as.matrix(vcov(m1, sandwich=TRUE, freq=TRUE))),
+          s2=unname(as.matrix(vcov(m2, sandwich=TRUE))),
+          s2f=unname(as.matrix(vcov(m2, sandwich=TRUE, freq=TRUE))),
+          s3=unname(as.matrix(vcov(m3, sandwich=TRUE))),
+          s3f=unname(as.matrix(vcov(m3, sandwich=TRUE, freq=TRUE))),
+          ss=unname(as.matrix(vcov(ms, sandwich=TRUE))),
+          ssf=unname(as.matrix(vcov(ms, sandwich=TRUE, freq=TRUE)))
+        ), auto_unbox=TRUE, digits=NA))
+        """,
+        {"x": x, "y": y, "w": w, "wz": wz},
+    )
+    cases = [
+        (GAMCore("l(0)", family="binomial").fit(x, y), "s1"),
+        (GAMCore("l(0)", family="binomial").fit(x, y, weights=w), "s2"),
+        (GAMCore("l(0)", family="binomial").fit(x, y, weights=wz), "s3"),
+        (
+            GAMCore("s(0, k=8, bs='cr')", family="binomial", method="REML").fit(
+                x, y, weights=w
+            ),
+            "ss",
+        ),
+    ]
+    for model, key in cases:
+        perm = _to_mgcv_order(model)
+        np.testing.assert_allclose(
+            model.vcov(sandwich=True)[np.ix_(perm, perm)], r[key], rtol=1e-6, atol=1e-9
+        )
+        np.testing.assert_allclose(
+            model.vcov(sandwich=True, freq=True)[np.ix_(perm, perm)],
+            r[key + "f"],
+            rtol=1e-6,
+            atol=1e-9,
+        )
+
+
+def test_wood_lingam_gridsearch_skips_qr_cache_matches_mgcv(monkeypatch):
+    import magli.wood._lingam as wood_lingam
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("_weighted_qr must not be called for non-Gaussian gridsearch")
+
+    monkeypatch.setattr(wood_lingam, "_weighted_qr", _boom)
+
+    rng = np.random.default_rng(17)
+    x = np.linspace(0.0, 1.0, 120)
+    y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x))).astype(float)
+    gs = LogisticGAM(bs="cr", method="GCV.Cp").gridsearch(
+        x, y, lam=[0.1, 1.0, 10.0], n_splines=[6, 8]
+    )
+    k_best = gs._terms[0].k
+    sp_best = gs._terms[0].sp[0]
+    r = run_r(
+        """
+        library(mgcv)
+        x <- as.numeric(payload$x); y <- as.numeric(payload$y)
+        k <- as.integer(payload$k); sp <- as.numeric(payload$sp)
+        m <- gam(y ~ s(x, k=k, bs='cr', sp=sp), family=binomial(),
+                 method='GCV.Cp', control=list(epsilon=1e-12, maxit=200))
+        cat(toJSON(list(
+          coef=as.numeric(coef(m)),
+          fitted=as.numeric(fitted(m)),
+          deviance=as.numeric(deviance(m)),
+          ubre=as.numeric(m$gcv.ubre)
+        ), auto_unbox=TRUE, digits=NA))
+        """,
+        {"x": x, "y": y, "k": int(k_best), "sp": float(sp_best)},
+    )
+    perm = _to_mgcv_order(gs)
+    np.testing.assert_allclose(gs.coef_[perm], r["coef"], rtol=1e-7, atol=1e-7)
+    np.testing.assert_allclose(gs.fitted(), r["fitted"], rtol=1e-7, atol=1e-7)
+    np.testing.assert_allclose(gs.deviance(), r["deviance"], rtol=1e-7, atol=1e-7)
+    np.testing.assert_allclose(gs.statistics_["UBRE"], r["ubre"], rtol=1e-7, atol=1e-7)
+
+
+def test_wood_null_deviance_fit_intercept_false_matches_mgcv():
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 80)
+    off = np.linspace(-0.5, 0.5, 80)
+    y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x) + off)).astype(float)
+    X_ones = np.column_stack([x, np.ones_like(x)])
+
+    r = run_r(
+        """
+        library(mgcv)
+        x <- as.numeric(payload$x); y <- as.numeric(payload$y); off <- as.numeric(payload$off)
+        ones <- rep(1.0, length(x))
+        ctrl <- list(epsilon=1e-12, maxit=200)
+        m_int_off <- gam(y ~ s(x, k=8, bs='cr', sp=1.0) + offset(off), family=binomial(), control=ctrl)
+        m_no_off  <- gam(y ~ s(x, k=8, bs='cr', sp=1.0) - 1 + offset(off), family=binomial(), control=ctrl)
+        m_ones_off <- gam(y ~ s(x, k=8, bs='cr', sp=1.0) + ones - 1 + offset(off), family=binomial(), control=ctrl)
+        m_no_plain <- gam(y ~ s(x, k=8, bs='cr', sp=1.0) - 1, family=binomial(), control=ctrl)
+        cat(toJSON(list(
+          int_off=list(null=as.numeric(m_int_off$null.deviance), dev=as.numeric(deviance(m_int_off))),
+          no_off=list(null=as.numeric(m_no_off$null.deviance), dev=as.numeric(deviance(m_no_off))),
+          ones_off=list(null=as.numeric(m_ones_off$null.deviance), dev=as.numeric(deviance(m_ones_off))),
+          no_plain=list(null=as.numeric(m_no_plain$null.deviance), dev=as.numeric(deviance(m_no_plain)))
+        ), auto_unbox=TRUE, digits=NA))
+        """,
+        {"x": x, "y": y, "off": off},
+    )
+    cases = [
+        (
+            GAMCore("s(0, k=8, bs='cr', sp=1.0)", family="binomial", fit_intercept=True).fit(
+                x, y, offset=off
+            ),
+            r["int_off"],
+        ),
+        (
+            GAMCore("s(0, k=8, bs='cr', sp=1.0)", family="binomial", fit_intercept=False).fit(
+                x, y, offset=off
+            ),
+            r["no_off"],
+        ),
+        (
+            GAMCore(
+                "s(0, k=8, bs='cr', sp=1.0) + l(1)", family="binomial", fit_intercept=False
+            ).fit(X_ones, y, offset=off),
+            r["ones_off"],
+        ),
+        (
+            GAMCore("s(0, k=8, bs='cr', sp=1.0)", family="binomial", fit_intercept=False).fit(
+                x, y
+            ),
+            r["no_plain"],
+        ),
+    ]
+    for model, ref in cases:
+        np.testing.assert_allclose(
+            model.statistics_["null_deviance"], ref["null"], rtol=1e-6, atol=1e-6
+        )
+        np.testing.assert_allclose(model.deviance(), ref["dev"], rtol=1e-6, atol=1e-6)

@@ -93,7 +93,25 @@ class Family:
         mu = self.clip_mu(mu)
         unit = xlogy(y, y) - xlogy(y, mu)
         unit += xlogy(1.0 - y, 1.0 - y) - xlogy(1.0 - y, 1.0 - mu)
-        return 2.0 * w * unit
+        return np.maximum(2.0 * w * unit, 0.0)
+
+    def deviance_from_eta(self, y, eta, weights) -> float:
+        """Compute total deviance directly from raw linear predictor ``eta``."""
+        y = np.asarray(y, dtype=float)
+        eta = np.asarray(eta, dtype=float)
+        w = np.asarray(weights, dtype=float)
+        if self.name == "binomial" and self.link.name == "logit":
+            abs_eta = np.abs(eta)
+            # Overflow-free exact logit deviance avoids clipping plateaus past |eta| ~ 27.6.
+            log1p_term = np.log1p(np.exp(-abs_eta))
+            unit = (
+                xlogy(y, y)
+                + xlogy(1.0 - y, 1.0 - y)
+                + np.where(eta >= 0.0, log1p_term + (1.0 - y) * eta, log1p_term - y * eta)
+            )
+            return float(np.sum(np.maximum(2.0 * w * unit, 0.0)))
+        mu = self.clip_mu(self.link.link_inv(np.clip(eta, -50.0, 50.0)))
+        return self.deviance(y, mu, w)
 
     def deviance(self, y, mu, weights) -> float:
         return float(np.sum(self.deviance_resids(y, mu, weights)))

@@ -320,8 +320,8 @@ class _GAMBase:
         matching ``summary()`` and ``predict()``), ``Ve`` when ``freq=True``,
         stored ``Vc`` when ``unconditional=True`` and available (falling back
         to ``Vp`` like mgcv), and scales by ``dispersion / sig2`` when a known
-        dispersion is supplied. ``sandwich=True`` computes mgcv's Gaussian
-        sandwich estimate using the training model matrix.
+        dispersion is supplied. ``sandwich=True`` computes mgcv's
+        ``gam.sandwich`` estimate using the training model matrix.
         """
         _, st = self._fitted_state()
         if sandwich:
@@ -341,10 +341,34 @@ class _GAMBase:
             sig2 = self._scale_variance()
             if sig2 <= 0.0 and (st.get("zero_scale", False) or np.all(y == mu)):
                 return np.zeros_like(Vp)
+            family = getattr(self, "_fam", None)
             with np.errstate(divide="ignore", invalid="ignore"):
-                # Matches mgcv's Gaussian gam.sandwich, which uses the
-                # unweighted residual score even when prior weights are present.
-                v = (y - mu) / sig2
+                # Matches mgcv:::gam.sandwich verbatim (unweighted residual score
+                # even when prior weights are present).
+                if (
+                    family is not None
+                    and not family.is_gaussian_identity
+                    and family.link.name != family.canonical_link
+                ):
+                    if self._training_x is not None:
+                        eta = np.asarray(
+                            self._predict_aligned(
+                                self._training_x,
+                                type="link",
+                                offset=self._training_explicit_offset,
+                            ),
+                            dtype=float,
+                        )
+                    else:
+                        eta = family.link.link(family.clip_mu(mu))
+                    mu_c = family.clip_mu(mu)
+                    v = (
+                        family.link.dmu_deta(eta)
+                        * (y - mu)
+                        / (sig2 * family.variance(mu_c))
+                    )
+                else:
+                    v = (y - mu) / sig2
                 Vs = (n / df) * (Vp @ (X.T @ ((v**2)[:, None] * X)) @ Vp) + B2
             return np.asarray(Vs, dtype=float)
         vc_unscaled = None

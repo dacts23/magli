@@ -63,7 +63,9 @@ def _fit_family(
     V_inv = result["V_inv"]
     working_weights = result["working_weights"]
     model.coef_ = coef
-    model._training_fitted = np.asarray(mu, dtype=float).copy()
+    model._training_fitted = np.asarray(
+        model._fam.link.link_inv(X @ coef + offset_vec), dtype=float
+    ).copy()
 
     F_mat = B_q @ R
     edof_per_coef = np.diag(F_mat)

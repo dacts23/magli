@@ -258,3 +258,138 @@ def test_sklearn_clone_logistic():
     assert cloned.get_params() == model.get_params()
     assert cloned.family == "binomial"
     assert not cloned.is_fitted
+
+
+def test_outlier_offset_matches_r_mgcv():
+    from _mgcv_harness import run_r
+    from magli.wood import GAMCore as WoodGAMCore
+
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 80)
+    y = rng.binomial(1, 1.0 / (1.0 + np.exp(-2.0 * np.sin(2.0 * np.pi * x)))).astype(float)
+    r = run_r(
+        """
+        library(mgcv)
+        x <- as.numeric(payload$x)
+        y <- as.numeric(payload$y)
+        out <- list()
+        for (ov in c(20.0, 35.0, 55.0)) {
+          off <- rep(0.0, length(x)); off[1] <- ov
+          yo <- y; yo[1] <- 0.0
+          mo <- gam(yo ~ x + offset(off), family=binomial(),
+                    control=list(epsilon=1e-12, maxit=200))
+          out[[as.character(ov)]] <- list(
+            coef=as.numeric(coef(mo)), dev=as.numeric(deviance(mo))
+          )
+        }
+        cat(toJSON(out, auto_unbox=TRUE, digits=NA))
+        """,
+        {"x": x, "y": y},
+    )
+    for ov in [20.0, 35.0, 55.0]:
+        off = np.zeros_like(x)
+        off[0] = ov
+        yo = y.copy()
+        yo[0] = 0.0
+        me = GAMCore("l(0)", family="binomial").fit(x, yo, offset=off)
+        mw = WoodGAMCore("l(0)", family="binomial").fit(x, yo, offset=off)
+        ro = r[str(int(ov))]
+        r_coef = np.array([ro["coef"][1], ro["coef"][0]])
+        np.testing.assert_allclose(me.coef_, r_coef, rtol=1e-5, atol=1e-6)
+        np.testing.assert_allclose(mw.coef_, r_coef, rtol=1e-5, atol=1e-6)
+        if ov == 20.0:
+            np.testing.assert_allclose(me.deviance(), ro["dev"], rtol=1e-6, atol=1e-6)
+            np.testing.assert_allclose(mw.deviance(), ro["dev"], rtol=1e-6, atol=1e-6)
+
+
+def test_fitted_equals_predict_extreme_offset_vs_r_mgcv():
+    from _mgcv_harness import run_r
+    from magli.wood import GAMCore as WoodGAMCore
+
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 60)
+    y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x))).astype(float)
+    r = run_r(
+        """
+        library(mgcv)
+        x <- as.numeric(payload$x)
+        y <- as.numeric(payload$y)
+        out <- list()
+        for (ov in c(20.0, 45.0)) {
+          off <- rep(ov, length(x))
+          mo <- gam(y ~ x + offset(off), family=binomial(),
+                    control=list(epsilon=1e-12, maxit=200))
+          out[[as.character(ov)]] <- list(fitted=as.numeric(fitted(mo)))
+        }
+        cat(toJSON(out, auto_unbox=TRUE, digits=NA))
+        """,
+        {"x": x, "y": y},
+    )
+    for ov in [20.0, 45.0]:
+        off = np.full_like(x, ov)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            me = GAMCore("l(0)", family="binomial").fit(x, y, offset=off)
+            mw = WoodGAMCore("l(0)", family="binomial").fit(x, y, offset=off)
+        np.testing.assert_array_equal(me.fitted(), me.predict(x, offset=off))
+        np.testing.assert_array_equal(mw.fitted(), mw.predict(x, offset=off))
+        np.testing.assert_allclose(me.fitted(), r[str(int(ov))]["fitted"], rtol=1e-6, atol=1e-6)
+        np.testing.assert_allclose(mw.fitted(), r[str(int(ov))]["fitted"], rtol=1e-6, atol=1e-6)
+
+
+def test_eilers_logistic_gam_rejects_non_binomial_family():
+    with pytest.raises(ValueError, match="binomial"):
+        eilers.LogisticGAM(family="gaussian")
+    m = eilers.LogisticGAM(n_splines=8, family="binomial")
+    assert m.family == "binomial"
+
+
+def test_eilers_gridsearch_weighted_offset_multik_parallel():
+    from _mgcv_harness import run_r
+
+    rng = np.random.default_rng(123)
+    n = 100
+    x = np.linspace(0.0, 1.0, n)
+    off = 0.4 * np.cos(2.0 * np.pi * x)
+    eta = 1.8 * np.sin(2.0 * np.pi * x) + off
+    y = rng.binomial(1, expit(eta)).astype(float)
+    w = rng.uniform(0.5, 2.0, n)
+    w[[3, 41]] = 0.0
+
+    m_seq = eilers.LogisticGAM().gridsearch(
+        x, y, lam=[0.1, 1.0, 10.0], n_splines=[6, 8], weights=w, offset=off, n_jobs=1
+    )
+    m_par = eilers.LogisticGAM().gridsearch(
+        x, y, lam=[0.1, 1.0, 10.0], n_splines=[6, 8], weights=w, offset=off, n_jobs=2
+    )
+    np.testing.assert_allclose(m_par.coef_, m_seq.coef_, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        m_par.statistics_["UBRE"], m_seq.statistics_["UBRE"], rtol=1e-12, atol=1e-12
+    )
+    assert m_par._terms[0].n_splines == m_seq._terms[0].n_splines
+    assert m_par._terms[0].lam == m_seq._terms[0].lam
+
+    # Check weighted + offset GLM UBRE and deviance parity against R mgcv.
+    r = run_r(
+        """
+        library(mgcv)
+        x <- as.numeric(payload$x); y <- as.numeric(payload$y)
+        w <- as.numeric(payload$w); off <- as.numeric(payload$off)
+        m <- gam(y ~ x + offset(off), family=binomial(), weights=w,
+                 control=list(epsilon=1e-12, maxit=200))
+        cat(toJSON(list(
+          coef=as.numeric(coef(m)),
+          dev=as.numeric(deviance(m)),
+          edf=as.numeric(sum(m$edf)),
+          n=nrow(model.frame(m))
+        ), auto_unbox=TRUE, digits=NA))
+        """,
+        {"x": x, "y": y, "w": w, "off": off},
+    )
+    m_glm = GAMCore("l(0)", family="binomial").fit(x, y, weights=w, offset=off)
+    r_coef = np.array([r["coef"][1], r["coef"][0]])
+    np.testing.assert_allclose(m_glm.coef_, r_coef, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(m_glm.deviance(), r["dev"], rtol=1e-6, atol=1e-6)
+    n_obs = int(np.sum(w > 0.0))
+    expected_ubre = r["dev"] / n_obs - 1.0 + 2.0 * 1.4 * r["edf"] / n_obs
+    np.testing.assert_allclose(m_glm.statistics_["UBRE"], expected_ubre, rtol=1e-6, atol=1e-6)

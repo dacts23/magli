@@ -13,6 +13,61 @@ from ._criteria import _ml_range_logdet_and_inv, _overlap_log_det_and_grad
 from ._tests import wood_re_test, wood_test_stat
 
 
+def _assemble_vc_and_edf2(
+    XtWX: np.ndarray,
+    S_total: np.ndarray,
+    J: np.ndarray,
+    V_rho: np.ndarray,
+    W_mat: np.ndarray,
+    sp: list[float],
+    pen: dict[str, Any],
+    Vp: np.ndarray,
+    vc_scale: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Assemble ``Vc = Vp + J V_rho J' + vc_scale * Vb.corr`` and ``edf2``."""
+    p = XtWX.shape[0]
+    free = pen["free_indices"]
+    bounds = pen["pen_bounds"]
+    subs = pen["pen_sub"]
+
+    is_pen = np.zeros(p, dtype=bool)
+    for act, (s0, s1) in zip(pen["active"], bounds):
+        if act and s1 > s0:
+            is_pen[s0:s1] = True
+    # Match mgcv:::Vb.corr's [parametric, smooths] column order for Cholesky factor differentiation.
+    perm = np.concatenate([np.flatnonzero(~is_pen), np.flatnonzero(is_pen)])
+    inv_perm = np.argsort(perm)
+
+    H_c = (XtWX + S_total)[np.ix_(perm, perm)]
+    try:
+        Rc = np.linalg.cholesky(H_c).T
+    except np.linalg.LinAlgError:
+        max_d = float(np.max(np.diag(H_c))) if p > 0 else 0.0
+        jitter = (max_d * 1e-12) if max_d > 0.0 else 1e-12
+        Rc = np.linalg.cholesky(H_c + jitter * np.eye(p)).T
+    Ri = linalg.solve_triangular(Rc, np.eye(p), check_finite=False)
+    dRi = []
+    for idx in free:
+        s0, s1 = bounds[idx]
+        if s1 > s0:
+            Ri_sub = Ri[inv_perm[s0:s1], :]
+            A = Ri_sub.T @ (sp[idx] * subs[idx]) @ Ri_sub
+            dRc = (np.triu(A) - 0.5 * np.diag(np.diag(A))) @ Rc
+            dRi.append(-Ri @ dRc @ Ri)
+        else:
+            dRi.append(np.zeros((p, p), dtype=float))
+    Vb_corr = np.zeros((p, p), dtype=float)
+    for col in range(W_mat.shape[1]):
+        a = W_mat[0, col] * dRi[0]
+        for w_k, d_mat in zip(W_mat[1:, col], dRi[1:]):
+            a += w_k * d_mat
+        Vb_corr += a @ a.T
+    Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
+    Vc = Vp + J @ V_rho @ J.T + vc_scale * Vb_corr
+    edf2 = np.einsum("ij,ji->i", Vc, XtWX) / vc_scale
+    return edf2, Vc
+
+
 def _edf2_per_coef(
     H_inv: np.ndarray,
     coef: np.ndarray,
@@ -91,38 +146,9 @@ def _edf2_per_coef(
     V_rho = (U[:m, pos] / d[pos]) @ U[:m, pos].T
     W = U[:m] / np.sqrt(np.where(pos, d, 0.0) + 0.1)
 
-    is_pen = np.zeros(p, dtype=bool)
-    for act, (s0, s1) in zip(pen["active"], bounds):
-        if act and s1 > s0:
-            is_pen[s0:s1] = True
-    # Match mgcv:::Vb.corr's [parametric, smooths] column order for Cholesky factor differentiation.
-    perm = np.concatenate([np.flatnonzero(~is_pen), np.flatnonzero(is_pen)])
-    inv_perm = np.argsort(perm)
-
-    H_c = (RtR + S_total)[np.ix_(perm, perm)]
-    try:
-        Rc = np.linalg.cholesky(H_c).T
-    except np.linalg.LinAlgError:
-        max_d = float(np.max(np.diag(H_c))) if p > 0 else 0.0
-        jitter = (max_d * 1e-12) if max_d > 0.0 else 1e-12
-        Rc = np.linalg.cholesky(H_c + jitter * np.eye(p)).T
-    Ri = linalg.solve_triangular(Rc, np.eye(p), check_finite=False)
-    dRi = []
-    for idx in free:
-        s0, s1 = bounds[idx]
-        Ri_sub = Ri[inv_perm[s0:s1], :]
-        A = Ri_sub.T @ (sp[idx] * subs[idx]) @ Ri_sub
-        dRc = (np.triu(A) - 0.5 * np.diag(np.diag(A))) @ Rc
-        dRi.append(-Ri @ dRc @ Ri)
-    Vb_corr = np.zeros((p, p), dtype=float)
-    for col in range(W.shape[1]):
-        a = W[0, col] * dRi[0]
-        for w, d_mat in zip(W[1:, col], dRi[1:]):
-            a += w * d_mat
-        Vb_corr += a @ a.T
-    Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
-    Vc = Vp + J @ V_rho @ J.T + vc_scale * Vb_corr
-    edf2 = np.einsum("ij,ji->i", Vc, RtR) / vc_scale
+    edf2, Vc = _assemble_vc_and_edf2(
+        RtR, S_total, J, V_rho, W, sp, pen, Vp, vc_scale
+    )
     if return_hess:
         return edf2, Vc, H5
     if return_vc:
