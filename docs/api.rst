@@ -142,6 +142,27 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    and a summary note; exact non-constant fits report zero scale while keeping
    term significance; saturated models (``n <= edof``) report NaN term tests and
    scale with a summary note while retaining finite information criteria.
+   Family and link support: ``GAMCore`` and ``LinGAM`` on both backends accept
+   ``family='gaussian'`` (default) or ``family='binomial'`` (binary 0/1
+   responses, optional prior weights) and ``link=None`` (defaults to
+   ``'identity'`` for Gaussian and ``'logit'`` for binomial); both backends
+   also export ``LogisticGAM``. Other families/links (probit/cloglog,
+   two-column ``(successes, failures)``, Poisson, Gamma, InverseGaussian) raise
+   ``ValueError``. For binomial models: ``predict(x)`` /
+   ``predict(x, type='response')`` returns probabilities in ``(0, 1)`` (unlike
+   ``pygam.LogisticGAM.predict``, which returns class labels; use
+   ``type='link'`` for log-odds); ``confidence_intervals()`` are computed on
+   the link scale and mapped through ``link_inv``; ``prediction_intervals()``
+   raises ``NotImplementedError``; Eilers ``gridsearch()`` and Wood
+   ``method='GCV.Cp'`` select smoothing by UBRE (matching ``mgcv``, shifted by
+   constant ``-scale`` relative to ``pygam``, and using positive-weight count
+   ``n_obs`` in the denominator when ``weights=0`` rows exist — same optimum as
+   ``mgcv``); Wood ``method='REML'``/``'ML'`` uses Laplace REML/ML (currently
+   with ``gamma=1.0``); Bernoulli log-likelihood and deviance use exact
+   unrounded fractional weights (unlike R ``glm``'s ``dbinom`` rounding); and
+   separation triggers step-halving, an ``|eta| <= 50`` cap, a
+   ``RuntimeWarning``, and ``success=False`` rather than ``NaN`` coefficients
+   or a hang.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 
@@ -171,8 +192,8 @@ Includes categorical variables with reference-level dummy coding.
 
 .. rubric:: 6. Additive Offsets: ``offset(feature)``
 
-Adds numeric column ``feature`` directly to the Gaussian identity linear
-predictor with no coefficients or penalty. An explicit ``offset=`` vector may
+Adds numeric column ``feature`` directly to the linear predictor with no
+coefficients or penalty. An explicit ``offset=`` vector may
 also be passed to ``fit()``, ``gridsearch()``, ``predict()``, ``fitted()``,
 intervals, ``check()``, and ``plot_diagnostics()``; formula ``offset(j)`` is
 evaluated automatically on response/link predictions, while an explicit
@@ -207,6 +228,7 @@ null-space constraint absorption, and continuous REML / GCV smoothing optimizati
    :nosignatures:
 
    wood.LinGAM
+   wood.LogisticGAM
    wood.GAMCore
 
 Eilers-Marx Engine (:mod:`magli.eilers`)
@@ -220,4 +242,5 @@ following Eilers & Marx (1996).
    :nosignatures:
 
    eilers.LinGAM
+   eilers.LogisticGAM
    eilers.GAMCore

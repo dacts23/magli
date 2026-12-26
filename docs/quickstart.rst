@@ -56,19 +56,26 @@ Running the tutorial notebooks needs the Jupyter stack (``pip install -e .[noteb
 Scope and Known Differences
 ---------------------------
 
-magli fits **Gaussian identity-link** models with observation weights and
-additive offsets (``offset(i)`` / ``offset=``); non-Gaussian families/links,
-``P-REML``/``P-ML``/``GACV.Cp``/``NCV``, factor ``by``, ``t2()``, multivariate
-``tp``/``ts``, and ``bam``/``gamm`` are not implemented.  Wood models default
-to ``method='REML'`` whereas R ``mgcv::gam`` defaults to ``GCV.Cp``;
-``'REML'``, ``'ML'``, ``'GCV.Cp'``, and the ``'GCV'`` alias (normalized to
-``'GCV.CP'``) are accepted case-insensitively.  Passing a known positive
-residual variance ``scale=`` switches ``GCV.Cp`` to ``UBRE`` (matching R
-``mgcv``).  Intentional divergences (zero weights, no-intercept smooth
-constraints, no-intercept offset ``null_deviance``, ``cs`` canonical
-orientation, ``tp`` >2000 deterministic knots, ``sp=0``/``fx=True``, optimizer
-plateaus, near-collinearity, and small-tail p-values) are summarized in the
-README and API notes.
+magli fits **Gaussian identity-link** and **binomial logit-link** (binary 0/1)
+models with observation weights and additive offsets (``offset(i)`` /
+``offset=``).  Other non-Gaussian families/links (probit/cloglog, two-column
+``(successes, failures)``, Poisson, Gamma, InverseGaussian), ``P-REML``/``P-ML``/
+``GACV.Cp``/``NCV``, factor ``by``, ``t2()``, multivariate ``tp``/``ts``, and
+``bam``/``gamm`` are not implemented and raise clear ``ValueError`` errors where
+applicable.  Wood models default to ``method='REML'`` whereas R ``mgcv::gam``
+defaults to ``GCV.Cp``; ``'REML'``, ``'ML'``, ``'GCV.Cp'``, and the ``'GCV'``
+alias (normalized to ``'GCV.CP'``) are accepted case-insensitively.  Passing a
+known positive residual variance ``scale=`` switches ``GCV.Cp`` to ``UBRE``
+(matching R ``mgcv``); for binomial models, Wood ``REML``/``ML`` currently uses
+``gamma=1.0``.  Intentional divergences (binomial ``predict()`` returning
+probabilities instead of ``pygam`` class labels, non-Gaussian
+``prediction_intervals()`` raising ``NotImplementedError``, UBRE constant shift
+vs ``pygam`` and ``n_obs`` denominator vs ``mgcv``, exact unrounded fractional
+binomial weights, separation ``|eta| <= 50`` cap with ``RuntimeWarning`` and
+``success=False``, zero weights, no-intercept smooth constraints, no-intercept
+offset ``null_deviance``, ``cs`` canonical orientation, ``tp`` >2000
+deterministic knots, ``sp=0``/``fx=True``, optimizer plateaus, near-collinearity,
+and small-tail p-values) are summarized in the README and API notes.
 
 
 Explicit Engine Modules
@@ -149,6 +156,42 @@ Observation weights (precision weights or down-weighted outliers, supported by b
    model.fit(x, y, weights=w)
 
 
+3. Logistic GAM (Binary 0/1, Logit Link)
+----------------------------------------
+
+Both backends support ``family='binomial'`` (default ``link='logit'``) via
+``LogisticGAM``, ``LinGAM(..., family='binomial')``, and
+``GAMCore(..., family='binomial')``:
+
+.. code-block:: python
+
+   import numpy as np
+   from scipy.special import expit
+   import magli.eilers
+   import magli.wood
+
+   rng = np.random.default_rng(42)
+   x = np.linspace(0.0, 1.0, 200)
+   y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x))).astype(float)
+
+   # Eilers & Marx: gridsearch selects smoothing parameter by UBRE
+   eilers_model = magli.eilers.LogisticGAM(n_splines=10).gridsearch(x, y)
+   probs = eilers_model.predict(x)          # probabilities in (0, 1)
+   log_odds = eilers_model.predict(x, type="link")
+   print(eilers_model.summary())
+
+   # Wood: Laplace REML by default (also method='ML' or 'GCV.Cp')
+   wood_model = magli.wood.GAMCore("s(0)", family="binomial").fit(x, y)
+   probs_wood = wood_model.predict(x)
+   print(wood_model.summary())
+
+``predict(x)`` returns probabilities in ``(0, 1)`` (unlike
+``pygam.LogisticGAM.predict``, which returns class labels).  Use
+``type='link'`` for log-odds.  ``confidence_intervals()`` are computed on the
+link scale and mapped through ``link_inv``; ``prediction_intervals()`` raises
+``NotImplementedError`` for non-Gaussian families.
+
+
 Formula syntax
 --------------
 
@@ -210,15 +253,19 @@ with zero extra required dependencies, so they work directly with ``clone()``,
 ``l(i)``: linear term
    Unpenalised by default; ``lam`` adds a ridge penalty (eilers backend).
 
-``offset(i)``: additive offset (Gaussian identity)
+``offset(i)``: additive offset
    Adds numeric column ``i`` directly to the linear predictor with no
    coefficients or penalty.  An explicit ``offset=`` vector may also be passed
    to ``fit()``, ``gridsearch()``, ``predict()``, ``fitted()``,
    ``confidence_intervals()``, ``prediction_intervals()``, ``check()``, and
    ``plot_diagnostics()``; if both are given, they are summed.
 
+Model-level options in ``GAMCore`` and ``LinGAM`` (both backends):
+   * ``family='gaussian' | 'binomial'`` (default ``'gaussian'``): response distribution. Only ``'gaussian'`` and ``'binomial'`` (binary 0/1) are supported so far; other families raise ``ValueError``.
+   * ``link=None``: link function (defaults to ``'identity'`` for Gaussian and ``'logit'`` for binomial; other links raise ``ValueError``).
+
 Model-level options in ``GAMCore`` (wood backend):
-   * ``method='REML' | 'ML' | 'GCV.Cp' | 'GCV'``: smoothing selection criterion (default ``'REML'``).
+   * ``method='REML' | 'ML' | 'GCV.Cp' | 'GCV'``: smoothing selection criterion (default ``'REML'``; Laplace ``REML``/``ML`` for binomial currently uses ``gamma=1.0``).
    * ``scale=<float>``: optional known positive residual variance. Switches ``GCV.Cp`` to ``UBRE``, fixes the variance in ``REML``/``ML`` (and removes the log-scale block from ``sp_vcov()``), switches summary tables to ``z``/``Chi.sq`` inference, and omits the ``+1`` scale parameter from AIC/BIC.
    * ``select=True``: adds mgcv-style null-space shrinkage penalties (``H = U0 U0^T``) to smooth terms so unneeded terms can shrink toward zero; it does not substitute shrinkage bases. Fixed positive scalar ``sp`` with ``select=True`` raises; use per-penalty vectors (length 2 for ``s``, ``d+1`` for ``te``/``ti``) or ``sp=0``/``fx=True``.
    * ``predict(X, type='terms', se_fit=True)``: returns per-term component fits (and standard errors as the second tuple element) ordered like mgcv (parametric terms first, then smooths). The returned arrays carry ``.names``, ``.columns``, and ``.constant``; ``coef_`` remains in formula-term order with the intercept last.

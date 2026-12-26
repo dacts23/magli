@@ -227,3 +227,26 @@ def test_plot_diagnostics_binomial_uses_link_and_deviance_residuals():
         assert "R^2" not in title4
     finally:
         plt.close(fig)
+
+
+def test_readme_logistic_gam_smoke():
+    import magli.eilers
+    import magli.wood
+
+    rng = np.random.default_rng(42)
+    x = np.linspace(0.0, 1.0, 200)
+    y = rng.binomial(1, expit(2.0 * np.sin(2.0 * np.pi * x))).astype(float)
+
+    eilers_model = magli.eilers.LogisticGAM(n_splines=10).gridsearch(x, y)
+    p_eilers = eilers_model.predict(x)
+    assert p_eilers.shape == y.shape
+    assert np.all((p_eilers > 0.0) & (p_eilers < 1.0))
+    eilers_summary = eilers_model.summary()
+    assert isinstance(eilers_summary, str) and "binomial" in eilers_summary
+
+    wood_model = magli.wood.GAMCore("s(0)", family="binomial").fit(x, y)
+    p_wood = wood_model.predict(x)
+    assert p_wood.shape == y.shape
+    assert np.all((p_wood > 0.0) & (p_wood < 1.0))
+    wood_summary = wood_model.summary()
+    assert isinstance(wood_summary, str) and "binomial" in wood_summary
