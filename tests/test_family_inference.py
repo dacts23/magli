@@ -7,6 +7,7 @@ from scipy.special import expit
 
 from _mgcv_harness import RSCRIPT_PATH, run_r
 from magli._diagnostics import check_basis_dim
+from magli._plotting import plot_diagnostics
 from magli.eilers import GAMCore, LogisticGAM
 
 
@@ -100,7 +101,10 @@ def test_influence_and_cooks_match_r_glm():
     result = run_r(
         """
         d <- data.frame(x=payload$x, y=payload$y, w=payload$w)
-        fit <- glm(y ~ x, family=binomial(), data=d, weights=w)
+        fit <- glm(
+          y ~ x, family=binomial(), data=d, weights=w,
+          control=glm.control(epsilon=1e-12)
+        )
         cat(toJSON(list(
           hat=as.numeric(influence(fit)$hat),
           cooks=as.numeric(cooks.distance(fit))
@@ -110,12 +114,8 @@ def test_influence_and_cooks_match_r_glm():
     )
     model = GAMCore("l(0)", family="binomial").fit(x, y, weights=weights)
 
-    # solve_pirls_family stores penultimate-iterate working_weights under objective tol=1e-10
-    # (~7e-6 max relative drift vs converged R glm, ~3e-7 max absolute drift).
-    np.testing.assert_allclose(model.influence(), result["hat"], rtol=1e-6, atol=1e-6)
-    np.testing.assert_allclose(
-        model.cooks_distance(), result["cooks"], rtol=1e-6, atol=1e-6
-    )
+    np.testing.assert_allclose(model.influence(), result["hat"], rtol=1e-6)
+    np.testing.assert_allclose(model.cooks_distance(), result["cooks"], rtol=1e-6)
 
 
 def test_anova_defaults_to_chisq_for_binomial():
@@ -140,7 +140,10 @@ def test_deviance_explained_and_null_deviance_match_r_glm():
     result = run_r(
         """
         d <- data.frame(x=payload$x, y=payload$y, w=payload$w)
-        fit <- glm(y ~ x, family=binomial(), data=d, weights=w)
+        fit <- glm(
+          y ~ x, family=binomial(), data=d, weights=w,
+          control=glm.control(epsilon=1e-12)
+        )
         cat(toJSON(list(
           null_deviance=as.numeric(fit$null.deviance),
           deviance=as.numeric(fit$deviance)
@@ -175,3 +178,52 @@ def test_check_basis_dim_uses_deviance_residuals_for_binomial():
 
     chk = check_basis_dim(model, x, y, n_rep=20, seed=0)
     np.testing.assert_allclose(chk["k_index"][0], k_dev, rtol=1e-12)
+
+
+def test_zero_weight_rows_influence_cooks_and_check():
+    x, y = _make_smooth_data()
+    weights = np.ones_like(y)
+    zero_rows = np.array([15, 67, 134])
+    weights[zero_rows] = 0.0
+    active = weights > 0.0
+
+    full = GAMCore("s(0, n_splines=10, lam=0.6)", family="binomial").fit(
+        x, y, weights=weights
+    )
+    reduced = GAMCore("s(0, n_splines=10, lam=0.6)", family="binomial").fit(
+        x[active], y[active], weights=weights[active]
+    )
+
+    hat = full.influence()
+    np.testing.assert_array_equal(hat[zero_rows], np.zeros(len(zero_rows)))
+    np.testing.assert_allclose(hat[active], reduced.influence(), rtol=1e-10, atol=1e-10)
+
+    cooks = full.cooks_distance()
+    assert np.all(np.isfinite(cooks))
+    np.testing.assert_array_equal(cooks[zero_rows], np.zeros(len(zero_rows)))
+
+    chk = check_basis_dim(full, x, y, weights=weights, n_rep=20, seed=0)
+    assert np.isfinite(chk["k_index"][0])
+
+
+def test_plot_diagnostics_binomial_uses_link_and_deviance_residuals():
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg", force=True)
+    import matplotlib.pyplot as plt
+
+    x, y = _make_smooth_data()
+    model = LogisticGAM(n_splines=10, lam=0.6).fit(x, y)
+    fig, axes = plot_diagnostics(model, x, y)
+    try:
+        offsets = axes[1].collections[0].get_offsets()
+        np.testing.assert_allclose(
+            offsets[:, 0], model.predict(x, type="link"), rtol=1e-12, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            offsets[:, 1], model.residuals("deviance"), rtol=1e-12, atol=1e-12
+        )
+        title4 = axes[3].get_title()
+        assert "Dev. expl." in title4
+        assert "R^2" not in title4
+    finally:
+        plt.close(fig)

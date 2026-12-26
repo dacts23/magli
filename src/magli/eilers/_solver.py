@@ -196,29 +196,28 @@ def solve_pirls_family(
         coef = np.asarray(beta_init, dtype=float).copy()
     eta, mu, deviance, objective = evaluate(coef)
 
-    converged = False
-    n_iter = 0
-    for _ in range(max_iter):
-        n_iter += 1
-        dmu = family.link.dmu_deta(eta)
-        variance = family.variance(mu)
-        working_weights = np.zeros_like(mu)
-        np.divide(w * dmu**2, variance, out=working_weights, where=variance > 0.0)
-        working_weights = np.maximum(working_weights, eps)
-        working_weights[w == 0.0] = 0.0
-        z = (eta - off) + (y - mu) / dmu
-        sqrt_w = np.sqrt(working_weights)
-        active = w > 0.0
-        R, qty, _ = _qr_compress((X * sqrt_w[:, None])[active], (z * sqrt_w)[active])
+    active = w > 0.0
+    constrained = any(
+        isinstance(term, _SplineTerm) and term.has_shape_constraint for term in terms
+    )
 
-        constrained = any(
-            isinstance(term, _SplineTerm) and term.has_shape_constraint for term in terms
+    def _factor_at(cur_eta: np.ndarray, cur_mu: np.ndarray):
+        dmu = family.link.dmu_deta(cur_eta)
+        variance = family.variance(cur_mu)
+        ww = np.zeros_like(cur_mu)
+        np.divide(w * dmu**2, variance, out=ww, where=variance > 0.0)
+        ww = np.maximum(ww, eps)
+        ww[w == 0.0] = 0.0
+        z = (cur_eta - off) + (y - cur_mu) / dmu
+        sqrt_w = np.sqrt(ww)
+        R_cur, qty_cur, _ = _qr_compress(
+            (X * sqrt_w[:, None])[active], (z * sqrt_w)[active]
         )
         if constrained:
-            weight_scale = float(np.mean(working_weights[working_weights > 0.0]))
-            coef_new, U1, B_q, V_inv = _solve_constrained(
-                R,
-                qty,
+            weight_scale = float(np.mean(ww[ww > 0.0]))
+            coef_cur, U1_cur, B_q_cur, V_inv_cur = _solve_constrained(
+                R_cur,
+                qty_cur,
                 P,
                 terms,
                 coef_slices,
@@ -226,8 +225,15 @@ def solve_pirls_family(
                 weight_scale=weight_scale,
             )
         else:
-            U1, B_q, V_inv = _pirls_factors(R, P)
-            coef_new = B_q @ qty
+            U1_cur, B_q_cur, V_inv_cur = _pirls_factors(R_cur, P)
+            coef_cur = B_q_cur @ qty_cur
+        return ww, R_cur, U1_cur, B_q_cur, V_inv_cur, coef_cur
+
+    converged = False
+    n_iter = 0
+    for _ in range(max_iter):
+        n_iter += 1
+        _, _, _, _, _, coef_new = _factor_at(eta, mu)
 
         previous_objective = objective
         for halving in range(26):
@@ -250,6 +256,9 @@ def solve_pirls_family(
         ):
             converged = True
             break
+
+    # Recompute factors at the final (eta, mu) so returned weights, covariance, and edf match coef.
+    working_weights, R, U1, B_q, V_inv, _ = _factor_at(eta, mu)
 
     if not converged:
         warnings.warn(

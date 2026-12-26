@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
+
+from ._validation import _check_univariate_x, _validate_xyw
 
 
 def _import_pyplot() -> Any:
@@ -25,7 +27,7 @@ def _profile_predictors(
     n_grid: int,
     extrap_frac: float,
     cat_cols: set[int] | tuple[int, ...] = (),
-) -> Tuple[np.ndarray, List[float], List[float], List[np.ndarray], List[bool]]:
+) -> tuple[np.ndarray, list[float], list[float], list[np.ndarray], list[bool]]:
     """Compute medians, bounds, grids, and numeric flags for each predictor column."""
     medians_list, feat_mins, feat_maxs, feat_grids, is_numeric = [], [], [], [], []
     cat_set = set(cat_cols)
@@ -58,7 +60,7 @@ def _profile_predictors(
     return np.array(medians_list, dtype=object), feat_mins, feat_maxs, feat_grids, is_numeric
 
 
-def _categorical_only_cols(terms: List[Any]) -> set[int]:
+def _categorical_only_cols(terms: list[Any]) -> set[int]:
     """Return feature indices treated as discrete in overall profiling."""
     factor_cols: set[int] = set()
     re_cols: set[int] = set()
@@ -90,7 +92,7 @@ def _plot_category_bars(
     x_arr: np.ndarray,
     medians: np.ndarray,
     feat_idx: int,
-    by_idx: Optional[int],
+    by_idx: int | None,
 ) -> None:
     """Plot bar chart of partial dependence contributions across discrete levels."""
     unique_lvls = np.unique(np.asarray(x_arr[:, feat_idx]).ravel())
@@ -121,8 +123,8 @@ def _plot_tensor_panel(
     term: Any,
     x_arr: np.ndarray,
     medians: np.ndarray,
-    feat_grids: List[np.ndarray],
-    is_numeric: List[bool],
+    feat_grids: list[np.ndarray],
+    is_numeric: list[bool],
     n_grid: int,
     fname_fn: Any,
 ) -> None:
@@ -213,7 +215,7 @@ def _plot_tensor_panel(
 
 
 def _shade_extrap(
-    ax: Any, grid: np.ndarray, fmin: float, fmax: float, label: Optional[str] = None
+    ax: Any, grid: np.ndarray, fmin: float, fmax: float, label: str | None = None
 ) -> None:
     ax.axvspan(grid[0], fmin, alpha=0.06, color="red")
     ax.axvspan(fmax, grid[-1], alpha=0.06, color="red", label=label)
@@ -225,12 +227,10 @@ def plot_gamcore_decomposition(
     y: ArrayLike,
     n_grid: int = 200,
     extrap_frac: float = 0.0,
-    figsize: Optional[Tuple[int, int]] = None,
-    feature_names: Optional[List[str]] = None,
-) -> Tuple[Any, np.ndarray]:
+    figsize: tuple[int, int] | None = None,
+    feature_names: list[str] | None = None,
+) -> tuple[Any, np.ndarray]:
     """Plot overall fit and per-term partial dependence panels for a fitted GAM."""
-    from ._base import _validate_xyw
-
     plt = _import_pyplot()
     model._check_fitted()
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
@@ -348,14 +348,12 @@ def plot_lingam_decomposition(
     basis_title: str,
     fit_title: str,
     suptitle: str,
-    knots: Optional[np.ndarray] = None,
+    knots: np.ndarray | None = None,
     show_weighted: bool = False,
     n_grid: int = 300,
-    figsize: Tuple[int, int] = (16, 5),
-) -> Tuple[Any, np.ndarray]:
+    figsize: tuple[int, int] = (16, 5),
+) -> tuple[Any, np.ndarray]:
     """Plot basis functions, coefficient bar chart, and overall fit for a single-term GAM."""
-    from ._base import _check_univariate_x, _validate_xyw
-
     plt = _import_pyplot()
     model._check_fitted()
     _check_univariate_x(x)
@@ -407,8 +405,8 @@ def plot_lingam_decomposition(
     bar_colors = colors
     if model.fit_intercept:
         vals = np.append(vals, model.coef_[-1])
-        labels = labels + ["intercept"]
-        bar_colors = colors + ["dimgray"]
+        labels = [*labels, "intercept"]
+        bar_colors = [*colors, "dimgray"]
     ax2.bar(range(len(vals)), vals, color=bar_colors)
     ax2.set_xticks(range(len(vals)))
     ax2.set_xticklabels(labels, rotation=45, ha="right", fontsize=7)
@@ -446,10 +444,10 @@ def plot_diagnostics(
     model: Any,
     x: ArrayLike,
     y: ArrayLike,
-    figsize: Optional[Tuple[int, int]] = None,
-    weights: Optional[ArrayLike] = None,
-    offset: Optional[ArrayLike] = None,
-) -> Tuple[Any, np.ndarray]:
+    figsize: tuple[int, int] | None = None,
+    weights: ArrayLike | None = None,
+    offset: ArrayLike | None = None,
+) -> tuple[Any, np.ndarray]:
     """Generate a four-panel residual diagnostic plot for a fitted GAM.
 
     Panels follow ``mgcv::gam.check`` order: normal Q-Q of residuals,
@@ -458,24 +456,39 @@ def plot_diagnostics(
     ``sqrt(w) * (y - mu)`` using supplied ``weights`` or stored training
     weights when lengths match (matching ``check()``).
     """
-    from ._base import _validate_xyw
-
     plt = _import_pyplot()
     model._check_fitted()
     x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y)
 
     w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
+    family = getattr(model, "_fam", None)
+    non_gaussian = family is not None and not family.is_gaussian_identity
     y_fit = model._predict_aligned(x_arr, offset=off_arr)
-    raw_res = y_arr - y_fit
-    residuals = raw_res if w_arr is None else np.sqrt(w_arr) * raw_res
-    if w_arr is None:
-        ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
-        r2 = 1.0 - float(np.sum(raw_res**2)) / ss_tot if ss_tot > 0.0 else 0.0
+    if non_gaussian:
+        w_eff = np.ones_like(y_arr) if w_arr is None else w_arr
+        residuals = np.sign(y_arr - y_fit) * np.sqrt(
+            np.maximum(family.deviance_resids(y_arr, y_fit, w_eff), 0.0)
+        )
+        lin_pred = model._predict_aligned(x_arr, type="link", offset=off_arr)
+        dev_expl = float(model.deviance_explained())
+        panel4_title = (
+            f"Response vs. Fitted Values (Dev. expl.={dev_expl * 100:.1f}%)"
+            if np.isfinite(dev_expl)
+            else "Response vs. Fitted Values"
+        )
     else:
-        w_sum = float(np.sum(w_arr))
-        y_mean = float(np.sum(w_arr * y_arr) / w_sum) if w_sum > 0.0 else 0.0
-        ss_tot = float(np.sum(w_arr * (y_arr - y_mean) ** 2))
-        r2 = 1.0 - float(np.sum(w_arr * raw_res**2)) / ss_tot if ss_tot > 0.0 else 0.0
+        raw_res = y_arr - y_fit
+        residuals = raw_res if w_arr is None else np.sqrt(w_arr) * raw_res
+        lin_pred = y_fit
+        if w_arr is None:
+            ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
+            r2 = 1.0 - float(np.sum(raw_res**2)) / ss_tot if ss_tot > 0.0 else 0.0
+        else:
+            w_sum = float(np.sum(w_arr))
+            y_mean = float(np.sum(w_arr * y_arr) / w_sum) if w_sum > 0.0 else 0.0
+            ss_tot = float(np.sum(w_arr * (y_arr - y_mean) ** 2))
+            r2 = 1.0 - float(np.sum(w_arr * raw_res**2)) / ss_tot if ss_tot > 0.0 else 0.0
+        panel4_title = f"Response vs. Fitted Values ($R^2$={r2:.3f})"
 
     fig, axes = plt.subplots(2, 2, figsize=figsize or (10, 9))
     axes = axes.ravel()
@@ -493,7 +506,7 @@ def plot_diagnostics(
 
     # 2. Residuals vs. linear predictor (mgcv gam.check panel).
     ax = axes[1]
-    ax.scatter(y_fit, residuals, alpha=0.5, edgecolors="k", s=20)
+    ax.scatter(lin_pred, residuals, alpha=0.5, edgecolors="k", s=20)
     ax.axhline(0, color="r", linestyle="--", lw=1.5)
     ax.set(
         xlabel="linear predictor",
@@ -520,7 +533,7 @@ def plot_diagnostics(
     ax.set(
         xlabel="Fitted Values",
         ylabel="Response",
-        title=f"Response vs. Fitted Values ($R^2$={r2:.3f})",
+        title=panel4_title,
     )
     ax.legend()
 
