@@ -818,3 +818,14 @@ def test_reml_stress_quasi_separation_and_extreme_eta():
     assert np.all(np.isfinite(m_sep.coef_))
     assert np.all(np.isfinite(m_sep.fitted()))
     assert np.all(np.isfinite(m_sep.vcov(unconditional=True)))
+
+
+def test_binomial_wood_rejects_scale_override():
+    x = np.linspace(0.0, 1.0, 40)
+    y = (x > 0.5).astype(float)
+
+    with pytest.raises(ValueError, match="scale cannot be overridden"):
+        GAMCore("s(0)", family="binomial", scale=2.0).fit(x, y)
+
+    model = GAMCore("s(0)", family="binomial", scale=1.0).fit(x, y)
+    assert np.all(np.isfinite(model.coef_))

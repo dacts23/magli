@@ -71,10 +71,10 @@ known positive residual variance ``scale=`` switches ``GCV.Cp`` to ``UBRE``
 probabilities instead of ``pygam`` class labels, non-Gaussian
 ``prediction_intervals()`` raising ``NotImplementedError``, UBRE constant shift
 vs ``pygam`` and ``n_obs`` denominator vs ``mgcv``, exact unrounded fractional
-binomial weights, separation ``|eta| <= 50`` cap (Wood emits ``RuntimeWarning``
-and sets ``statistics_['optimizer']['success'] = False`` on stall or
-``max_iter``; Eilers warns only on ``max_iter`` exhaustion and does not record
-``success`` in ``statistics_``), zero weights, no-intercept smooth constraints, no-intercept
+binomial weights, separation ``|eta| <= 50`` cap (both ``magli.wood`` and
+``magli.eilers`` emit ``RuntimeWarning`` on stall or ``max_iter`` exhaustion;
+``magli.wood`` also sets ``statistics_['optimizer']['success'] = False``, while
+``magli.eilers`` does not record ``success`` in ``statistics_``), zero weights, no-intercept smooth constraints, no-intercept
 offset ``null_deviance``, ``cs`` canonical orientation, ``tp`` >2000
 deterministic knots, ``sp=0``/``fx=True``, optimizer plateaus, near-collinearity,
 and small-tail p-values) are summarized in the README and API notes.

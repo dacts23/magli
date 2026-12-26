@@ -161,10 +161,10 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    with ``gamma=1.0``); Bernoulli log-likelihood and deviance use exact
    unrounded fractional weights (unlike R ``glm``'s ``dbinom`` rounding); and
    separation triggers step-halving and an ``|eta| <= 50`` cap rather than
-   ``NaN`` coefficients or a hang: ``magli.wood`` emits a ``RuntimeWarning`` and
-   sets ``statistics_['optimizer']['success'] = False`` on stall or ``max_iter``
-   exhaustion, whereas ``magli.eilers`` warns only when ``max_iter`` is
-   exhausted and does not record ``success`` in ``statistics_``.
+   ``NaN`` coefficients or a hang: both ``magli.wood`` and ``magli.eilers``
+   emit a ``RuntimeWarning`` on stall or ``max_iter`` exhaustion;
+   ``magli.wood`` also sets ``statistics_['optimizer']['success'] = False``,
+   while ``magli.eilers`` does not record ``success`` in ``statistics_``.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 

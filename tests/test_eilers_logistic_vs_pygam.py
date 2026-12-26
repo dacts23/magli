@@ -95,7 +95,34 @@ def test_step_halving_handles_separation():
     assert np.all(np.isfinite(result["eta"]))
     assert np.all((result["mu"] > 0.0) & (result["mu"] < 1.0))
     assert result["n_iter"] <= 100
-    assert all(issubclass(item.category, RuntimeWarning) for item in caught)
+    if not result["converged"]:
+        assert any(issubclass(item.category, RuntimeWarning) for item in caught)
+    else:
+        assert caught == []
+
+
+@pytest.mark.parametrize("mode", ["stall", "nonfinite"])
+def test_pirls_stall_warns_and_marks_unconverged(monkeypatch, mode):
+    x = np.linspace(0.0, 1.0, 120)
+    y = (x > 0.5).astype(float)
+    X, P, terms, coef_slices = _solver_inputs(x)
+    real_factors = solver._pirls_factors
+
+    def _bad_factors(R, P_mat):
+        U1, B_q, V_inv = real_factors(R, P_mat)
+        if mode == "nonfinite":
+            return U1, np.full_like(B_q, np.nan), V_inv
+        # Negate B_q so the step moves uphill and all 26 halvings fail.
+        return U1, -B_q, V_inv
+
+    monkeypatch.setattr(solver, "_pirls_factors", _bad_factors)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        result = _solve(X, y, np.ones_like(y), P, terms, coef_slices, max_iter=5)
+
+    assert result["converged"] is False
+    assert np.all(np.isfinite(result["coef"]))
+    assert any(issubclass(item.category, RuntimeWarning) for item in caught)
 
 
 def test_zero_weight_rows_excluded():

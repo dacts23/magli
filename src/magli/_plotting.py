@@ -462,9 +462,8 @@ def plot_diagnostics(
 
     w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
     family = getattr(model, "_fam", None)
-    non_gaussian = family is not None and not family.is_gaussian_identity
     y_fit = model._predict_aligned(x_arr, offset=off_arr)
-    if non_gaussian:
+    if family is not None and not family.is_gaussian_identity:
         w_eff = np.ones_like(y_arr) if w_arr is None else w_arr
         residuals = np.sign(y_arr - y_fit) * np.sqrt(
             np.maximum(family.deviance_resids(y_arr, y_fit, w_eff), 0.0)

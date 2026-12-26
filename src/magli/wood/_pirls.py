@@ -533,6 +533,8 @@ def fit_wood_family_engine(
     if not np.isfinite(gamma) or gamma <= 0.0:
         raise ValueError("gamma must be finite and positive.")
     _validate_scale(scale)
+    if scale is not None and family.known_scale and scale != family.default_scale:
+        raise ValueError("scale cannot be overridden for known-scale families")
 
     w = np.ones(n, dtype=float) if weights is None else np.asarray(weights, dtype=float)
     y_arr = family.validate_y(y, w)

@@ -236,17 +236,21 @@ def solve_pirls_family(
         _, _, _, _, _, coef_new = _factor_at(eta, mu)
 
         previous_objective = objective
-        for halving in range(26):
-            step = 0.5**halving
-            trial_coef = coef + step * (coef_new - coef)
-            trial_eta, trial_mu, trial_deviance, trial_objective = evaluate(trial_coef)
-            if np.isfinite(trial_objective) and trial_objective <= previous_objective:
-                break
+        stalled = False
+        if np.all(np.isfinite(coef_new)):
+            for halving in range(26):
+                step = 0.5**halving
+                trial_coef = coef + step * (coef_new - coef)
+                trial_eta, trial_mu, trial_deviance, trial_objective = evaluate(trial_coef)
+                if np.isfinite(trial_objective) and trial_objective <= previous_objective:
+                    break
+            else:
+                stalled = True
         else:
-            # No improving step remains: the current iterate is stationary to machine precision.
-            trial_coef = coef
-            trial_eta, trial_mu = eta, mu
-            trial_deviance, trial_objective = deviance, objective
+            stalled = True
+
+        if stalled:
+            break
 
         coef = trial_coef
         eta, mu = trial_eta, trial_mu
