@@ -160,9 +160,11 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    ``mgcv``); Wood ``method='REML'``/``'ML'`` uses Laplace REML/ML (currently
    with ``gamma=1.0``); Bernoulli log-likelihood and deviance use exact
    unrounded fractional weights (unlike R ``glm``'s ``dbinom`` rounding); and
-   separation triggers step-halving, an ``|eta| <= 50`` cap, a
-   ``RuntimeWarning``, and ``success=False`` rather than ``NaN`` coefficients
-   or a hang.
+   separation triggers step-halving and an ``|eta| <= 50`` cap rather than
+   ``NaN`` coefficients or a hang: ``magli.wood`` emits a ``RuntimeWarning`` and
+   sets ``statistics_['optimizer']['success'] = False`` on stall or ``max_iter``
+   exhaustion, whereas ``magli.eilers`` warns only when ``max_iter`` is
+   exhausted and does not record ``success`` in ``statistics_``.
 
 .. rubric:: 2. Tensor Product Smooths: ``te(feat1, feat2, ...)``
 
