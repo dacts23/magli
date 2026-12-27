@@ -44,7 +44,8 @@ def data_and_r():
     )
     y2 = np.sin(3 * x0) + 0.6 * x1**2 + rng.normal(0, 0.7, n)
     w = rng.uniform(0.5, 2, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     blocks = []
     for name, (_, rf, method, weighted) in CASES.items():
         wt = ", weights=w" if weighted else ""
@@ -114,7 +115,8 @@ def test_predict_terms_and_se_fit_vs_r():
     n = 60
     x0, x1 = rng.uniform(0, 1, n), rng.uniform(0, 1, n)
     y = np.sin(2 * np.pi * x0) + x1**2 + rng.normal(0, 0.1, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     script = f"""
     suppressPackageStartupMessages({{library(mgcv);library(jsonlite)}})
     d <- data.frame(x0=c({f(x0)}), x1=c({f(x1)}), y=c({f(y)}))
@@ -144,7 +146,8 @@ def test_varying_coefficient_by_vs_r():
     x0 = rng.uniform(0, 1, n)
     z = rng.uniform(0.2, 1.5, n)
     y = np.sin(2 * np.pi * x0) * z + rng.normal(0, 0.1, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     script = f"""
     suppressPackageStartupMessages({{library(mgcv);library(jsonlite)}})
     d <- data.frame(x0=c({f(x0)}), z=c({f(z)}), y=c({f(y)}))
@@ -185,7 +188,8 @@ def test_random_effects_re_vs_r():
     eff = np.array([-0.6, 0.3, 0.9, -0.4, 0.0])
     eff2 = np.array([0.2, -0.2, 0.1, -0.1])
     y = np.sin(2 * np.pi * x) + eff[g] + eff2[g2] + rng.normal(0, 0.25, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     script = f"""
     suppressPackageStartupMessages({{library(mgcv);library(jsonlite)}})
     d <- data.frame(x=c({f(x)}), g=factor(c({f(g)})), g2=factor(c({f(g2)})), y=c({f(y)}))
@@ -235,7 +239,8 @@ def test_select_shrinkage_smooths():
     # R mgcv itself gives p ~ 0.0427 on this seed=7 sample (both shrunken edf < 1.0)
     assert gm_ps_bs.statistics_["p_values_per_term"][1] > 0.01
     if RSCRIPT_PATH:
-        f = lambda a: ",".join(f"{v:.15g}" for v in a)
+        def f(a):
+            return ",".join(f"{v:.15g}" for v in a)
         r = run_r_gam(f"""
         suppressPackageStartupMessages({{library(mgcv);library(jsonlite)}})
         d <- data.frame(x0=c({f(X[:,0])}), x1=c({f(X[:,1])}), y=c({f(y)}))
@@ -272,7 +277,8 @@ def test_audit4_fixed_cases_vs_r():
     from magli.wood._tests import _liu2
 
     rng = np.random.default_rng(42)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     x50 = np.linspace(0.0, 1.0, 50)
     y50 = (np.sin(2.0 * np.pi * x50) + rng.normal(0.0, 0.2, 50)) * 1e4
@@ -357,11 +363,14 @@ def test_audit5_fixed_cases_vs_r():
     if not RSCRIPT_PATH:
         pytest.skip("Rscript not installed.")
     import warnings
+
     from scipy import stats as scipy_stats
+
     from magli.wood import LinGAM
 
     rng = np.random.default_rng(123)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     x100 = np.linspace(0.0, 1.0, 100)
     y_hi_cr = 1e5 * (3.0 * x100 + 2.0) + rng.normal(0.0, 10.0, 100)
@@ -470,7 +479,8 @@ def test_audit6_fixed_cases_vs_r():
         pytest.skip("Rscript not installed.")
 
     rng = np.random.default_rng(42)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     # Shared dataset for Cases A & B (tiny sp + bs='re')
     n_ab = 90
@@ -600,7 +610,8 @@ def test_check_and_anova_vs_r():
     g = rng.integers(0, 4, n).astype(float)
     y = np.sin(4.0 * np.pi * x0) + 0.6 * x1**2 + 0.5 * x0 * x1 + rng.normal(0.0, 0.2, n)
     X = np.column_stack([x0, x1, g])
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     r = run_r_gam(
         f"""
@@ -663,7 +674,8 @@ def test_review_fixes_vs_r():
         pytest.skip("Rscript not installed.")
 
     rng = np.random.default_rng(42)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     # 1. Mixed-scale singular H: huge sp on s(0) + collinear small-scale l(1)+l(2)
     n1 = 80
@@ -714,10 +726,12 @@ def test_audit7_fixed_cases_vs_r():
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
     from magli.wood import LinGAM
 
     rng = np.random.default_rng(7)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     n = 80
     x0 = np.linspace(0.0, 1.0, n)
     x1 = rng.uniform(0.0, 1.0, n)
@@ -862,13 +876,16 @@ def test_audit8_fixes_vs_r():
     if not RSCRIPT_PATH:
         pytest.skip("Rscript not installed.")
     import warnings
+
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
     from magli.wood import LinGAM
 
     rng = np.random.default_rng(77)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     n = 100
     x0 = rng.uniform(0.0, 1.0, n)
     x1 = rng.uniform(0.0, 1.0, n)
@@ -911,8 +928,9 @@ def test_audit8_fixes_vs_r():
     g2_s = np.array(["p", "q", "r"])[rng_ext.integers(0, 3, n)]
     eff0, eff1 = {"a": 0.8, "b": -0.6, "c": 0.2}, {"u": 0.5, "v": -0.3, "w": 0.0}
     y_all_re = np.array([eff0[a] * eff1[b] for a, b in zip(g0_s, g1_s)]) + rng_ext.normal(0.0, 0.3, n)
-    med_g3 = int(round(float(np.median(g_re % 3))))
-    fs = lambda a: ",".join(f'"{v}"' for v in a)
+    med_g3 = round(float(np.median(g_re % 3)))
+    def fs(a):
+        return ",".join(f'"{v}"' for v in a)
 
     r_x12 = "\n".join(f"x12_{j} <- c({f(X12[:, j])})" for j in range(12))
     r_cols12 = ", ".join(f"x12_{j}=x12_{j}" for j in range(12))
@@ -1091,6 +1109,7 @@ def test_audit8_fixes_vs_r():
 
     # Review fix 4: tighter _psum_chisq tolerances preserve small p-value precision vs R mgcv & exact chi2
     from scipy import stats
+
     from magli.wood._tests import _psum_chisq
 
     assert abs(_psum_chisq(50.0, np.ones(5), np.ones(5)) - float(stats.chi2.sf(50.0, 5))) < 5e-10
@@ -1132,7 +1151,8 @@ def test_audit9_fixes_vs_r():
     """Verify ponytail-audit fixes (check() zero-rsd, k=None defaults, eilers R-only QR & _term_configs, _adopt_fit) vs R mgcv."""
     if not RSCRIPT_PATH:
         pytest.skip("Rscript not installed.")
-    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.eilers import GAMCore as EilersCore
+    from magli.eilers import LinGAM as EilersLinGAM
     from magli.wood import LinGAM as WoodLinGAM
 
     rng = np.random.default_rng(9)
@@ -1144,7 +1164,8 @@ def test_audit9_fixes_vs_r():
     y_sin = np.sin(2.0 * np.pi * x0) + rng.normal(0.0, 0.1, n)
     y_2d = np.sin(2.0 * np.pi * x0) + np.cos(2.0 * np.pi * x1) + 0.5 * x0 * x1 + rng.normal(0.0, 0.1, n)
     X2 = np.column_stack([x0, x1])
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     script = f"""
     suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
@@ -1263,8 +1284,10 @@ def test_audit9_fixes_vs_r():
 
 def test_audit10_fixes_vs_r():
     """Verify ponytail-audit fixes 1-11 against R mgcv on the exact edge-case configs."""
-    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
-    from magli.wood import LinGAM as WoodLinGAM, fit_wood_engine
+    from magli.eilers import GAMCore as EilersCore
+    from magli.eilers import LinGAM as EilersLinGAM
+    from magli.wood import LinGAM as WoodLinGAM
+    from magli.wood import fit_wood_engine
     from magli.wood._optimizer import _gcv_score_and_grad, _setup_penalties
 
     rng = np.random.default_rng(10)
@@ -1290,7 +1313,8 @@ def test_audit10_fixes_vs_r():
     x_unsat = np.linspace(0.0, 1.0, 5)
     y_unsat = np.sin(2.0 * np.pi * x_unsat)
 
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     r = run_r_gam(
         f"""
         suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
@@ -1493,7 +1517,8 @@ def test_audit11_fixes_vs_r():
     xc = np.full(n, 3.0)
     yc = np.linspace(0.0, 1.0, n)
 
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     r_script = f"""
     suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})
     d <- data.frame(x0=c({f(x0)}), x1=c({f(x1)}), y2=c({f(y2)}), xc=c({f(xc)}), yc=c({f(yc)}))
@@ -1577,10 +1602,13 @@ def test_audit12_fixes_vs_r():
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+
+    from magli.eilers import GAMCore as EilersCore
+    from magli.eilers import LinGAM as EilersLinGAM
     from magli.wood import LinGAM as WoodLinGAM
 
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     # Finding 1 & 3 dataset
     rng1 = np.random.default_rng(123)
@@ -1745,12 +1773,14 @@ def test_audit12_fixes_vs_r():
 
 def test_audit13_fixes_vs_r():
     """Verify Fixes 1-6 edge-case numerical parity against R mgcv (and lm at the linear limit)."""
-    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.eilers import GAMCore as EilersCore
+    from magli.eilers import LinGAM as EilersLinGAM
     from magli.wood import LinGAM as WoodLinGAM
 
     if not RSCRIPT_PATH:
         pytest.skip("Rscript not installed.")
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     rng = np.random.default_rng(42)
     n = 120

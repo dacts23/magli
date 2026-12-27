@@ -5,10 +5,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from magli._formula import parse_formula
-from magli.eilers import GAMCore as EilersGAMCore, LinGAM as EilersLinGAM
-from magli.wood import GAMCore as WoodGAMCore, LinGAM as WoodLinGAM
 from _mgcv_harness import RSCRIPT_PATH, run_r
+from magli._formula import parse_formula
+from magli.eilers import GAMCore as EilersGAMCore
+from magli.eilers import LinGAM as EilersLinGAM
+from magli.wood import GAMCore as WoodGAMCore
+from magli.wood import LinGAM as WoodLinGAM
 
 
 class _SimpleRow:
@@ -52,10 +54,10 @@ class _SimpleTable:
     def row(self, i: int) -> _SimpleRow:
         return _SimpleRow({c: self._arrays[j][i] for j, c in enumerate(self.columns)})
 
-    def slice_rows(self, sl: slice) -> "_SimpleTable":
+    def slice_rows(self, sl: slice) -> _SimpleTable:
         return _SimpleTable(self.columns, [a[sl] for a in self._arrays])
 
-    def select(self, cols: list[str]) -> "_SimpleTable":
+    def select(self, cols: list[str]) -> _SimpleTable:
         return _SimpleTable(cols, [self[c] for c in cols])
 
 
@@ -207,7 +209,7 @@ def test_named_columns_exact_parity_and_alignment_stub(backend_cls):
 
 
 def test_named_tensor_ti_by_quoted_and_gridsearch():
-    tbl, arr, y, age, region, income, exposure, gross_margin = _make_dataset(seed=7, n=100)
+    tbl, arr, y, _age, _region, _income, _exposure, _gross_margin = _make_dataset(seed=7, n=100)
 
     # Wood: te, ti, by=, quoted column name with space, and gridsearch
     mw = WoodGAMCore("s(age, k=6) + s(income, k=6) + ti(age, income, k=4) + s('gross margin', k=5, by=exposure)")
@@ -518,7 +520,7 @@ def test_score_and_sample_weight_pure_python():
 
 
 def test_sklearn_clone_pipeline_cv_and_gridsearch():
-    sklearn = pytest.importorskip("sklearn")
+    pytest.importorskip("sklearn")
     from sklearn.base import clone, is_regressor
     from sklearn.model_selection import GridSearchCV, cross_val_score
     from sklearn.pipeline import Pipeline

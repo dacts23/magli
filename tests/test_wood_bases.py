@@ -2,8 +2,8 @@
 
 import numpy as np
 import pytest
-from magli.wood import GAMCore, LinGAM
 
+from magli.wood import GAMCore, LinGAM
 
 
 @pytest.mark.parametrize("basis", ["tp", "ts", "cr", "cs", "cc", "ps", "cp", "bs", "re"])
@@ -237,7 +237,7 @@ def test_wood_scale_invariance_tiny_y_and_tiny_collinear_x():
 
     y_lin_sm = (2.0 * x + 1.0 + rng.normal(0.0, 0.05, 100)) * 1e-8
     m_lsm = GAMCore("l(0)").fit(x, y_lin_sm)
-    p_line = [ln for ln in m_lsm.summary().splitlines() if ln.strip().startswith("l(0)")][0]
+    p_line = next(ln for ln in m_lsm.summary().splitlines() if ln.strip().startswith("l(0)"))
     assert float(p_line.split()[-1]) < 1e-6
 
     x_tiny = x * 1e-7
@@ -330,6 +330,7 @@ def test_wood_formula_kwargs_onehot_order_and_re_cases():
 def test_wood_audit2_optimizer_re_and_knots_guards():
     """Verify _init_rho terminates on extreme scale ratios, wood_re_test zero scale, tp/ts/re knots rejection, RE gridsearch, and trimmed dict."""
     import warnings
+
     from magli.wood._optimizer import _init_rho, fit_wood_engine
     from magli.wood._smooths import build_smooth_basis
 
@@ -374,9 +375,11 @@ def test_wood_audit2_optimizer_re_and_knots_guards():
 def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
     """Verify fixes for noiseless p-values, fixed sp=0 REML, tp/ts knots_, fixed sp gridsearch, spline_order=1 bs, GCV score parity, and REML no-restart."""
     import warnings
+
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
     from magli.wood import _optimizer
     from magli.wood._tests import wood_re_test
     from test_wood_vs_r import RSCRIPT_PATH, run_r_gam
@@ -420,7 +423,8 @@ def test_audit3_noiseless_pvalues_knots_sp0_and_gridsearch():
     assert m_te0.statistics_["full_sp"][0] == 0.0
     assert len(m_te0.statistics_["sp"]) == 1
     if RSCRIPT_PATH:
-        fmt = lambda a: ",".join(f"{v:.15g}" for v in a)
+        def fmt(a):
+            return ",".join(f"{v:.15g}" for v in a)
         r = run_r_gam(
             f"suppressPackageStartupMessages({{library(mgcv); library(jsonlite)}})\n"
             f"d <- data.frame(x0=c({fmt(X2[:,0])}), x1=c({fmt(X2[:,1])}), y=c({fmt(y2)}))\n"
@@ -538,6 +542,7 @@ def test_wood_audit4_weights_gcv_tensor_re_tp_plot_liu2_and_method():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     from scipy import stats as scipy_stats
+
     from magli.wood._optimizer import _eval_wood_criterion, _setup_penalties
     from magli.wood._tests import _liu2, _psum_chisq
 
@@ -649,6 +654,7 @@ def test_wood_audit4_weights_gcv_tensor_re_tp_plot_liu2_and_method():
 def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
     """Verify audit5 Wood fixes: non-negative penalty Dp, wood_re_test m<p QR, inf-GCV gridsearch, cache cleanup, winner inference, spline_order."""
     import warnings
+
     from magli.wood._tests import _mroot_t, wood_re_test
 
     rng = np.random.default_rng(7)
@@ -752,6 +758,7 @@ def test_audit5_reml_penalty_re_underdetermined_gridsearch_cache_and_order():
 def test_audit6_overlap_scale_and_optimizer_helpers():
     """Verify overlapping penalty normalization, zero RuntimeWarnings on extreme knots, and split optimizer helpers."""
     import warnings
+
     from magli.wood._optimizer import (
         _gcv_score_and_grad,
         _reml_score_and_grad,
@@ -830,6 +837,7 @@ def test_audit7_pair_m_and_re_min_k():
 def test_audit_cc_boundary_knots_and_nan_solver():
     """Verify 2-element cc knots stay on [a, b] and _solve_penalized_system rejects NaN."""
     from scipy import linalg
+
     from magli.wood._optimizer import _solve_penalized_system
     from magli.wood._smooths import build_cc_basis
 

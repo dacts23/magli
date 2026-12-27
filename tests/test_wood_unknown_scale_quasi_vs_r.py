@@ -485,6 +485,51 @@ def test_quasibinomial_twocol_and_lifecycle_vs_mgcv():
     plt.close(fig2)
 
 
+def test_wood_lingam_quasibinomial_twocol_matches_gamcore():
+    d = _datasets()
+    w_extra = np.where(np.arange(len(d["x"])) % 2 == 0, 1.0, 2.0)
+    m_core = wood.GAMCore("s(0, bs='cr', k=8)", family="quasibinomial", method="REML").fit(
+        d["x"], d["y2"], weights=w_extra
+    )
+    m_lin = wood.LinGAM(k=8, bs="cr", family="quasibinomial", method="REML").fit(
+        d["x"], d["y2"], weights=w_extra
+    )
+    np.testing.assert_allclose(m_lin.deviance(), m_core.deviance(), rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(m_lin.edf_, m_core.edf_, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(m_lin.scale_, m_core.scale_, rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(m_lin.fitted(), m_core.fitted(), rtol=1e-10, atol=1e-10)
+
+    mg = wood.LinGAM(bs="cr", family="quasibinomial", method="REML").gridsearch(
+        d["x"], d["y2"], n_splines=[6, 8]
+    )
+    assert np.isfinite(mg.deviance())
+
+    # check() without weights= must retain training weights for weighted 2-col quasibinomial fits.
+    np.testing.assert_allclose(
+        m_core.check(d["x"], d["y2"], seed=0)["k_index"],
+        m_core.check(d["x"], d["y2"], weights=w_extra, seed=0)["k_index"],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        m_lin.check(d["x"], d["y2"], seed=0)["k_index"],
+        m_lin.check(d["x"], d["y2"], weights=w_extra, seed=0)["k_index"],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+    from magli import eilers
+
+    m_eilers = eilers.GAMCore("s(0, n_splines=8)", family="quasibinomial").fit(
+        d["x"], d["y2"], weights=w_extra
+    )
+    np.testing.assert_allclose(
+        m_eilers.check(d["x"], d["y2"], seed=0)["k_index"],
+        m_eilers.check(d["x"], d["y2"], weights=w_extra, seed=0)["k_index"],
+        rtol=1e-12,
+        atol=1e-12,
+    )
+
+
 @pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
 def test_complex_multi_term_gamma_model_vs_mgcv():
     rng = np.random.default_rng(77)

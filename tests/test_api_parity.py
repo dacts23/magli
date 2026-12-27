@@ -1,14 +1,19 @@
 """API parity and usability tests across Eilers-Marx and Wood backends."""
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
 import magli
-from magli.eilers import GAM as EilersGAM, GAMCore as EilersGAMCore, LinGAM as EilersLinGAM
-from magli.wood import GAM as WoodGAM, GAMCore as WoodGAMCore, LinGAM as WoodLinGAM
+from magli.eilers import GAM as EilersGAM
+from magli.eilers import GAMCore as EilersGAMCore
+from magli.eilers import LinGAM as EilersLinGAM
+from magli.wood import GAM as WoodGAM
+from magli.wood import GAMCore as WoodGAMCore
+from magli.wood import LinGAM as WoodLinGAM
 
 
 def test_import_and_factory():
@@ -16,7 +21,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.11.0"
+    assert magli.__version__ == "2.11.1"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -85,11 +90,11 @@ def test_lingam_lifecycle_and_methods():
         assert 0.0 <= dev_expl <= 1.0
 
         # Plotting
-        fig, axes = m.plot_decomposition(x, y)
+        fig, _axes = m.plot_decomposition(x, y)
         assert isinstance(fig, plt.Figure)
         plt.close(fig)
 
-        fig, axes = m.plot_diagnostics(x, y)
+        fig, _axes = m.plot_diagnostics(x, y)
         assert isinstance(fig, plt.Figure)
         plt.close(fig)
 
@@ -106,7 +111,7 @@ def test_gamcore_lifecycle_and_methods():
 
     formula = "s(0, n_splines=8) + l(1)"
 
-    for backend, GamCls in (("eilers", EilersGAMCore), ("wood", WoodGAMCore)):
+    for _backend, GamCls in (("eilers", EilersGAMCore), ("wood", WoodGAMCore)):
         gam = GamCls(formula)
         assert not gam.is_fitted
         assert gam.n_terms == 2
@@ -134,11 +139,11 @@ def test_gamcore_lifecycle_and_methods():
         assert np.all(pi[:, 0] <= pi[:, 1])
 
         # Plotting
-        fig, axes = gam.plot_decomposition(X, y)
+        fig, _axes = gam.plot_decomposition(X, y)
         assert isinstance(fig, plt.Figure)
         plt.close(fig)
 
-        fig, axes = gam.plot_diagnostics(X, y)
+        fig, _axes = gam.plot_diagnostics(X, y)
         assert isinstance(fig, plt.Figure)
         plt.close(fig)
 
@@ -183,7 +188,7 @@ def test_weights_both_backends():
     w = np.ones_like(y)
     w[outlier_idx] = 1e-4
 
-    for backend, LinCls, GamCls in (("eilers", EilersLinGAM, EilersGAMCore), ("wood", WoodLinGAM, WoodGAMCore)):
+    for _backend, LinCls, GamCls in (("eilers", EilersLinGAM, EilersGAMCore), ("wood", WoodLinGAM, WoodGAMCore)):
         # Unit weights match unweighted fit
         m_unw = LinCls(n_splines=14).fit(x, y)
         m_ones = LinCls(n_splines=14).fit(
@@ -225,7 +230,7 @@ def test_audit_fixes_comprehensive():
     y = 2.0 * x
 
     # 1. fit_intercept=False on non-zero mean data
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for backend, _LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         m = GamCls("s(0, k=8)", fit_intercept=False).fit(x, y)
         assert m.is_fitted
         if backend == "wood":
@@ -265,7 +270,7 @@ def test_audit_fixes_comprehensive():
     # 4. Multi-feature 1-row predict and 1D partial_dependence
     X_2d = np.column_stack([x, rng.uniform(0, 1, len(x))])
     y_2d = 2.0 * x + 3.0 * X_2d[:, 1]
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for _backend, _LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         m_2d = GamCls("s(0, k=8) + s(1, k=8)").fit(X_2d, y_2d)
         assert m_2d.predict([0.5, 0.2]).shape == (1,)
         grid_1d = np.linspace(0, 1, 25)
@@ -283,7 +288,7 @@ def test_audit_fixes_comprehensive():
     # 6. Categorical string factor variables & NaN validation with string columns
     X_str = np.array([["ctrl", 0.1], ["treat", 0.5], ["ctrl", 0.2], ["treat", 0.6], ["treat", 0.7]], dtype=object)
     y_str = np.array([1.0, 3.0, 1.2, 2.9, 3.2])
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for _backend, _LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         m_cat = GamCls("f(0) + s(1, k=4)").fit(X_str, y_str)
         assert m_cat.is_fitted
         summary_str = m_cat.summary()
@@ -298,7 +303,7 @@ def test_audit_fixes_comprehensive():
     # 7. Thin-plate spline knot capping > 2000 points
     from magli.wood._smooths import build_tp_basis
     x_large = np.linspace(0, 1, 2500)
-    X_tp, S_tp, info_tp = build_tp_basis(x_large, k=10)
+    X_tp, _S_tp, info_tp = build_tp_basis(x_large, k=10)
     assert X_tp.shape == (2500, 10)
     assert len(info_tp["Xu"]) == 2000
 
@@ -315,7 +320,7 @@ def test_audit_regressions_fixed():
         dtype=object,
     )
     y_str = np.array([1.0, 3.0, 1.2, 2.9, 3.2, 1.1, 1.3, 3.1])
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for backend, _LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         m = GamCls("f(0) + s(1, k=4)").fit(X_str, y_str)
         assert m.predict(X_str).shape == (len(y_str),)
         assert m.confidence_intervals(X_str).shape == (len(y_str), 2)
@@ -356,7 +361,7 @@ def test_audit_regressions_fixed():
     assert g_te_tup._terms[0].k_per == [4, 6]
 
     # 5. Invalid factor coding and wood one-hot intercept collinearity guard
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for _backend, _LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         with pytest.raises(ValueError, match="Unknown coding"):
             GamCls("f(0, coding='invalid')")
     with pytest.raises(ValueError, match="collinear with the intercept"):
@@ -375,7 +380,7 @@ def test_audit_regressions_fixed():
     # 7. Documented fitted properties edf_, scale_, intercept_
     x_1d = np.linspace(0, 1, 40)
     y_1d = np.sin(2 * np.pi * x_1d) + rng.normal(0, 0.1, 40)
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for _backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         m_lin = LinCls(n_splines=8).fit(x_1d, y_1d)
         assert np.isclose(m_lin.edf_, m_lin.statistics_["edof"])
         assert np.isclose(m_lin.scale_, m_lin.statistics_["scale"])
@@ -388,7 +393,7 @@ def test_audit_regressions_fixed():
     x_bad[3] = np.nan
     y_bad = y_1d.copy()
     y_bad[3] = np.inf
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for _backend, LinCls, _GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         with pytest.raises(ValueError, match="NaN or infinity"):
             LinCls().gridsearch(x_bad, y_1d)
         with pytest.raises(ValueError, match="NaN or infinity"):
@@ -426,7 +431,7 @@ def test_audit_regressions_fixed():
         parse_formula("te(0, 'a')")
 
     # 13. Mutating n_splines on fitted LinGAM resets fitted state and rejects < 3
-    for backend, LinCls, GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
+    for _backend, LinCls, _GamCls in (("wood", WoodLinGAM, WoodGAMCore), ("eilers", EilersLinGAM, EilersGAMCore)):
         m_mut = LinCls(n_splines=8).fit(x_1d, y_1d)
         assert m_mut.is_fitted
         with pytest.raises(ValueError):
@@ -929,6 +934,7 @@ def test_audit_object_complex_diag_r2_and_lingam_predict():
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
     from magli._base import _validate_xyw
 
     x = np.linspace(0.0, 1.0, 30)
@@ -1033,6 +1039,7 @@ def test_audit12_plotting_categories_and_validation():
 def test_ponytail_audit_regression_fixes():
     """Regression checks for all 15 audit fixes."""
     import warnings
+
     from scipy import stats
 
     rng = np.random.default_rng(123)

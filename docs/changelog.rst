@@ -1,6 +1,26 @@
 Changelog
 =========
 
+Version 2.11.1
+--------------
+*Released 2026-12-26*
+
+* **Two-Column ``quasibinomial`` Fixes**:
+  - Fixed ``magli.wood.LinGAM.fit()`` and ``gridsearch()`` to accept 2-column ``(successes, failures)`` ``quasibinomial`` responses via ``supports_2col_binomial`` (matching ``GAMCore``).
+  - Fixed ``wood.GAMCore.fit()`` and ``eilers.GAMCore.fit()`` to retain ``_training_binom_trials`` for 2-column ``quasibinomial`` so ``check(x, y2)`` without ``weights=`` preserves training weights.
+  - Added standalone regression tests for ``wood.LinGAM``, ``wood.GAMCore``, and ``eilers.GAMCore`` 2-column ``quasibinomial`` parity and ``check()`` weight retention in ``tests/test_wood_unknown_scale_quasi_vs_r.py``.
+* **Eilers Backend Deduplication & Performance**:
+  - Removed ~420 lines of duplicated solver and grid-search helpers from ``src/magli/eilers/_gam.py`` (re-exporting canonical helpers from ``_solver.py`` and ``_gridsearch.py``).
+  - Flattened ``build_k_combos()`` and ``build_lam_combos()`` and shared grid-search orchestration in ``src/magli/eilers/_gridsearch.py`` (removing the redundant ``_run_family_gridsearch`` wrapper).
+  - Unified fit setup and centered per-term Wald/F tests in ``src/magli/eilers/_family_fit.py`` while preserving exact Gaussian vs. non-Gaussian precedence on degenerate fits.
+  - Added ``weighted=False`` to ``GAMCore._hstack_weighted_terms()`` to skip unused ``(n, p)`` weighted design-matrix copies on non-Gaussian fits and grid searches.
+* **Wood Backend Maintainability**:
+  - Extracted shared Gaussian/non-Gaussian engine helpers (``_validate_offset_vec``, ``_valid_sp_opt``, ``_default_optimizer_info``, ``_build_unit_penalty``, ``_degenerate_term_tests``) in ``src/magli/wood/_optimizer.py``.
+  - Extracted ``_resolve_family_sp`` and ``_estimate_family_scale`` in ``src/magli/wood/_pirls.py``, and decomposed ``GAMCore.gridsearch()`` / ``LinGAM.gridsearch()`` candidate caching and cloning in ``src/magli/wood/_gam.py`` and ``src/magli/wood/_lingam.py``.
+  - Replaced runtime ``assert`` statements across ``wood/_optimizer.py``, ``wood/_pirls.py``, ``wood/_gam.py``, and ``wood/_lingam.py`` with explicit ``RuntimeError`` / ``ValueError`` checks.
+* **Lint & Type Hygiene**:
+  - Cleared all 240 ``ruff`` warnings across ``src/`` and ``tests/`` and all 12 ``mypy`` errors in ``src/`` (0 errors repo-wide).
+
 Version 2.11.0
 --------------
 *Released 2026-12-26*

@@ -202,7 +202,7 @@ class GAMCore(_GAMBase):
         )
         trials = (
             np.sum(y_arr, axis=1)
-            if (self._fam.name == "binomial" and y_arr.ndim == 2)
+            if (self._fam.supports_2col_binomial and y_arr.ndim == 2)
             else None
         )
         y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
@@ -429,36 +429,7 @@ class GAMCore(_GAMBase):
                 self.gamma = prev_gamma
                 raise
 
-        if n_splines_grids is None:
-            grids: list[Any] = [
-                np.array([4, 6, 8])
-                if isinstance(base_terms[i], _WoodTensorTerm)
-                else np.arange(6, 16, 2)
-                for i in smooth_indices
-            ]
-        elif isinstance(n_splines_grids, np.ndarray) and n_splines_grids.ndim == 2:
-            if n_splines_grids.shape[0] != len(smooth_indices):
-                raise ValueError(
-                    f"Expected {len(smooth_indices)} grids (one per smooth term), got {n_splines_grids.shape[0]}."
-                )
-            grids = [_iter_1d(row) for row in n_splines_grids]
-        elif isinstance(n_splines_grids, (list, tuple)) and any(
-            isinstance(v, (list, tuple, np.ndarray)) for v in n_splines_grids
-        ):
-            if len(n_splines_grids) != len(smooth_indices):
-                raise ValueError(
-                    f"Expected {len(smooth_indices)} grids (one per smooth term), got {len(n_splines_grids)}."
-                )
-            grids = [_iter_1d(g) for g in n_splines_grids]
-        else:
-            grids = [_iter_1d(n_splines_grids)] * len(smooth_indices)
-
-        if any(len(g) == 0 for g in grids):
-            raise ValueError("n_splines_grids entries must be non-empty.")
-        grids = [
-            np.array([_require_int(v, "n_splines (k)") for v in g], dtype=int)
-            for g in grids
-        ]
+        grids = _resolve_wood_k_grids(n_splines_grids, smooth_indices, base_terms)
 
         # Cache compiled terms (expanded lists for factor-by) by (base_term_idx, k).
         n_features = x_arr.shape[1] if x_arr.ndim > 1 else 1
@@ -478,75 +449,32 @@ class GAMCore(_GAMBase):
         last_err: Exception | None = None
 
         for combo in cartesian_product(*grids):
-            configs_copy = [dict(cfg) for cfg in self._term_configs]
             k_by_term = {
                 term_i: int(combo[idx_in_smooth])
                 for idx_in_smooth, term_i in enumerate(smooth_indices)
             }
-            cand_terms: list[_WoodTerm] = []
             try:
-                for i, cfg in enumerate(configs_copy):
-                    if i in k_by_term:
-                        k_val = k_by_term[i]
-                        term_kw = dict(cfg.get("kwargs", {}))
-                        term_kw.pop("n_splines", None)
-                        term_kw["k"] = k_val
-                        cfg["kwargs"] = term_kw
-                        cache_key: tuple[int, int | None] = (i, k_val)
-                        if cache_key not in term_cache:
-                            built = instantiate_wood_terms(
-                                [cfg],
-                                select=self.select,
-                                fit_intercept=getattr(base_terms[i], "absorb_cons", True),
-                                spline_order=self.spline_order,
-                            )[0]
-                            term_cache[cache_key] = (
-                                expand_and_compile_wood_terms([built], x_compile, table_cat_cols=cat_cols)
-                                if needs_expand
-                                else _compile_single_copy(built, x_compile)
-                            )
-                    else:
-                        cache_key = (i, None)
-                    for cached_t in term_cache[cache_key]:
-                        t_copy = copy.copy(cached_t)
-                        if isinstance(t_copy, (_WoodSplineTerm, _WoodTensorTerm)):
-                            user_sp = t_copy._user_sp
-                            t_copy.sp = list(user_sp) if user_sp is not None else None
-                        cand_terms.append(t_copy)
-
-                apply_side_constraints(cand_terms, x_compile, self.fit_intercept)
-                cand_model = GAMCore.__new__(GAMCore)
-                cand_model._init_params = dict(self._init_params)
-                cand_model._uses_named_features = self._uses_named_features
-                cand_model._bound_columns = list(self._bound_columns)
-                cand_model.formula = self.formula
-                cand_model.method = self.method
-                cand_model.gamma = gamma
-                cand_model.fit_intercept = self.fit_intercept
-                cand_model.spline_order = self.spline_order
-                cand_model.select = self.select
-                cand_model.scale = self.scale
-                cand_model.family = self.family
-                cand_model.link = self.link
-                cand_model._fam = self._fam
-                cand_model._offset_features = list(self._offset_features)
-                cand_model._store_design_matrix = self._store_design_matrix
-                cand_model.n_features_in_ = n_features
-                cand_model._base_terms = list(base_terms)
-                cand_model._table_categorical_cols = set(cat_cols)
-                cand_model._terms = cand_terms
-                cand_model._term_configs = configs_copy
-                cand_model._training_binom_trials = trials
+                cand_terms, configs_copy = self._build_gridsearch_candidate_terms(
+                    k_by_term, base_terms, term_cache, x_compile, cat_cols, needs_expand
+                )
+                cand_model = self._clone_gridsearch_candidate(
+                    gamma=gamma,
+                    n_features=n_features,
+                    base_terms=base_terms,
+                    cat_cols=cat_cols,
+                    cand_terms=cand_terms,
+                    configs_copy=configs_copy,
+                    trials=trials,
+                )
                 cand_model._fit_compiled(
                     x_arr, y_arr, w_arr, compute_inference=False,
                     clear_cache=False, offset=offset,
                 )
-                if best_model is None or (
-                    cand_model.statistics_ is not None
-                    and cand_model.statistics_["GCV"] < best_gcv
-                ):
-                    assert cand_model.statistics_ is not None
-                    best_gcv = cand_model.statistics_["GCV"]
+                cand_stats = cand_model.statistics_
+                if cand_stats is None:
+                    raise RuntimeError("Fitted candidate is missing statistics.")
+                if best_model is None or cand_stats["GCV"] < best_gcv:
+                    best_gcv = cand_stats["GCV"]
                     best_model = cand_model
             except (ValueError, np.linalg.LinAlgError) as exc:
                 last_err = exc
@@ -567,6 +495,85 @@ class GAMCore(_GAMBase):
             return self
 
         raise ValueError(f"All gridsearch candidates failed; last error: {last_err}") from last_err
+
+    def _build_gridsearch_candidate_terms(
+        self,
+        k_by_term: dict[int, int],
+        base_terms: list[_WoodTerm],
+        term_cache: dict[tuple[int, int | None], list[_WoodTerm]],
+        x_compile: np.ndarray,
+        cat_cols: set[int],
+        needs_expand: bool,
+    ) -> tuple[list[_WoodTerm], list[dict[str, Any]]]:
+        """Build, cache, and side-constrain candidate term objects for a single k combo."""
+        configs_copy = [dict(cfg) for cfg in self._term_configs]
+        cand_terms: list[_WoodTerm] = []
+        for i, cfg in enumerate(configs_copy):
+            if i in k_by_term:
+                k_val = k_by_term[i]
+                term_kw = dict(cfg.get("kwargs", {}))
+                term_kw.pop("n_splines", None)
+                term_kw["k"] = k_val
+                cfg["kwargs"] = term_kw
+                cache_key: tuple[int, int | None] = (i, k_val)
+                if cache_key not in term_cache:
+                    built = instantiate_wood_terms(
+                        [cfg],
+                        select=self.select,
+                        fit_intercept=getattr(base_terms[i], "absorb_cons", True),
+                        spline_order=self.spline_order,
+                    )[0]
+                    term_cache[cache_key] = (
+                        expand_and_compile_wood_terms([built], x_compile, table_cat_cols=cat_cols)
+                        if needs_expand
+                        else _compile_single_copy(built, x_compile)
+                    )
+            else:
+                cache_key = (i, None)
+            for cached_t in term_cache[cache_key]:
+                t_copy = copy.copy(cached_t)
+                if isinstance(t_copy, (_WoodSplineTerm, _WoodTensorTerm)):
+                    user_sp = t_copy._user_sp
+                    t_copy.sp = list(user_sp) if user_sp is not None else None
+                cand_terms.append(t_copy)
+        apply_side_constraints(cand_terms, x_compile, self.fit_intercept)
+        return cand_terms, configs_copy
+
+    def _clone_gridsearch_candidate(
+        self,
+        *,
+        gamma: float,
+        n_features: int,
+        base_terms: list[_WoodTerm],
+        cat_cols: set[int],
+        cand_terms: list[_WoodTerm],
+        configs_copy: list[dict[str, Any]],
+        trials: np.ndarray | None,
+    ) -> GAMCore:
+        """Create a lightweight unfitted GAMCore clone sharing immutable configuration."""
+        cand_model = GAMCore.__new__(GAMCore)
+        cand_model._init_params = dict(self._init_params)
+        cand_model._uses_named_features = self._uses_named_features
+        cand_model._bound_columns = list(self._bound_columns)
+        cand_model.formula = self.formula
+        cand_model.method = self.method
+        cand_model.gamma = gamma
+        cand_model.fit_intercept = self.fit_intercept
+        cand_model.spline_order = self.spline_order
+        cand_model.select = self.select
+        cand_model.scale = self.scale
+        cand_model.family = self.family
+        cand_model.link = self.link
+        cand_model._fam = self._fam
+        cand_model._offset_features = list(self._offset_features)
+        cand_model._store_design_matrix = self._store_design_matrix
+        cand_model.n_features_in_ = n_features
+        cand_model._base_terms = list(base_terms)
+        cand_model._table_categorical_cols = set(cat_cols)
+        cand_model._terms = cand_terms
+        cand_model._term_configs = configs_copy
+        cand_model._training_binom_trials = trials
+        return cand_model
 
     def _adopt_fit(self, other: GAMCore) -> None:
         self.n_features_in_ = other.n_features_in_
@@ -607,6 +614,44 @@ class GAMCore(_GAMBase):
         )
 
 
+def _resolve_wood_k_grids(
+    n_splines_grids: Any | None,
+    smooth_indices: list[int],
+    base_terms: list[_WoodTerm],
+) -> list[np.ndarray]:
+    """Resolve and validate per-term basis-dimension candidate grids for Wood GAMCore."""
+    if n_splines_grids is None:
+        grids: list[Any] = [
+            np.array([4, 6, 8])
+            if isinstance(base_terms[i], _WoodTensorTerm)
+            else np.arange(6, 16, 2)
+            for i in smooth_indices
+        ]
+    elif isinstance(n_splines_grids, np.ndarray) and n_splines_grids.ndim == 2:
+        if n_splines_grids.shape[0] != len(smooth_indices):
+            raise ValueError(
+                f"Expected {len(smooth_indices)} grids (one per smooth term), got {n_splines_grids.shape[0]}."
+            )
+        grids = [_iter_1d(row) for row in n_splines_grids]
+    elif isinstance(n_splines_grids, (list, tuple)) and any(
+        isinstance(v, (list, tuple, np.ndarray)) for v in n_splines_grids
+    ):
+        if len(n_splines_grids) != len(smooth_indices):
+            raise ValueError(
+                f"Expected {len(smooth_indices)} grids (one per smooth term), got {len(n_splines_grids)}."
+            )
+        grids = [_iter_1d(g) for g in n_splines_grids]
+    else:
+        grids = [_iter_1d(n_splines_grids)] * len(smooth_indices)
+
+    if any(len(g) == 0 for g in grids):
+        raise ValueError("n_splines_grids entries must be non-empty.")
+    return [
+        np.array([_require_int(v, "n_splines (k)") for v in g], dtype=int)
+        for g in grids
+    ]
+
+
 def _compile_single_copy(term: _WoodTerm, x: np.ndarray) -> list[_WoodTerm]:
     t = copy.copy(term)
     t.compile(x)
@@ -621,8 +666,9 @@ def _finalize_gridsearch_best(
     offset: ArrayLike | None,
 ) -> None:
     """Refit winning gridsearch candidate with full inference while preserving optimizer info."""
-    assert best_model.statistics_ is not None
     prev_stats = best_model.statistics_
+    if prev_stats is None:
+        raise RuntimeError("Fitted candidate is missing statistics.")
     prev_opt = dict(prev_stats.get("optimizer") or {})
     best_model._fit_compiled(
         x_arr,
@@ -634,8 +680,10 @@ def _finalize_gridsearch_best(
         offset=offset,
     )
     if prev_opt.get("n_starts", 0) > 0:
-        assert best_model.statistics_ is not None
-        opt_cur = best_model.statistics_["optimizer"]
+        cur_stats = best_model.statistics_
+        if cur_stats is None:
+            raise RuntimeError("Refitted candidate is missing statistics.")
+        opt_cur = cur_stats["optimizer"]
         for key in (
             "success",
             "nit",

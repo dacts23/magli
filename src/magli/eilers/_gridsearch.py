@@ -153,6 +153,27 @@ def check_nonempty_nested(grids: Any, name: str) -> bool:
     )
 
 
+def _validate_k_axis(
+    grid: Any,
+    min_k: int,
+    slot_idx: int,
+    spline_order: int,
+    *,
+    periodic: bool = False,
+) -> list[int]:
+    vals = [_require_int(v, "n_splines") for v in _iter_1d(grid)]
+    if not vals:
+        raise ValueError("n_splines_grids entries must not be empty.")
+    suffix = " with periodic constraint." if periodic else "."
+    for v in vals:
+        if v < min_k:
+            raise ValueError(
+                f"n_splines_grids[{slot_idx}] has value {v}, "
+                f"must be >= {min_k} for spline_order ({spline_order}){suffix}"
+            )
+    return vals
+
+
 def build_k_combos(
     terms: list[_Term],
     formula: str,
@@ -210,48 +231,27 @@ def build_k_combos(
     for ti, t in enumerate(terms):
         if isinstance(t, _SplineTerm):
             if ti in search_idx:
-                min_k = (
-                    (2 * t.spline_order)
-                    if getattr(t, "constraint", None) == "periodic"
-                    else (t.spline_order + 1)
+                is_periodic = getattr(t, "constraint", None) == "periodic"
+                min_k = (2 * t.spline_order) if is_periodic else (t.spline_order + 1)
+                k_combo_elements.append(
+                    _validate_k_axis(
+                        grids_seq[nsp_idx], min_k, nsp_idx, t.spline_order, periodic=is_periodic
+                    )
                 )
-                vals = [_require_int(v, "n_splines") for v in _iter_1d(grids_seq[nsp_idx])]
-                if not vals:
-                    raise ValueError("n_splines_grids entries must not be empty.")
-                for v in vals:
-                    if v < min_k:
-                        raise ValueError(
-                            f"n_splines_grids[{nsp_idx}] has value {v}, "
-                            f"must be >= {min_k} for spline_order ({t.spline_order})"
-                            + (
-                                " with periodic constraint."
-                                if t.constraint == "periodic"
-                                else "."
-                            )
-                        )
-                k_combo_elements.append(vals)
             else:
                 k_combo_elements.append([int(t.n_splines)])
             nsp_idx += 1
         elif isinstance(t, _TensorTerm):
             if ti in search_idx:
-                grids: list[list[int]] = []
-                for d_i in range(t.d):
-                    deg_i = t.spline_order_per[d_i]
-                    min_k = deg_i + 1
-                    g_vals = [
-                        _require_int(v, "n_splines")
-                        for v in _iter_1d(grids_seq[nsp_idx + d_i])
-                    ]
-                    if not g_vals:
-                        raise ValueError("n_splines_grids entries must not be empty.")
-                    for v in g_vals:
-                        if v < min_k:
-                            raise ValueError(
-                                f"n_splines_grids[{nsp_idx + d_i}] has value {v}, "
-                                f"must be >= {min_k} for spline_order ({deg_i})."
-                            )
-                    grids.append(g_vals)
+                grids = [
+                    _validate_k_axis(
+                        grids_seq[nsp_idx + d_i],
+                        t.spline_order_per[d_i] + 1,
+                        nsp_idx + d_i,
+                        t.spline_order_per[d_i],
+                    )
+                    for d_i in range(t.d)
+                ]
                 k_combo_elements.append(
                     [tuple(v for v in c) for c in cartesian_product(*grids)]
                 )
@@ -262,6 +262,65 @@ def build_k_combos(
             k_combo_elements.append([None])
 
     return list(dict.fromkeys(cartesian_product(*k_combo_elements)))
+
+
+def _build_2d_lam_combos(
+    grids_2d: np.ndarray,
+    slot_term_map: list[tuple[int, int]],
+    default_fixed: list[float],
+    searched_slot_indices: list[int],
+    search_idx: set[int],
+) -> list[tuple[float, ...]]:
+    n_cols = grids_2d.shape[1]
+    total_slots = len(slot_term_map)
+    if n_cols == len(searched_slot_indices):
+        raw_combos = []
+        for row in grids_2d:
+            combo = list(default_fixed)
+            for si, val in zip(searched_slot_indices, row):
+                combo[si] = _require_nonneg_float(val, "lam")
+            raw_combos.append(tuple(combo))
+        return list(dict.fromkeys(raw_combos))
+    if n_cols == total_slots:
+        return list(
+            dict.fromkeys(
+                tuple(
+                    _require_nonneg_float(row[si], "lam")
+                    if ti in search_idx
+                    else default_fixed[si]
+                    for si, (ti, _) in enumerate(slot_term_map)
+                )
+                for row in grids_2d
+            )
+        )
+    raise ValueError(
+        f"2D lam_grids has {n_cols} columns, expected {len(searched_slot_indices)} "
+        f"for searched slots or {total_slots} for all slots."
+    )
+
+
+def _build_nested_lam_combos(
+    terms: list[_Term],
+    formula: str,
+    grids_seq: Any,
+    slot_term_map: list[tuple[int, int]],
+    default_fixed: list[float],
+    searched_slot_indices: list[int],
+    search_idx: set[int],
+) -> list[tuple[float, ...]]:
+    normalized = normalize_nested_grids(
+        terms, formula, grids_seq, len(slot_term_map), len(searched_slot_indices),
+        search_idx, "lam", "lam_grids",
+    )
+    raw_nested = list(cartesian_product(*[_iter_1d(g) for g in normalized]))
+    final_combos = []
+    for c in raw_nested:
+        combo = list(c)
+        for si, (ti, _) in enumerate(slot_term_map):
+            if ti not in search_idx:
+                combo[si] = default_fixed[si]
+        final_combos.append(tuple(_require_nonneg_float(v, "lam") for v in combo))
+    return list(dict.fromkeys(final_combos))
 
 
 def build_lam_combos(
@@ -284,55 +343,21 @@ def build_lam_combos(
         else:
             raise TypeError(f"Unsupported term type: {type(t).__name__}")
 
-    total_slots = len(slot_term_map)
     searched_slot_indices = [
         si for si, (ti, _) in enumerate(slot_term_map) if ti in search_idx
     ]
-
     grids_seq: Any = np.logspace(-3, 3, 11) if lam_grids is None else lam_grids
     is_nested_lam = check_nonempty_nested(grids_seq, "lam_grids")
 
     if isinstance(grids_seq, np.ndarray) and grids_seq.ndim == 2:
-        n_cols = grids_seq.shape[1]
-        if n_cols == len(searched_slot_indices):
-            raw_combos = []
-            for row in grids_seq:
-                combo = list(default_fixed)
-                for si, val in zip(searched_slot_indices, row):
-                    combo[si] = _require_nonneg_float(val, "lam")
-                raw_combos.append(tuple(combo))
-            lam_combos = list(dict.fromkeys(raw_combos))
-        elif n_cols == total_slots:
-            lam_combos = list(
-                dict.fromkeys(
-                    tuple(
-                        _require_nonneg_float(row[si], "lam")
-                        if ti in search_idx
-                        else default_fixed[si]
-                        for si, (ti, _) in enumerate(slot_term_map)
-                    )
-                    for row in grids_seq
-                )
-            )
-        else:
-            raise ValueError(
-                f"2D lam_grids has {n_cols} columns, expected {len(searched_slot_indices)} "
-                f"for searched slots or {total_slots} for all slots."
-            )
-    elif is_nested_lam:
-        grids_seq = normalize_nested_grids(
-            terms, formula, grids_seq, total_slots, len(searched_slot_indices),
-            search_idx, "lam", "lam_grids",
+        lam_combos = _build_2d_lam_combos(
+            grids_seq, slot_term_map, default_fixed, searched_slot_indices, search_idx
         )
-        raw_nested = list(cartesian_product(*[_iter_1d(g) for g in grids_seq]))
-        final_combos = []
-        for c in raw_nested:
-            combo = list(c)
-            for si, (ti, _) in enumerate(slot_term_map):
-                if ti not in search_idx:
-                    combo[si] = default_fixed[si]
-            final_combos.append(tuple(_require_nonneg_float(v, "lam") for v in combo))
-        lam_combos = list(dict.fromkeys(final_combos))
+    elif is_nested_lam:
+        lam_combos = _build_nested_lam_combos(
+            terms, formula, grids_seq, slot_term_map, default_fixed,
+            searched_slot_indices, search_idx,
+        )
     else:
         lam_combos = []
         for val in _iter_1d(grids_seq):
@@ -348,6 +373,85 @@ def build_lam_combos(
     return lam_combos
 
 
+def _resolve_n_jobs(n_jobs: int) -> tuple[int, int]:
+    """Validate n_jobs and return (validated_n_jobs, worker_count)."""
+    n_jobs = _require_int(n_jobs, "n_jobs")
+    if n_jobs == 0 or n_jobs < -1:
+        raise ValueError("n_jobs must be -1 or a positive integer.")
+    workers = (os.cpu_count() or 4) if n_jobs == -1 else n_jobs
+    return n_jobs, workers
+
+
+def _instantiate_k_combo_terms(
+    term_configs: list[dict[str, Any]],
+    k_combo: Any,
+    spline_order: int,
+    x_compile: np.ndarray,
+) -> list[_Term]:
+    """Clone term configs with candidate n_splines values, instantiate, and compile."""
+    configs_copy = [
+        {**cfg, "kwargs": dict(cfg["kwargs"])} for cfg in term_configs
+    ]
+    for ci, cfg in enumerate(configs_copy):
+        k_val = k_combo[ci]
+        if cfg["type"] == "s" and k_val is not None:
+            cfg["kwargs"].pop("k", None)
+            cfg["kwargs"]["n_splines"] = k_val
+        elif cfg["type"] == "te" and k_val is not None:
+            cfg["kwargs"].pop("k", None)
+            cfg["kwargs"]["n_splines"] = (
+                list(k_val) if len(k_val) > 1 else k_val[0]
+            )
+    terms_copy = instantiate_terms(configs_copy, spline_order)
+    for t in terms_copy:
+        t.compile(x_compile)
+    return terms_copy
+
+
+def _apply_gridsearch_winner(
+    model: Any,
+    winning_terms: list[_Term],
+    best_lam_combo: tuple[float, ...],
+    x_compile: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    *,
+    weights: np.ndarray | None,
+    gamma: float,
+    offset: ArrayLike | None,
+    fit_cols: list[Any] | None,
+) -> Any:
+    """Install winning terms and smoothing parameters, refit, and rollback on failure."""
+    state = model._snapshot_fit_state()
+    prev_configs = [
+        {**cfg, "kwargs": dict(cfg["kwargs"])} for cfg in model._term_configs
+    ]
+    try:
+        model._terms = winning_terms
+        _set_lams_from_combo(model._terms, best_lam_combo)
+        for cfg, term in zip(model._term_configs, model._terms):
+            kw = cfg["kwargs"]
+            kw.pop("sp", None)
+            if isinstance(term, _SplineTerm):
+                kw.pop("k", None)
+                kw["n_splines"] = term.n_splines
+                kw["lam"] = term.lam
+            elif isinstance(term, _TensorTerm):
+                kw.pop("k", None)
+                kw["n_splines"] = list(term.n_splines_per)
+                kw["lam"] = list(term.lam_per)
+            elif isinstance(term, (_FactorTerm, _LinearTerm)):
+                kw["lam"] = term.lam
+        model.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
+        model._set_feature_names_in(fit_cols)
+        model._fit_internal(x, y, weights=weights, gamma=gamma, offset=offset)
+    except Exception:
+        model._term_configs = prev_configs
+        model._restore_fit_state(state)
+        raise
+    return model
+
+
 def build_combos(
     model: Any,
     lam_grids: list[ArrayLike] | ArrayLike | None,
@@ -360,20 +464,22 @@ def build_combos(
     return all_k_combos, lam_combos
 
 
-def _run_family_gridsearch(
+def run_eilers_gridsearch(
     model: Any,
     x: np.ndarray,
     y: np.ndarray,
-    lam: list[ArrayLike] | ArrayLike | None,
-    n_splines: list[ArrayLike] | ArrayLike | None,
-    gamma: float,
-    search_terms: list[int | str] | str | None,
-    n_jobs: int,
-    weights: np.ndarray | None,
-    offset: ArrayLike | None,
-    fit_cols: list[Any] | None,
+    lam: list[ArrayLike] | ArrayLike | None = None,
+    n_splines: list[ArrayLike] | ArrayLike | None = None,
+    gamma: float = 1.4,
+    search_terms: list[int | str] | str | None = None,
+    n_jobs: int = 1,
+    weights: np.ndarray | None = None,
+    offset: ArrayLike | None = None,
+    fit_cols: list[Any] | None = None,
 ) -> Any:
-    """Execute UBRE gridsearch for known-scale exponential-family models."""
+    """Execute UBRE (known-scale) or GCV (unknown-scale) gridsearch for non-Gaussian Eilers models."""
+    if model._fam.is_gaussian_identity:
+        raise ValueError("Gaussian Eilers gridsearch runs inside GAMCore._gridsearch.")
     x_compile = _active_x(x, weights)
     all_k_combos, lam_combos = build_combos(model, lam, n_splines, search_terms)
     n_obs = int(np.sum(weights > 0)) if weights is not None else len(y)
@@ -381,31 +487,17 @@ def _run_family_gridsearch(
     lam_order = sorted(range(len(lam_combos)), key=lambda i: lam_combos[i], reverse=True)
 
     def _precompute_k(k_combo: Any):
-        configs_copy = [
-            {**cfg, "kwargs": dict(cfg["kwargs"])} for cfg in model._term_configs
-        ]
-        for ci, cfg in enumerate(configs_copy):
-            k_val = k_combo[ci]
-            if cfg["type"] == "s" and k_val is not None:
-                cfg["kwargs"].pop("k", None)
-                cfg["kwargs"]["n_splines"] = k_val
-            elif cfg["type"] == "te" and k_val is not None:
-                cfg["kwargs"].pop("k", None)
-                cfg["kwargs"]["n_splines"] = (
-                    list(k_val) if len(k_val) > 1 else k_val[0]
-                )
-        terms_copy = instantiate_terms(configs_copy, model.spline_order)
-        for t in terms_copy:
-            t.compile(x_compile)
-        X_k, _ = model._hstack_weighted_terms(terms_copy, x, weights, model.fit_intercept)
+        terms_copy = _instantiate_k_combo_terms(
+            model._term_configs, k_combo, model.spline_order, x_compile
+        )
+        X_k, _ = model._hstack_weighted_terms(
+            terms_copy, x, weights, model.fit_intercept, weighted=False
+        )
         bases_list, m = _precompute_penalty_bases(terms_copy, model.fit_intercept)
         return X_k, bases_list, m, terms_copy
 
-    n_jobs = _require_int(n_jobs, "n_jobs")
-    if n_jobs == 0 or n_jobs < -1:
-        raise ValueError("n_jobs must be -1 or a positive integer.")
+    n_jobs, workers = _resolve_n_jobs(n_jobs)
     n_k = len(all_k_combos)
-    workers = (os.cpu_count() or 4) if n_jobs == -1 else n_jobs
     if n_jobs != 1 and n_k > 1:
         with ThreadPoolExecutor(max_workers=min(workers, n_k)) as ex:
             precomputed = list(ex.map(_precompute_k, all_k_combos))
@@ -460,52 +552,15 @@ def _run_family_gridsearch(
         k_results = [_eval_k_combo(i) for i in range(n_k)]
 
     _, best_k_idx, best_l_idx = min(k_results, key=lambda r: r[0])
-    state = model._snapshot_fit_state()
-    prev_configs = [
-        {**cfg, "kwargs": dict(cfg["kwargs"])} for cfg in model._term_configs
-    ]
-    try:
-        model._terms = precomputed[best_k_idx][-1]
-        _set_lams_from_combo(model._terms, lam_combos[best_l_idx])
-        for cfg, term in zip(model._term_configs, model._terms):
-            kw = cfg["kwargs"]
-            kw.pop("sp", None)
-            if isinstance(term, _SplineTerm):
-                kw.pop("k", None)
-                kw["n_splines"] = term.n_splines
-                kw["lam"] = term.lam
-            elif isinstance(term, _TensorTerm):
-                kw.pop("k", None)
-                kw["n_splines"] = list(term.n_splines_per)
-                kw["lam"] = list(term.lam_per)
-            elif isinstance(term, (_FactorTerm, _LinearTerm)):
-                kw["lam"] = term.lam
-        model.n_features_in_ = x_compile.shape[1] if x_compile.ndim > 1 else 1
-        model._set_feature_names_in(fit_cols)
-        model._fit_internal(x, y, weights=weights, gamma=gamma, offset=offset)
-    except Exception:
-        model._term_configs = prev_configs
-        model._restore_fit_state(state)
-        raise
-    return model
-
-
-def run_eilers_gridsearch(
-    model: Any,
-    x: np.ndarray,
-    y: np.ndarray,
-    lam: list[ArrayLike] | ArrayLike | None = None,
-    n_splines: list[ArrayLike] | ArrayLike | None = None,
-    gamma: float = 1.4,
-    search_terms: list[int | str] | str | None = None,
-    n_jobs: int = 1,
-    weights: np.ndarray | None = None,
-    offset: ArrayLike | None = None,
-    fit_cols: list[Any] | None = None,
-) -> Any:
-    """Execute UBRE gridsearch for known-scale non-Gaussian Eilers models."""
-    if model._fam.is_gaussian_identity:
-        raise ValueError("Gaussian Eilers gridsearch runs inside GAMCore._gridsearch.")
-    return _run_family_gridsearch(
-        model, x, y, lam, n_splines, gamma, search_terms, n_jobs, weights, offset, fit_cols
+    return _apply_gridsearch_winner(
+        model,
+        precomputed[best_k_idx][-1],
+        lam_combos[best_l_idx],
+        x_compile,
+        x,
+        y,
+        weights=weights,
+        gamma=gamma,
+        offset=offset,
+        fit_cols=fit_cols,
     )

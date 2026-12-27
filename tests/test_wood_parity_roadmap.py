@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from magli.wood import GAMCore, LinGAM
-
 from _mgcv_harness import RSCRIPT_PATH, run_r
+from magli.wood import GAMCore, LinGAM
 
 pytestmark = pytest.mark.skipif(
     RSCRIPT_PATH is None, reason="Rscript not installed."
@@ -455,12 +454,12 @@ def test_cp_k3_and_penalty_validation_matches_mgcv():
     assert np.max(np.abs(m.predict(x) - np.asarray(r["fit"]))) < 1e-6
     assert np.isclose(m.edf_, r["edf"], atol=1e-6)
     assert np.isclose(m.statistics_["sp"][0], r["sp"], rtol=1e-4)
-    with pytest.raises(ValueError, match="Penalty order|penalty order"):
+    with pytest.raises(ValueError, match=r"Penalty order|penalty order"):
         GAMCore("s(0,bs='cp',k=4,m=(2,4))", method="REML").fit(x.reshape(-1, 1), y)
     # m_pen=0 has full-rank identity penalty; keep mathematically correct metadata.
     from magli.wood._smooths import build_smooth_basis
 
-    X, [S], meta = build_smooth_basis(x, bs="cp", k=8, m=(0, 0))
+    _X, [S], meta = build_smooth_basis(x, bs="cp", k=8, m=(0, 0))
     assert meta["rank"] == 8 and meta["null_space_dim"] == 0
     assert np.allclose(S, np.eye(8))
 
@@ -548,7 +547,6 @@ def test_select_partial_zero_sp_matches_mgcv(kind, formula, rformula):
 
 
 def test_tensor_np_threshold_matches_mgcv():
-    rng = np.random.default_rng(95)
     n = 80
     x = np.linspace(0.0, 1.0, n)
     z = np.sin(np.pi * x / 2.0)
@@ -608,7 +606,7 @@ def test_ps_bs_cp_knot_range_and_unordered_boundary_match_mgcv(bs):
     assert np.isclose(model.edf_, r["edf"], atol=1e-4)
     assert np.isclose(model.statistics_["sp"][0], r["sp"], rtol=1e-3)
     full = np.linspace(0.2, 0.8, 10 if bs != "cp" else 7).tolist()
-    with pytest.raises(ValueError, match="data must be in the range|out of range"):
+    with pytest.raises(ValueError, match=r"data must be in the range|out of range"):
         GAMCore(
             f"s(0,bs='{bs}',k=6,knots={full!r})", method="REML"
         ).fit(x.reshape(-1, 1), y)
@@ -1209,7 +1207,7 @@ def test_tp_large_n_deterministic_quantile_knots_contract_vs_mgcv():
     x = np.concatenate([rng.uniform(0.0, 0.2, 1500), rng.uniform(0.2, 1.0, 1000)])
     y = np.sin(8.0 * np.pi * x) + rng.normal(0.0, 0.2, n)
 
-    X, [S], meta = build_tp_basis(x, k=10)
+    X, [_S], meta = build_tp_basis(x, k=10)
     assert X.shape == (n, 10)
     assert len(meta["Xu"]) == 2000
     xc = x - np.mean(x)
@@ -1218,7 +1216,7 @@ def test_tp_large_n_deterministic_quantile_knots_contract_vs_mgcv():
 
     # Deterministic and permutation-invariant knot placement and basis.
     perm = rng.permutation(n)
-    Xp, [Sp], metap = build_tp_basis(x[perm], k=10)
+    Xp, [_Sp], metap = build_tp_basis(x[perm], k=10)
     assert np.allclose(metap["Xu"], meta["Xu"], rtol=0.0, atol=1e-12)
     assert np.allclose(predict_smooth_basis(x, meta), predict_smooth_basis(x, metap), atol=1e-10)
     assert np.allclose(Xp, X[perm], atol=1e-8)
@@ -1433,7 +1431,7 @@ def test_zero_weight_all_rows_basis_scale_summary_check_vs_mgcv():
         ("fix_gcv", "s(0,bs='cr',k=8,sp=0.5)", 's(x, bs="cr", k=8, sp=0.5)',
          "GCV", "GCV.Cp", True),
     ]
-    for name, pyf, rf, method, rmethod, check_sp in cases:
+    for _name, pyf, rf, method, rmethod, check_sp in cases:
         r = run_r(
             f"""
             w <- payload$w; y <- payload$y
@@ -2025,7 +2023,6 @@ def test_anova_response_identity_negative_f_and_options_vs_mgcv():
     r_df_F = _num_vec(r["df_F"])
     r_df_p = _num_vec(r["df_p"])
     r_dc_p = _num_vec(r["dc_p"])
-    r_fr_F = _num_vec(r["fr_F"])
     r_fr_p = _num_vec(r["fr_p"])
     r_pterms_df = _num_vec(r["pterms_df"])
     r_pterms_F = _num_vec(r["pterms_F"])
@@ -2652,6 +2649,7 @@ def test_accessors_zero_weights_and_eilers_vs_mgcv():
 def test_small_p_tail_imhof_tight_r_fallback_and_extreme_stability():
     """Item 39/DG10: accurate Imhof small tails vs tight-tolerance mgcv Davies."""
     from scipy import stats as scipy_stats
+
     from magli.wood._tests import _liu2, _psum_chisq
 
     r = run_r(
@@ -2718,7 +2716,8 @@ def test_small_p_tail_imhof_tight_r_fallback_and_extreme_stability():
 
 
 def test_item40_validation_api_cleanup_vs_mgcv():
-    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.eilers import GAMCore as EilersCore
+    from magli.eilers import LinGAM as EilersLinGAM
 
     rng = np.random.default_rng(140)
     n = 60
@@ -2734,7 +2733,7 @@ def test_item40_validation_api_cleanup_vs_mgcv():
         lambda: EilersCore("f(0)").fit(X_mix, y_mix),
         lambda: GAMCore("s(0,bs='re')").fit(X_mix, y_mix),
     ):
-        with pytest.raises(ValueError, match="mixed|uniformly typed|unorderable"):
+        with pytest.raises(ValueError, match=r"mixed|uniformly typed|unorderable"):
             fn()
 
     # String booleans are rejected rather than silently truthy; 0/1 fit_intercept
@@ -2830,7 +2829,7 @@ def test_item40_validation_api_cleanup_vs_mgcv():
     lm.fit(x, y)
     assert np.isfinite(lm.lam)
     assert np.isclose(lm.lam, lm.statistics_["sp"][0])
-    old_pred = lm.predict(x[:5])
+    lm.predict(x[:5])
     lm.lam = 0.5
     assert not lm.is_fitted and lm.lam == 0.5
     lm.fit(x, y)
@@ -2856,7 +2855,8 @@ def test_item40_validation_api_cleanup_vs_mgcv():
 
 
 def test_item41_method_semantics_aliases_gridsearch_and_lingam_intercept():
-    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.eilers import GAMCore as EilersCore
+    from magli.eilers import LinGAM as EilersLinGAM
     from magli.wood import fit_wood_engine
 
     rng = np.random.default_rng(141)
@@ -2865,7 +2865,7 @@ def test_item41_method_semantics_aliases_gridsearch_and_lingam_intercept():
     z = rng.uniform(size=n)
     X = np.column_stack([x, z])
     y = np.sin(2.0 * np.pi * x) + 0.3 * z + rng.normal(0.0, 0.15, n)
-    y_center = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
+    _ = rng.normal(0.0, 0.15, n)
 
     # Default method is documented REML (diverging from mgcv's GCV.Cp default).
     r = run_r(
@@ -2968,7 +2968,7 @@ def test_item41_method_semantics_aliases_gridsearch_and_lingam_intercept():
         assert m_wi.fit_intercept is True and len(m_wi.coef_) == len(g_ni.coef_) + 1
         # gridsearch preserves fit_intercept=False
         gs_ni = Cls(fit_intercept=False, **kwargs).gridsearch(
-            x, y, n_splines=[6, 8] if Cls is EilersLinGAM else [6, 8]
+            x, y, n_splines=[6, 8]
         )
         assert gs_ni.fit_intercept is False
         assert np.all(np.isfinite(gs_ni.predict(x)))
@@ -3007,7 +3007,8 @@ def test_item42_documentation_contract_corrections():
 
 
 def test_item43_offset_support_vs_mgcv():
-    from magli.eilers import GAMCore as EilersCore, LinGAM as EilersLinGAM
+    from magli.eilers import GAMCore as EilersCore
+    from magli.eilers import LinGAM as EilersLinGAM
 
     rng = np.random.default_rng(143)
     n = 120
@@ -3136,7 +3137,7 @@ def test_item43_offset_support_vs_mgcv():
     assert np.allclose(m_f_reml.check(X, y, seed=0)["k_index"], r["f_reml"]["k_index"], rtol=1e-4, atol=1e-4)
 
     # Check coefficient order parity (parametric first in summary order vs formula order).
-    p_idx = [len(m_f_reml.coef_) - 1] + list(range(*m_f_reml._coef_slices[1])) + list(range(*m_f_reml._coef_slices[0]))
+    p_idx = [len(m_f_reml.coef_) - 1, *list(range(*m_f_reml._coef_slices[1])), *list(range(*m_f_reml._coef_slices[0]))]
     assert np.allclose(m_f_reml.coef_[p_idx], r["f_reml"]["coef"], rtol=1e-4, atol=1e-5)
 
     # Explicit offset= argument: predict excludes training offset unless supplied;
@@ -3659,6 +3660,7 @@ def test_item44_edge_cases_review_fixes_vs_mgcv():
 def test_ponytail_audit2_fixes_and_mgcv_parity():
     """Verify all 16 ponytail-audit fixes with R mgcv numerical parity checks."""
     import warnings as _warnings
+
     from magli import eilers
     from magli.wood import LinGAM as WoodLinGAM
     from magli.wood._terms import _dependent_smooth_columns
@@ -3899,7 +3901,7 @@ def test_ponytail_audit2_fixes_and_mgcv_parity():
 
     # 4. vcov(dispersion=...) rejects invalid values
     for bad_disp in (-1.0, 0.0, np.nan, np.inf, True):
-        with pytest.raises(ValueError, match="dispersion|scale"):
+        with pytest.raises(ValueError, match=r"dispersion|scale"):
             m_sum.vcov(dispersion=bad_disp)
 
     # 5 & 11. influence() and cooks_distance() vs R mgcv, plus exact/constant Wood fits
@@ -4021,6 +4023,7 @@ def test_ponytail_audit2_fixes_and_mgcv_parity():
 def test_ponytail_audit3_fixes_and_mgcv_parity():
     """Verify all ponytail-audit fixes against R mgcv 1.9.4 numerical parity."""
     import warnings as _warnings
+
     from magli import eilers
     from magli.wood import LinGAM as WoodLinGAM
 
@@ -4359,10 +4362,12 @@ def test_ponytail_audit3_fixes_and_mgcv_parity():
 def test_ponytail_audit2_fixes_vs_mgcv():
     """Verify all 11 audit fixes against R mgcv on exact edge-case configs."""
     import warnings as _warnings
+
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+
     from magli import eilers
     from magli.wood import LinGAM as WoodLinGAM
 
@@ -4931,7 +4936,8 @@ def test_ponytail_audit14_fixes_vs_mgcv():
     assert np.isclose(sd5_d["s_table"][0]["p_value"], r["sat5_disp_s_p"], rtol=1e-6, atol=1e-6)
 
     # Saturated + constant response returns NaN consistently in Wood & Eilers (matching mgcv)
-    _is_nan = lambda v: v == "NaN" or (isinstance(v, (int, float)) and np.isnan(v))
+    def _is_nan(v):
+        return v == "NaN" or (isinstance(v, (int, float)) and np.isnan(v))
     assert all(_is_nan(v) for v in r["sat2c_p_p"]) and _is_nan(r["sat2c_pt_p"])
     for backend in (GAMCore, eilers.GAMCore):
         kw_m = {"method": "GCV.Cp"} if backend is GAMCore else {}

@@ -5,8 +5,9 @@ import pytest
 from scipy import stats
 
 from magli.eilers import GAMCore, LinGAM
-from magli.wood import GAMCore as WoodGAMCore, LinGAM as WoodLinGAM
 from magli.eilers._bspline import b_spline_basis
+from magli.wood import GAMCore as WoodGAMCore
+from magli.wood import LinGAM as WoodLinGAM
 
 
 def test_bspline_linear_extrapolation():
@@ -545,6 +546,7 @@ def test_audit8_constrained_gridsearch_and_tiny_scale():
 def test_audit_fixes_edf_aliases_njobs_and_periodic_inf():
     """Verify lam=0 no-intercept EDF, alias conflict errors, n_jobs checks, and periodic inf."""
     import warnings
+
     from magli.eilers._bspline import b_spline_basis
 
     x = np.linspace(0.0, 1.0, 40)

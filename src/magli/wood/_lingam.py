@@ -280,11 +280,11 @@ class LinGAM(GAMCore):
         w_in = _resolve_weights_arg(weights, sample_weight)
         fit_cols = list(x.columns) if hasattr(x, "columns") else None
         x_arr, y_arr, w_arr = _validate_xyw(
-            x, y, w_in, allow_2col=(self._fam.name == "binomial")
+            x, y, w_in, allow_2col=self._fam.supports_2col_binomial
         )
         trials = (
             np.sum(y_arr, axis=1)
-            if (self._fam.name == "binomial" and y_arr.ndim == 2)
+            if (self._fam.supports_2col_binomial and y_arr.ndim == 2)
             else None
         )
         y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
@@ -376,7 +376,7 @@ class LinGAM(GAMCore):
         w_in = _resolve_weights_arg(weights, sample_weight)
         fit_cols = list(x.columns) if hasattr(x, "columns") else None
         x_arr, y_arr, w_arr = _validate_xyw(
-            x, y, w_in, allow_2col=(self._fam.name == "binomial")
+            x, y, w_in, allow_2col=self._fam.supports_2col_binomial
         )
         trials = np.sum(y_arr, axis=1) if y_arr.ndim == 2 else None
         y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
@@ -444,27 +444,16 @@ class LinGAM(GAMCore):
 
             for l_cand in lam_list:
                 try:
-                    # Lightweight clone avoids deepcopying cached basis arrays across lam candidates.
-                    cand = LinGAM.__new__(LinGAM)
-                    cand.__dict__.update(cand_base.__dict__)
-                    cand._init_params = dict(cand_base._init_params)
-                    term_clone = copy.copy(cand_base._terms[0])
-                    cand._terms = [term_clone]
-                    cand._term_configs = [
-                        {
-                            **cand_base._term_configs[0],
-                            "kwargs": dict(cand_base._term_configs[0]["kwargs"]),
-                        }
-                    ]
-                    cand.lam = l_cand
-                    cand._training_binom_trials = trials
+                    cand = _clone_lam_candidate(cand_base, l_cand, trials)
                     cand._fit_compiled(
                         x_arr, y_arr, w_arr, compute_inference=False,
                         clear_cache=False, offset=offset, _qr_cache=qr_cache,
                     )
-                    assert cand.statistics_ is not None
-                    if best_cand is None or cand.statistics_[crit_key] < best_score:
-                        best_score = cand.statistics_[crit_key]
+                    cand_stats = cand.statistics_
+                    if cand_stats is None:
+                        raise RuntimeError("Fitted candidate is missing statistics.")
+                    if best_cand is None or cand_stats[crit_key] < best_score:
+                        best_score = cand_stats[crit_key]
                         best_cand = cand
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     last_err = exc
@@ -515,6 +504,25 @@ class LinGAM(GAMCore):
             n_grid=n_grid,
             figsize=figsize,
         )
+
+
+def _clone_lam_candidate(
+    cand_base: LinGAM, l_cand: float | None, trials: np.ndarray | None
+) -> LinGAM:
+    """Lightweight clone avoiding deepcopying cached basis arrays across lam candidates."""
+    cand = LinGAM.__new__(LinGAM)
+    cand.__dict__.update(cand_base.__dict__)
+    cand._init_params = dict(cand_base._init_params)
+    cand._terms = [copy.copy(cand_base._terms[0])]
+    cand._term_configs = [
+        {
+            **cand_base._term_configs[0],
+            "kwargs": dict(cand_base._term_configs[0]["kwargs"]),
+        }
+    ]
+    cand.lam = l_cand
+    cand._training_binom_trials = trials
+    return cand
 
 
 class LogisticGAM(LinGAM):

@@ -15,9 +15,7 @@ import json
 import os
 import shutil
 import subprocess
-from typing import Any, Dict, Optional
-
-import numpy as np
+from typing import Any
 
 R_CANDIDATES = [
     shutil.which("Rscript"),
@@ -38,7 +36,7 @@ def _json_default(obj: Any) -> Any:
     raise TypeError(f"Payload is not JSON-serializable: {type(obj).__name__}")
 
 
-def _r_prelude(payload: Optional[Dict[str, Any]]) -> str:
+def _r_prelude(payload: dict[str, Any] | None) -> str:
     if payload is None:
         payload_expr = "list()"
     else:
@@ -52,7 +50,7 @@ def _r_prelude(payload: Optional[Dict[str, Any]]) -> str:
     )
 
 
-def _parse_json(stdout: str) -> Optional[Any]:
+def _parse_json(stdout: str) -> Any | None:
     lines = stdout.strip().splitlines()
     for i in range(len(lines)):
         try:
@@ -64,10 +62,10 @@ def _parse_json(stdout: str) -> Optional[Any]:
 
 def run_r_raw(
     script: str,
-    payload: Optional[Dict[str, Any]] = None,
+    payload: dict[str, Any] | None = None,
     *,
     timeout: int = 120,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run an R script through ``Rscript --vanilla -`` and return raw output."""
     if RSCRIPT_PATH is None:
         raise RuntimeError("Rscript not installed.")
@@ -90,7 +88,7 @@ def run_r_raw(
 
 def run_r(
     script: str,
-    payload: Optional[Dict[str, Any]] = None,
+    payload: dict[str, Any] | None = None,
     *,
     timeout: int = 120,
 ) -> Any:
@@ -110,7 +108,7 @@ def run_r(
 
 
 @functools.lru_cache(maxsize=1)
-def mgcv_info() -> Dict[str, str]:
+def mgcv_info() -> dict[str, str]:
     """Return the local R/mgcv/jsonlite versions used as the parity oracle."""
     return run_r(
         """

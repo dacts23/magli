@@ -4,8 +4,10 @@ import numpy as np
 import pytest
 
 from magli._formula import parse_formula
-from magli.eilers import GAMCore as EilersGAM, LinGAM as EilersLin
-from magli.wood import GAMCore as WoodGAM, LinGAM as WoodLin
+from magli.eilers import GAMCore as EilersGAM
+from magli.eilers import LinGAM as EilersLin
+from magli.wood import GAMCore as WoodGAM
+from magli.wood import LinGAM as WoodLin
 from test_wood_vs_r import RSCRIPT_PATH, run_r_gam
 
 
@@ -19,7 +21,8 @@ def test_wood_oos_and_extrapolation_vs_r():
     x_in = np.linspace(0.05, 0.95, 25)
     x_out = np.array([-0.25, -0.05, 1.05, 1.25])
     y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.15, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     bases = ["tp", "ts", "cr", "cs", "cc", "ps", "cp", "bs"]
     r = run_r_gam(
@@ -75,7 +78,8 @@ def test_wood_advanced_combinations_vs_r():
         + rng.normal(0.0, 0.2, n)
     )
     y_3d = np.sin(np.pi * x0) * np.cos(np.pi * x1) + 0.5 * x2**2 + rng.normal(0.0, 0.1, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     r = run_r_gam(
         f"""
@@ -339,7 +343,8 @@ def test_wood_large_n_and_custom_knots_vs_r(tmp_path):
     rng_k = np.random.default_rng(7)
     x_k = rng_k.uniform(0.0, 1.0, 80)
     y_k = np.sin(2.0 * np.pi * x_k) + rng_k.normal(0.0, 0.15, 80)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
     k_cr = [round(float(v), 12) for v in np.linspace(0.05, 0.95, 7)]
     k_bounds = [-0.1, 1.1]
     for bs, kn in [("cr", k_cr), ("cc", k_cr), ("ps", k_bounds), ("bs", k_bounds), ("cp", k_bounds)]:
@@ -375,7 +380,8 @@ def test_wood_ti_all_bases_and_oos_vs_r():
     X_oos = np.column_stack(
         [rng.uniform(0.05, 0.95, 15), rng.uniform(-0.8, 0.8, 15), rng.uniform(0.1, 1.9, 15)]
     )
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     r = run_r_gam(
         f"""
@@ -442,7 +448,8 @@ def test_wood_weighted_reml_score_and_gcv_boundary_vs_r():
         + rng.normal(0.0, 0.2, n)
     )
     w = rng.uniform(0.4, 2.0, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     r = run_r_gam(
         f"""
@@ -479,7 +486,8 @@ def test_wood_spline_order_te_advanced_and_terms_vs_r():
     n = 110
     X = rng.uniform(0.0, 1.0, (n, 4))
     y = np.sin(2.0 * np.pi * X[:, 0]) + 0.6 * X[:, 1] * X[:, 2] + 0.3 * X[:, 3] + rng.normal(0.0, 0.15, n)
-    f = lambda a: ",".join(f"{v:.15g}" for v in a)
+    def f(a):
+        return ",".join(f"{v:.15g}" for v in a)
 
     # GAMCore spline_order=2 matches WoodLin and R m=c(1,2) / m=c(2,2)
     r = run_r_gam(

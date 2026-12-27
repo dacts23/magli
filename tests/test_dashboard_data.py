@@ -5,7 +5,6 @@ from pathlib import Path
 
 import numpy as np
 
-
 GENERATOR = Path(__file__).parents[1] / "docs" / "generate_dashboard_data.py"
 spec = importlib.util.spec_from_file_location("dashboard_data", GENERATOR)
 dashboard_data = importlib.util.module_from_spec(spec)

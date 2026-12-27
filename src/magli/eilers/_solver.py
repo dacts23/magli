@@ -1,7 +1,8 @@
 """Penalized least-squares, Cholesky, and active-set constrained solvers for Eilers P-splines."""
 
+from __future__ import annotations
+
 import warnings
-from typing import Optional, Tuple
 
 import numpy as np
 from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
@@ -14,7 +15,7 @@ from ._terms import _SplineTerm, _Term
 def _pirls_factors(
     R: np.ndarray,
     P: np.ndarray,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute (U1, Vt_d @ U1.T, Vt_d @ Vt_d.T) for precomputed QR factor R and penalty P."""
     eps = np.finfo(float).eps
     # Eigendecompose symmetric P instead of Cholesky so huge lam cannot fail on tiny negative roundoff.
@@ -33,7 +34,7 @@ def solve_pirls(
     X: np.ndarray,
     y: np.ndarray,
     P: np.ndarray,
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Solve penalized least squares: (X^T X + P) beta = X^T y."""
     Q, R = np.linalg.qr(X)
     U1, B_q, _ = _pirls_factors(R, P)
@@ -158,14 +159,14 @@ def _solve_constrained_grid(
 def solve_pirls_family(
     X: np.ndarray,
     y: np.ndarray,
-    weights: Optional[np.ndarray],
-    offset: Optional[np.ndarray],
+    weights: np.ndarray | None,
+    offset: np.ndarray | None,
     P: np.ndarray,
     family: Family,
     terms: list[_Term],
     coef_slices: list[tuple[int, int]],
     fit_intercept: bool,
-    beta_init: Optional[np.ndarray] = None,
+    beta_init: np.ndarray | None = None,
     max_iter: int = 100,
     tol: float = 1e-10,
 ) -> dict:

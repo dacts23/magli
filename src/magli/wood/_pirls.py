@@ -18,7 +18,14 @@ from ._criteria import (
     _solve_penalized_system,
 )
 from ._inference import _assemble_vc_and_edf2, _assess_fit_degeneracy, _compute_term_tests
-from ._optimizer import _optimize_wood_rho
+from ._optimizer import (
+    _build_unit_penalty,
+    _default_optimizer_info,
+    _degenerate_term_tests,
+    _optimize_wood_rho,
+    _valid_sp_opt,
+    _validate_offset_vec,
+)
 
 
 def _penalty_energy(
@@ -89,7 +96,8 @@ def _pirls_wood(
         coef_cur, log_det_H_cur, _, _, H_inv_cur = _solve_penalized_system(
             XtWX_cur + S_total, Xty_cur, eye_p, need_inv=True
         )
-        assert H_inv_cur is not None
+        if H_inv_cur is None:
+            raise RuntimeError("Penalized system solver did not return H_inv.")
         return W_cur, XtWX_cur, H_inv_cur, log_det_H_cur, coef_cur
 
     mu_init = family.init_mu(y_arr, w_arr)
@@ -441,19 +449,23 @@ def _laplace_reml_score_and_grad(
 
     ls1 = 0.0
     is_floored = False
+    y_p: np.ndarray | None = None
+    w_p: np.ndarray | None = None
     if is_pearson:
-        assert y is not None and w is not None
+        if y is None or w is None:
+            raise ValueError("P-REML/P-ML requires y and w.")
+        y_p, w_p = y, w
         reml_ind = 1.0 if method == "P-REML" else 0.0
         mu_c = family.clip_mu(pirls["mu"])
         V_c = np.maximum(family.variance(mu_c), np.finfo(float).tiny)
-        pearson_ss = float(np.sum(w[active] * (y[active] - mu_c[active]) ** 2 / V_c[active]))
+        pearson_ss = float(np.sum(w_p[active] * (y_p[active] - mu_c[active]) ** 2 / V_c[active]))
         denom_p = max(float(n_obs - pen["M_p"]), 1.0)
-        w_max = float(np.max(w[active])) if np.any(active) else 1.0
+        w_max = float(np.max(w_p[active])) if np.any(active) else 1.0
         phi_floor = max(1e-150, w_max / 1e150)
         raw_phi = pearson_ss / denom_p
         is_floored = raw_phi <= phi_floor
         phi = max(Dp / denom_p, phi_floor) if is_floored else raw_phi
-        ls0, ls1, _ = family.ls_sat_and_derivs(y, w, scale=phi)
+        ls0, ls1, _ = family.ls_sat_and_derivs(y_p, w_p, scale=phi)
         score = (
             0.5 * Dp / phi
             - ls0
@@ -486,14 +498,13 @@ def _laplace_reml_score_and_grad(
 
     grad_phi_beta: np.ndarray | None = None
     dscore_dphi_neg = 0.0
-    if is_pearson and not is_floored:
-        assert y is not None and w is not None
+    if is_pearson and not is_floored and y_p is not None and w_p is not None:
         dscore_dphi_neg = Dp / (2.0 * phi**2) + reml_ind * pen["M_p"] / (2.0 * phi) + ls1
-        resid = y[active] - mu_c[active]
+        resid = y_p[active] - mu_c[active]
         dmu = family.link.dmu_deta(pirls["eta"][active])
         dV = family.dvar_dmu(mu_c[active])
         dphi_deta = (
-            w[active]
+            w_p[active]
             * dmu
             * (-2.0 * resid / V_c[active] - (resid**2) * dV / (V_c[active] ** 2))
             / denom_p
@@ -580,7 +591,8 @@ def _laplace_outer_inference(
                 optimizer_info["hessian_positive_definite"] = bool(scale_block[1] > 0.0)
         return None, None
 
-    assert opt_x is not None
+    if opt_x is None:
+        raise ValueError("opt_x is required when free smoothing parameters exist.")
     hess_rho = np.zeros((m, m), dtype=float)
     step = 1e-4 * np.maximum(1.0, np.abs(opt_x))
     eval_kwargs: dict[str, Any] = {"compute_grad": True}
@@ -736,6 +748,82 @@ def _eval_wood_family_criterion(
     )
 
 
+def _resolve_family_sp(
+    X: np.ndarray,
+    y_arr: np.ndarray,
+    w: np.ndarray,
+    active: np.ndarray,
+    p: int,
+    n_obs: int,
+    method: str,
+    scale_estimated: bool,
+    pen: dict[str, Any],
+    sp_opt: list[float] | None,
+    family: Family,
+    _eval: Any,
+) -> tuple[list[float], np.ndarray | None, dict[str, Any] | None, str, bool]:
+    """Resolve non-Gaussian smoothing parameters via fixed values, supplied sp_opt, or optimization."""
+    free_indices = pen["free_indices"]
+    if len(free_indices) == 0:
+        return list(pen["sp_vals"]), None, None, "fixed smoothing parameters", False
+    valid_sp = _valid_sp_opt(sp_opt, pen["n_pens"], free_indices)
+    if valid_sp is not None:
+        best_sp = list(pen["sp_vals"])
+        for idx in free_indices:
+            best_sp[idx] = float(valid_sp[idx])
+        opt_x = np.log(np.array([best_sp[idx] for idx in free_indices], dtype=float))
+        return best_sp, opt_x, None, "smoothing parameters supplied", False
+    if method not in ("GCV", "GCV.CP", "UBRE", "REML", "ML", "P-REML", "P-ML"):
+        raise NotImplementedError(
+            "Free smoothing parameter estimation for non-Gaussian Wood GAMs "
+            f"with method='{method}' is not implemented."
+        )
+    mu_init = family.init_mu(y_arr, w)
+    eta_init = family.link.clip_eta(family.link.link(mu_init))
+    W_init, _ = family.fisher_score_weights(y_arr, mu_init, eta_init, w, active)
+    XtWX_init = X.T @ (W_init[:, None] * X)
+    y_energy = (
+        float(np.sum(w[active] * y_arr[active] ** 2))
+        if scale_estimated and n_obs > 0
+        else 1.0
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        (
+            opt_x, _, _, _, _, _, _, best_sp, opt_updates, warn_outward,
+        ) = _optimize_wood_rho(
+            XtWX_init, pen, free_indices, p, method, _eval, y_energy=y_energy
+        )
+    return best_sp, opt_x, opt_updates, str(opt_updates["message"]), warn_outward
+
+
+def _estimate_family_scale(
+    y_arr: np.ndarray,
+    mu: np.ndarray,
+    w: np.ndarray,
+    active: np.ndarray,
+    n: int,
+    total_edf: float,
+    family: Family,
+) -> tuple[float, float]:
+    """Estimate dispersion parameter matching mgcv 1.9.4 default scale.est='fletcher'."""
+    mu_all = family.clip_mu(mu)
+    V_all = np.maximum(family.variance(mu_all), np.finfo(float).tiny)
+    pearson_ss = float(np.sum(w[active] * (y_arr[active] - mu[active]) ** 2 / V_all[active]))
+    denom_phi = float(n) - total_edf
+    if denom_phi <= 1e-5 * max(1.0, float(n)):
+        return float("nan"), pearson_ss
+    scale_val = pearson_ss / denom_phi
+    # Match mgcv 1.9.4 default scale.est="fletcher" (uses mean over all rows).
+    s_bar = max(
+        -0.9,
+        float(np.mean(family.dvar_dmu(mu_all) * (y_arr - mu) / V_all)),
+    )
+    if np.isfinite(s_bar):
+        scale_val = scale_val / (1.0 + s_bar)
+    return scale_val, pearson_ss
+
+
 def fit_wood_family_engine(
     X: np.ndarray,
     y: np.ndarray,
@@ -772,14 +860,8 @@ def fit_wood_family_engine(
 
     w = np.ones(n, dtype=float) if weights is None else np.asarray(weights, dtype=float)
     y_arr = family.validate_y(y, w)
-    if offset is not None:
-        off = np.asarray(offset, dtype=float).ravel()
-        if len(off) != n:
-            raise ValueError(f"offset length ({len(off)}) must match n_samples ({n}).")
-        if not np.all(np.isfinite(off)):
-            raise ValueError("offset must be finite.")
-    else:
-        off = np.zeros(n, dtype=float)
+    off_valid = _validate_offset_vec(offset, n)
+    off = np.zeros(n, dtype=float) if off_valid is None else off_valid
 
     active = w > 0.0
     n_obs = int(np.sum(active))
@@ -800,7 +882,6 @@ def fit_wood_family_engine(
     )
 
     pen = _setup_penalties(S_list, sp_fixed, p)
-    n_pens = pen["n_pens"]
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
@@ -830,66 +911,19 @@ def fit_wood_family_engine(
             n_gcv=n,
         )
 
-    opt_x: np.ndarray | None = None
-    opt_updates: dict[str, Any] | None = None
-    if len(free_indices) > 0:
-        if (
-            sp_opt is not None
-            and len(sp_opt) == n_pens
-            and all(
-                sp_opt[idx] is not None and np.isfinite(sp_opt[idx]) and sp_opt[idx] > 0.0
-                for idx in free_indices
-            )
-        ):
-            best_sp = list(pen["sp_vals"])
-            for idx in free_indices:
-                best_sp[idx] = float(sp_opt[idx])
-            opt_x = np.log(np.array([best_sp[idx] for idx in free_indices], dtype=float))
-            opt_message = "smoothing parameters supplied"
-        elif method in ("GCV", "GCV.CP", "UBRE", "REML", "ML", "P-REML", "P-ML"):
-            mu_init = family.init_mu(y_arr, w)
-            eta_init = family.link.clip_eta(family.link.link(mu_init))
-            W_init, _ = family.fisher_score_weights(
-                y_arr, mu_init, eta_init, w, active
-            )
-            XtWX_init = X.T @ (W_init[:, None] * X)
-            y_energy = (
-                float(np.sum(w[active] * y_arr[active] ** 2))
-                if scale_estimated and n_obs > 0
-                else 1.0
-            )
-
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", RuntimeWarning)
-                (
-                    opt_x, _, _, _, _, _, _, best_sp, opt_updates, warn_outward,
-                ) = _optimize_wood_rho(
-                    XtWX_init, pen, free_indices, p, method, _eval, y_energy=y_energy
-                )
-            opt_message = str(opt_updates["message"])
-            if warn_outward:
-                warnings.warn(
-                    "Smoothing parameter optimization stopped at a bound with an "
-                    "outward gradient.",
-                    RuntimeWarning,
-                    stacklevel=2,
-                )
-        else:
-            raise NotImplementedError(
-                "Free smoothing parameter estimation for non-Gaussian Wood GAMs "
-                f"with method='{method}' is not implemented."
-            )
-    else:
-        best_sp = list(pen["sp_vals"])
-        opt_message = "fixed smoothing parameters"
+    best_sp, opt_x, opt_updates, opt_message, warn_outward = _resolve_family_sp(
+        X, y_arr, w, active, p, n_obs, method, scale_estimated, pen, sp_opt, family, _eval
+    )
+    if warn_outward:
+        warnings.warn(
+            "Smoothing parameter optimization stopped at a bound with an "
+            "outward gradient.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
 
     S_final = _assemble_penalty(pen_bounds, pen_sub, best_sp, p)
-    S_unit = np.zeros((p, p), dtype=float)
-    for (s0, s1), sub, l_val in zip(pen_bounds, pen_sub, best_sp):
-        if s1 > s0 and l_val > 0.0:
-            s_norm = float(np.max(np.abs(sub)))
-            if s_norm > 0.0:
-                S_unit[s0:s1, s0:s1] += sub / s_norm
+    S_unit = _build_unit_penalty(pen_bounds, pen_sub, best_sp, p)
 
     pirls = _pirls_wood(X, y_arr, w, off, S_final, family, pen=pen, sp_vals=best_sp)
     coef = pirls["coef"]
@@ -905,25 +939,13 @@ def fit_wood_family_engine(
     total_edf = float(np.sum(edf_per_coef))
     edf1_per_coef = 2.0 * edf_per_coef - np.einsum("ij,ji->i", H_inv_XtWX, H_inv_XtWX)
 
-    if scale_estimated:
-        mu_all = family.clip_mu(mu)
-        V_all = np.maximum(family.variance(mu_all), np.finfo(float).tiny)
-        pearson_ss = float(np.sum(w[active] * (y_arr[active] - mu[active]) ** 2 / V_all[active]))
-        denom_phi = float(n) - total_edf
-        if denom_phi > 1e-5 * max(1.0, float(n)):
-            scale_val = pearson_ss / denom_phi
-            # Match mgcv 1.9.4 default scale.est="fletcher" (uses mean over all rows).
-            s_bar = max(
-                -0.9,
-                float(np.mean(family.dvar_dmu(mu_all) * (y_arr - mu) / V_all)),
-            )
-            if np.isfinite(s_bar):
-                scale_val = scale_val / (1.0 + s_bar)
-        else:
-            scale_val = float("nan")
+    if phi_fixed is None:
+        scale_val, pearson_ss = _estimate_family_scale(
+            y_arr, mu, w, active, n, total_edf, family
+        )
     else:
-        assert phi_fixed is not None
         scale_val = float(phi_fixed)
+        pearson_ss = 0.0
 
     Vp = scale_val * H_inv
     Ve = scale_val * Ve_unscaled
@@ -935,19 +957,9 @@ def fit_wood_family_engine(
     else:
         R = np.zeros((0, p), dtype=float)
 
-    optimizer_info: dict[str, Any] = {
-        "success": bool(pirls["converged"]),
-        "nit": int(pirls["n_iter"]),
-        "nfev": 0,
-        "grad_norm": 0.0,
-        "hessian_positive_definite": None,
-        "at_lower_bound": False,
-        "at_upper_bound": False,
-        "n_starts": 0,
-        "message": opt_message,
-        "grad": None,
-        "hess": None,
-    }
+    optimizer_info = _default_optimizer_info(
+        opt_message, success=bool(pirls["converged"]), nit=int(pirls["n_iter"])
+    )
     if opt_updates is not None:
         optimizer_info.update(opt_updates)
         optimizer_info["success"] = bool(opt_updates["success"]) and bool(pirls["converged"])
@@ -996,7 +1008,9 @@ def fit_wood_family_engine(
                 X, y_arr, w, pirls, active, S_final, family
             )
 
-            def _eval_fixed_phi(rho_v: np.ndarray, *, compute_grad: bool = False, phi_fixed: float | None = None) -> Any:
+            def _eval_fixed_phi(
+                rho_v: np.ndarray, *, compute_grad: bool = False, phi_fixed: float | None = None
+            ) -> Any:
                 return _eval(rho_v, compute_grad=compute_grad, phi_fixed_override=phi_fixed)
 
             is_p_meth = method in ("P-REML", "P-ML")
@@ -1026,15 +1040,13 @@ def fit_wood_family_engine(
 
     if compute_inference and coef_slices is not None:
         if constant_response:
-            edf_per_term = [float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices]
-            f_stat_per_term = [0.0] * len(coef_slices)
-            p_values_per_term = [1.0] * len(coef_slices)
-            ref_df_per_term = [0.0] * len(coef_slices)
+            edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = (
+                _degenerate_term_tests(edf_per_coef, coef_slices, nan_stats=False)
+            )
         elif is_saturated and scale_estimated:
-            edf_per_term = [float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices]
-            f_stat_per_term = [float("nan")] * len(coef_slices)
-            p_values_per_term = [float("nan")] * len(coef_slices)
-            ref_df_per_term = [0.0] * len(coef_slices)
+            edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = (
+                _degenerate_term_tests(edf_per_coef, coef_slices, nan_stats=True)
+            )
         else:
             df2_test = max(float(n_obs) - total_edf, 1.0) if scale_estimated else -1.0
             edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = (
@@ -1060,12 +1072,11 @@ def fit_wood_family_engine(
     if scale_estimated:
         reported_method = "GCV" if method == "GCV.CP" else method
         denom_gcv = float(n) - gamma * total_edf
-        gcv_val = (
+        crit_val = (
             float(n * deviance / denom_gcv**2)
             if n > 0 and denom_gcv > 0.0
             else float("nan")
         )
-        crit_val = gcv_val
     else:
         reported_method = "UBRE" if method == "GCV.CP" else method
         crit_val = (

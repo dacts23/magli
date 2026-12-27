@@ -249,6 +249,91 @@ def _optimize_wood_rho(
     )
 
 
+def _validate_offset_vec(offset: np.ndarray | None, n: int) -> np.ndarray | None:
+    """Validate optional additive offset vector as finite 1D floats of length n."""
+    if offset is None:
+        return None
+    off = np.asarray(offset, dtype=float).ravel()
+    if len(off) != n:
+        raise ValueError(f"offset length ({len(off)}) must match n_samples ({n}).")
+    if not np.all(np.isfinite(off)):
+        raise ValueError("offset must be finite.")
+    return off
+
+
+def _valid_sp_opt(
+    sp_opt: list[float] | None, n_pens: int, free_indices: list[int]
+) -> list[float] | None:
+    """Return sp_opt when it provides finite positive values for all free penalties, else None."""
+    if (
+        sp_opt is not None
+        and len(sp_opt) == n_pens
+        and all(
+            sp_opt[idx] is not None and np.isfinite(sp_opt[idx]) and sp_opt[idx] > 0.0
+            for idx in free_indices
+        )
+    ):
+        return sp_opt
+    return None
+
+
+def _default_optimizer_info(
+    message: str = "fixed smoothing parameters",
+    *,
+    success: bool = True,
+    nit: int = 0,
+) -> dict[str, Any]:
+    """Build standard optimizer diagnostics dictionary with default fields."""
+    return {
+        "success": success,
+        "nit": nit,
+        "nfev": 0,
+        "grad_norm": 0.0,
+        "hessian_positive_definite": None,
+        "at_lower_bound": False,
+        "at_upper_bound": False,
+        "n_starts": 0,
+        "message": message,
+        "grad": None,
+        "hess": None,
+    }
+
+
+def _build_unit_penalty(
+    pen_bounds: list[tuple[int, int]],
+    pen_sub: list[np.ndarray],
+    sp_vals: list[float],
+    p: int,
+) -> np.ndarray:
+    """Assemble unit-scaled active penalty matrix for Wood term tests."""
+    S_unit = np.zeros((p, p), dtype=float)
+    for (s0, s1), sub, l_val in zip(pen_bounds, pen_sub, sp_vals):
+        if s1 > s0 and l_val > 0.0:
+            s_norm = float(np.max(np.abs(sub)))
+            if s_norm > 0.0:
+                S_unit[s0:s1, s0:s1] += sub / s_norm
+    return S_unit
+
+
+def _degenerate_term_tests(
+    edf_per_coef: np.ndarray,
+    coef_slices: list[tuple[int, int]],
+    *,
+    nan_stats: bool,
+) -> tuple[list[float], list[float], list[float], list[float]]:
+    """Build degenerate per-term test outputs for saturated or constant responses."""
+    edf_per_term = [float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices]
+    n_terms = len(coef_slices)
+    if nan_stats:
+        return (
+            edf_per_term,
+            [float("nan")] * n_terms,
+            [float("nan")] * n_terms,
+            [0.0] * n_terms,
+        )
+    return edf_per_term, [0.0] * n_terms, [1.0] * n_terms, [0.0] * n_terms
+
+
 def fit_wood_engine(
     X: np.ndarray,
     y: np.ndarray,
@@ -300,15 +385,8 @@ def fit_wood_engine(
         raise ValueError("gamma must be finite and positive.")
 
     y_raw = np.asarray(y, dtype=float)
-    if offset is not None:
-        off = np.asarray(offset, dtype=float).ravel()
-        if len(off) != n:
-            raise ValueError(f"offset length ({len(off)}) must match n_samples ({n}).")
-        if not np.all(np.isfinite(off)):
-            raise ValueError("offset must be finite.")
-        y_work = y_raw - off
-    else:
-        y_work = y_raw
+    off = _validate_offset_vec(offset, n)
+    y_work = y_raw - off if off is not None else y_raw
     if weights is not None:
         pos_w = weights > 0
         n_obs = int(np.sum(pos_w))
@@ -349,8 +427,6 @@ def fit_wood_engine(
     Xty = R.T @ qty
 
     pen = _setup_penalties(S_list, sp_fixed_norm, p)
-    n_pens = pen["n_pens"]
-    sp_vals = pen["sp_vals"]
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
@@ -365,35 +441,19 @@ def fit_wood_engine(
             known_scale=known_scale,
         )
 
-    optimizer_info: dict[str, Any] = {
-        "success": True,
-        "nit": 0,
-        "nfev": 0,
-        "grad_norm": 0.0,
-        "hessian_positive_definite": None,
-        "at_lower_bound": False,
-        "at_upper_bound": False,
-        "n_starts": 0,
-        "message": "fixed smoothing parameters",
-        "grad": None,
-        "hess": None,
-    }
+    n_pens = pen["n_pens"]
+    sp_vals = pen["sp_vals"]
+    optimizer_info = _default_optimizer_info()
     opt_x: np.ndarray | None = None
+    valid_sp = _valid_sp_opt(sp_opt, n_pens, free_indices)
     if len(free_indices) == 0:
         best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
             np.zeros(0), compute_details=True
         )
         best_sp = sp_vals
-    elif (
-        sp_opt is not None
-        and len(sp_opt) == n_pens
-        and all(
-            sp_opt[idx] is not None and np.isfinite(sp_opt[idx]) and sp_opt[idx] > 0.0
-            for idx in free_indices
-        )
-    ):
+    elif valid_sp is not None:
         rho_opt = np.log(
-            np.array([sp_opt[idx] / w_scale for idx in free_indices], dtype=float)
+            np.array([valid_sp[idx] / w_scale for idx in free_indices], dtype=float)
         )
         opt_x = rho_opt.copy()
         best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
@@ -401,7 +461,7 @@ def fit_wood_engine(
         )
         best_sp = list(sp_vals)
         for idx in free_indices:
-            best_sp[idx] = float(sp_opt[idx] / w_scale)
+            best_sp[idx] = float(valid_sp[idx] / w_scale)
         optimizer_info["message"] = "smoothing parameters supplied"
     else:
         y_energy = float(np.dot(qty, qty) + ss_orth) / max(n_obs, 1)
@@ -419,6 +479,8 @@ def fit_wood_engine(
                 RuntimeWarning,
                 stacklevel=2,
             )
+    if best_H_inv is None:
+        raise RuntimeError("Optimizer failed to return an inverse Hessian factor.")
 
     # mgcv reports scale.est = RSS/(n - edf): REML/ML use total rows, GCV/UBRE
     # use positive-weight rows; known scale fixes the residual variance.
@@ -441,14 +503,10 @@ def fit_wood_engine(
     F_mat = H_inv_RtR
     edf1_per_coef = 2.0 * edf_per_coef - np.einsum("ij,ji->i", F_mat, F_mat)
     S_final = np.zeros((p, p), dtype=float)
-    S_unit = np.zeros((p, p), dtype=float)
     for (s0, s1), sub, l_val in zip(pen_bounds, pen_sub, best_sp):
         if s1 > s0:
             S_final[s0:s1, s0:s1] += l_val * sub
-            if l_val > 0.0:
-                s_norm = float(np.max(np.abs(sub)))
-                if s_norm > 0.0:
-                    S_unit[s0:s1, s0:s1] += sub / s_norm
+    S_unit = _build_unit_penalty(pen_bounds, pen_sub, best_sp, p)
 
     constant_response, zero_scale, is_saturated, zero_scale_floor = _assess_fit_degeneracy(
         y_work, weights, n, n_obs, best_rss_out, total_edf,
@@ -480,16 +538,9 @@ def fit_wood_engine(
         )
         if coef_slices is not None:
             if constant_response or is_saturated:
-                edf_per_term = [
-                    float(np.sum(edf_per_coef[s0:s1])) for s0, s1 in coef_slices
-                ]
-                if is_saturated:
-                    f_stat_per_term = [float("nan")] * len(coef_slices)
-                    p_values_per_term = [float("nan")] * len(coef_slices)
-                else:
-                    f_stat_per_term = [0.0] * len(coef_slices)
-                    p_values_per_term = [1.0] * len(coef_slices)
-                ref_df_per_term = [0.0] * len(coef_slices)
+                edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = (
+                    _degenerate_term_tests(edf_per_coef, coef_slices, nan_stats=is_saturated)
+                )
             else:
                 df2_test = -1.0 if known_scale is not None else max(n_obs - total_edf, 1.0)
                 edf_per_term, f_stat_per_term, p_values_per_term, ref_df_per_term = _compute_term_tests(

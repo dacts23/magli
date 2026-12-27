@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from magli.wood import LinGAM
-
 from _mgcv_harness import RSCRIPT_PATH, mgcv_info, run_r, run_r_raw
+from magli.wood import LinGAM
 
 pytestmark = pytest.mark.skipif(
     RSCRIPT_PATH is None, reason="Rscript not installed."
