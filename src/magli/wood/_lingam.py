@@ -50,7 +50,7 @@ class LinGAM(GAMCore):
         Alias for `lam`.
     bs : {'tp', 'ts', 'cr', 'cs', 'cc', 'ps', 'cp', 'bs', 're'}, default='tp'
         Spline basis constructor (``'re'`` treats values as categorical random-effect levels).
-    method : {'REML', 'ML', 'GCV.Cp', 'GCV'}, default='REML'
+    method : {'REML', 'ML', 'P-REML', 'P-ML', 'GCV.Cp', 'GCV'}, default='REML'
         Smoothing optimization criterion (case-insensitive; ``'GCV'`` aliases
         ``'GCV.Cp'``). Magli defaults to ``'REML'`` whereas R ``mgcv`` defaults
         to ``'GCV.Cp'``; unsupported methods raise ``ValueError``.
@@ -309,6 +309,16 @@ class LinGAM(GAMCore):
     ):
         _check_univariate_x(x)
         return super().predict(x, type=type, se_fit=se_fit, **kwargs)
+
+    def predict_proba(
+        self,
+        x: ArrayLike,
+        *,
+        offset: ArrayLike | None = None,
+        na_action: str = "pass",
+    ) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().predict_proba(x, offset=offset, na_action=na_action)
 
     def partial_dependence(
         self, term_idx: int, x: ArrayLike, se_fit: bool = False

@@ -331,6 +331,23 @@ def _compute_outer_inference(
     edf2_per_coef = None
     vc_cov = None
     hess_aug = None
+    def _fd_hessian(step_scale: float) -> np.ndarray:
+        assert opt_x is not None
+        m = len(free_indices)
+        H_fd = np.zeros((m, m), dtype=float)
+        step = step_scale * np.maximum(1.0, np.abs(opt_x))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            for i in range(m):
+                xp = opt_x.copy()
+                xm = opt_x.copy()
+                xp[i] += step[i]
+                xm[i] -= step[i]
+                gp = _eval(xp, compute_grad=True)[1]
+                gm = _eval(xm, compute_grad=True)[1]
+                H_fd[:, i] = (gp - gm) / (2.0 * step[i])
+        return 0.5 * (H_fd + H_fd.T)
+
     if (
         method in ("REML", "ML")
         and free_indices
@@ -362,6 +379,38 @@ def _compute_outer_inference(
             edf2_per_coef = None
             vc_cov = None
             hess_aug = None
+    elif (
+        method in ("P-REML", "P-ML")
+        and free_indices
+        and opt_x is not None
+        and scale_val > 0.0
+        and not zero_scale
+    ):
+        # Match mgcv for P-REML/P-ML: outer Hessian is (m, m) over log(sp) only.
+        try:
+            m = len(free_indices)
+            H_rho = _fd_hessian(1e-4)
+            if not np.all(np.isfinite(H_rho)):
+                raise np.linalg.LinAlgError("Non-finite P-REML/P-ML Hessian.")
+            d, U = np.linalg.eigh(H_rho)
+            pos = d > 0.0
+            V_rho = (U[:, pos] / d[pos]) @ U[:, pos].T
+            W = U / np.sqrt(np.where(pos, d, 0.0) + 0.1)
+            J = np.zeros((len(best_coef), m), dtype=float)
+            for k, idx in enumerate(free_indices):
+                s0, s1 = pen["pen_bounds"][idx]
+                u_k = best_sp[idx] * (pen["pen_sub"][idx] @ best_coef[s0:s1])
+                J[:, k] = -best_H_inv[:, s0:s1] @ u_k
+            edf2_per_coef, vc_cov = _assemble_vc_and_edf2(
+                RtR, S_final, J, V_rho, W, best_sp, pen, Vp, scale_val
+            )
+            if edf2_per_coef.sum() > edf1_per_coef.sum():
+                edf2_per_coef = edf1_per_coef
+            hess_aug = H_rho
+        except (linalg.LinAlgError, ValueError):
+            edf2_per_coef = None
+            vc_cov = None
+            hess_aug = None
     if (
         method in ("REML", "ML")
         and known_scale is None
@@ -385,19 +434,13 @@ def _compute_outer_inference(
             optimizer_info["hessian_positive_definite"] = bool(
                 np.all(np.linalg.eigvalsh(hess_arr) > 0.0)
             )
-    elif opt_x is not None and free_indices:
-        n_free = len(free_indices)
-        hess = np.zeros((n_free, n_free), dtype=float)
-        step = 1e-5 * np.maximum(1.0, np.abs(opt_x))
-        for i in range(n_free):
-            xp = opt_x.copy()
-            xm = opt_x.copy()
-            xp[i] += step[i]
-            xm[i] -= step[i]
-            gp = _eval(xp, compute_grad=True)[1]
-            gm = _eval(xm, compute_grad=True)[1]
-            hess[:, i] = (gp - gm) / (2.0 * step[i])
-        hess = 0.5 * (hess + hess.T)
+    elif (
+        opt_x is not None
+        and free_indices
+        and not zero_scale
+        and method not in ("REML", "ML", "P-REML", "P-ML")
+    ):
+        hess = _fd_hessian(1e-5)
         if np.all(np.isfinite(hess)):
             optimizer_info["hessian_positive_definite"] = bool(
                 np.all(np.linalg.eigvalsh(hess) > 0.0)

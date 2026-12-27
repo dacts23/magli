@@ -2904,13 +2904,13 @@ def test_item41_method_semantics_aliases_gridsearch_and_lingam_intercept():
     for meth in ("ml", "ML"):
         mm = GAMCore("s(0,bs='cr',k=6)", method=meth).fit(X, y)
         assert mm.method == "ML" and mm.statistics_["method"] == "ML"
-    for bad in ("P-REML", "P-ML", "GACV.Cp", "NCV", "UBRE", "foo", "", None, 1):
+    for bad in ("GACV.Cp", "NCV", "UBRE", "foo", "", None, 1):
         with pytest.raises(ValueError):
             GAMCore("s(0)", method=bad)
         with pytest.raises(ValueError):
             LinGAM(method=bad)
     with pytest.raises(ValueError, match="Unknown method"):
-        fit_wood_engine(np.column_stack([np.ones(n), x]), y, [np.zeros((2, 2))], method="P-REML")
+        fit_wood_engine(np.column_stack([np.ones(n), x]), y, [np.zeros((2, 2))], method="GACV.Cp")
     m_lin_alias = LinGAM(k=6, bs="cr", method="gcv").fit(x, y)
     assert m_lin_alias.method == "GCV.CP"
 
@@ -3499,7 +3499,7 @@ def test_item44_ml_and_known_scale_ubre_vs_mgcv():
             GAMCore("s(0)", scale=bad_scale)
         with pytest.raises(ValueError, match="scale"):
             fit_wood_engine(np.column_stack([np.ones(n), x1]), y, [np.zeros((2, 2))], scale=bad_scale)
-    for bad_method in ("P-REML", "P-ML", "GACV.Cp", "NCV", "UBRE"):
+    for bad_method in ("GACV.Cp", "NCV", "UBRE"):
         with pytest.raises(ValueError, match="Unknown method"):
             GAMCore("s(0)", method=bad_method)
 

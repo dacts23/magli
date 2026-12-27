@@ -45,12 +45,11 @@ class GAMCore(_GAMBase):
     ----------
     formula : str
         Additive formula expression (e.g. ``"s(0, k=10) + te(1, 2) + l(3)"``).
-    method : {'REML', 'ML', 'GCV.Cp', 'GCV'}, default='REML'
+    method : {'REML', 'ML', 'P-REML', 'P-ML', 'GCV.Cp', 'GCV'}, default='REML'
         Smoothing optimization criterion (case-insensitive; ``'GCV'`` is an
         alias for ``'GCV.Cp'``). Magli defaults to ``'REML'`` whereas R
-        ``mgcv::gam`` defaults to ``'GCV.Cp'``. Penalized criteria
-        (``P-REML``/``P-ML``/``GACV.Cp``/``NCV``) are not implemented and
-        raise a clear ``ValueError``.
+        ``mgcv::gam`` defaults to ``'GCV.Cp'``. Unimplemented criteria
+        (``GACV.Cp``/``NCV``/``FREML``) raise a clear ``ValueError``.
     gamma : float, default=1.0
         GCV penalty inflation multiplier.
     fit_intercept : bool, default=True

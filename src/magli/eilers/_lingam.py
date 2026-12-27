@@ -213,6 +213,16 @@ class LinGAM(GAMCore):
         _check_univariate_x(x)
         return super().predict(x, type=type, se_fit=se_fit, **kwargs)
 
+    def predict_proba(
+        self,
+        x: ArrayLike,
+        *,
+        offset: ArrayLike | None = None,
+        na_action: str = "pass",
+    ) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().predict_proba(x, offset=offset, na_action=na_action)
+
     def partial_dependence(
         self, term_idx: int, x: ArrayLike, se_fit: bool = False
     ):

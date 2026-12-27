@@ -56,18 +56,18 @@ Running the tutorial notebooks needs the Jupyter stack (``pip install -e .[noteb
 Scope and Known Differences
 ---------------------------
 
-magli fits **Gaussian** (``identity``, ``log``, ``inverse``), **binomial** (``logit``, ``probit``, ``cloglog``; binary 0/1 or 2-column ``(successes, failures)``), and **Poisson** (``log``, ``sqrt``, ``identity``)
+magli fits **Gaussian** (``identity``, ``log``, ``inverse``), **binomial** (``logit``, ``probit``, ``cloglog``; binary 0/1 or 2-column ``(successes, failures)``), **Poisson** (``log``, ``sqrt``, ``identity``), **Gamma** (``log``, ``inverse``, ``identity``), **Inverse Gaussian** (``inv_squared`` / ``1/mu^2``, ``log``, ``inverse``, ``identity``), **quasibinomial** (1D or 2-column), and **quasipoisson**
 models with observation weights and additive offsets (``offset(i)`` /
-``offset=``).  Other non-Gaussian families/links (``Gamma``, ``InverseGaussian``,
-``quasibinomial``, ``quasipoisson``), ``P-REML``/``P-ML``/
-``GACV.Cp``/``NCV``, factor ``by``, ``t2()``, multivariate ``tp``/``ts``, and
+``offset=``).  ``GACV.Cp``/``NCV``/``FREML``, factor ``by``, ``t2()``, multivariate ``tp``/``ts``, and
 ``bam``/``gamm`` are not implemented and raise clear ``ValueError`` errors where
 applicable.  Wood models default to ``method='REML'`` whereas R ``mgcv::gam``
-defaults to ``GCV.Cp``; ``'REML'``, ``'ML'``, ``'GCV.Cp'``, and the ``'GCV'``
+defaults to ``GCV.Cp``; ``'REML'``, ``'ML'``, ``'P-REML'``, ``'P-ML'``, ``'GCV.Cp'``, and the ``'GCV'``
 alias (normalized to ``'GCV.CP'``) are accepted case-insensitively.  Passing a
-known positive residual variance ``scale=`` switches ``GCV.Cp`` to ``UBRE``
-(matching R ``mgcv``); for non-Gaussian models, Wood ``REML``/``ML`` currently uses
-``gamma=1.0``.  Intentional divergences (binomial ``predict()`` returning
+known positive residual variance ``scale=`` (or using a known-scale family) converts
+``P-REML``/``P-ML`` to ``REML``/``ML`` and switches ``GCV.Cp`` to ``UBRE``
+(matching R ``mgcv``).  Non-Gaussian Wood ``REML``/``ML`` supports ``gamma != 1.0``
+matching ``mgcv 1.9.4``, and ``predict_proba(x)`` returns ``(n_samples, 2)``
+``[1 - p, p]`` probabilities for ``binomial`` and ``quasibinomial`` models.  Intentional divergences (binomial ``predict()`` returning
 probabilities instead of ``pygam`` class labels, non-Gaussian
 ``prediction_intervals()`` raising ``NotImplementedError``, UBRE constant shift
 vs ``pygam`` and ``n_obs`` denominator vs ``mgcv``, exact unrounded fractional
@@ -85,7 +85,7 @@ Explicit Engine Modules
 
 magli provides two backends via the unified :class:`GAM` (alias :class:`LinGAM`) and :class:`GAMCore` classes:
 
-* :mod:`magli.wood`: Simon Wood's GAM algorithm with continuous ``REML``, ``ML``, ``GCV.Cp``, or known-scale ``UBRE`` optimization, multiple basis families, and Wood 2013 summary tables.
+* :mod:`magli.wood`: Simon Wood's GAM algorithm with continuous ``REML``, ``ML``, ``P-REML``, ``P-ML``, ``GCV.Cp``, or known-scale ``UBRE`` optimization, multiple basis families, and Wood 2013 summary tables.
 * :mod:`magli.eilers`: B-spline basis with discrete GCV grid search and soft shape constraints (Eilers & Marx 1996).
 
 

@@ -113,11 +113,12 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    contributions without re-centering unabsorbed terms.
    Method semantics: Wood models default to ``method='REML'`` (R ``mgcv::gam``
    defaults to ``'GCV.Cp'``). Accepted case-insensitive values are ``'REML'``,
-   ``'ML'``, ``'GCV.Cp'``, and the ``'GCV'`` alias (normalized to ``'GCV.CP'``);
-   supplying a known positive residual variance ``scale=`` switches
-   ``'GCV.Cp'`` to ``'UBRE'`` (matching ``mgcv``) and uses fixed-scale
+   ``'ML'``, ``'P-REML'``, ``'P-ML'``, ``'GCV.Cp'``, and the ``'GCV'`` alias (normalized to ``'GCV.CP'``);
+   supplying a known positive residual variance ``scale=`` (or a known-scale family) converts
+   ``'P-REML'``/``'P-ML'`` to ``'REML'``/``'ML'`` and switches
+   ``'GCV.Cp'`` to ``'UBRE'`` (matching ``mgcv``) using fixed-scale
    ``z``/``Chi.sq`` inference without the ``+1`` scale df in AIC/BIC.
-   Deferred criteria such as ``'P-REML'``/``'P-ML'``/``'GACV.Cp'``/``'NCV'``
+   Deferred criteria such as ``'GACV.Cp'``/``'NCV'``/``'FREML'``
    raise clear ``ValueError`` messages. Wood ``GAMCore.gridsearch`` always ranks
    candidate ``k`` configurations by GCV while each candidate uses
    ``self.method`` for continuous smoothing-parameter estimation; Wood
@@ -164,8 +165,11 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    ``method='GCV.Cp'`` select smoothing by UBRE (matching ``mgcv``, shifted by
    constant ``-scale`` relative to ``pygam``, and using positive-weight count
    ``n_obs`` in the denominator when ``weights=0`` rows exist — same optimum as
-   ``mgcv``); Wood ``method='REML'``/``'ML'`` uses Laplace REML/ML (currently
-   with ``gamma=1.0``); Bernoulli log-likelihood and deviance use exact
+   ``mgcv``); Wood ``method='REML'``/``'ML'`` uses Laplace REML/ML (supporting
+   ``gamma != 1.0`` matching ``mgcv 1.9.4``); ``predict_proba(x)`` returns
+   ``(n_samples, 2)`` ``[1 - p, p]`` probabilities for ``binomial`` and
+   ``quasibinomial`` models on both backends (raising ``ValueError`` for other
+   families); Bernoulli log-likelihood and deviance use exact
    unrounded fractional weights (unlike R ``glm``'s ``dbinom`` rounding); and
    separation triggers step-halving and an ``|eta| <= 50`` cap rather than
    ``NaN`` coefficients or a hang: both ``magli.wood`` and ``magli.eilers``
@@ -217,7 +221,7 @@ All models in ``magli`` inherit from :class:`magli._base._GAMBase`, providing a 
 method interface across both backends:
 
 .. autoclass:: magli._base._GAMBase
-   :members: predict, fitted, residuals, vcov, model_matrix, deviance, nobs, df_residual, influence, cooks_distance, concurvity, sp_vcov, check, anova, partial_dependence, confidence_intervals, prediction_intervals, summary, summary_dict, aic, bic, loglikelihood, deviance_explained, plot_decomposition, plot_diagnostics
+   :members: predict, predict_proba, fitted, residuals, vcov, model_matrix, deviance, nobs, df_residual, influence, cooks_distance, concurvity, sp_vcov, check, anova, partial_dependence, confidence_intervals, prediction_intervals, summary, summary_dict, aic, bic, loglikelihood, deviance_explained, plot_decomposition, plot_diagnostics
    :noindex:
 
 

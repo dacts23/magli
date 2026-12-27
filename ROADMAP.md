@@ -2,13 +2,13 @@
 
 This roadmap extends both `magli.wood` (targeting R `mgcv` parity) and `magli.eilers` (targeting `pygam` parity) from Gaussian identity-link to **core exponential families**: `Gaussian`, `Binomial`, `Poisson`, `Gamma`, `InverseGaussian`, plus `QuasiBinomial` and `QuasiPoisson` (~95–96% of real-world GAM usage).
 
-> **Status (`v2.9.0` on `main`):**
+> **Status (`v2.10.0` on `main`):**
 > - **Done (`v2.5.0`):** Companion Usability Track — named DataFrame columns in formulas and practical `scikit-learn` estimator compatibility.
 > - **Done (`v2.6.0`):** Full **`binomial(logit)` vertical slice** (binary `0/1` responses + prior weights, `LogisticGAM` / `family="binomial"` on both backends, Eilers PIRLS + UBRE `gridsearch()`, Wood PIRLS + analytic-gradient UBRE + Laplace `REML`/`ML` with `Vc`/`edf2`/`sp_vcov`, family-aware inference/diagnostics/summary, parity tests, and docs).
 > - **Done (`v2.7.0`):** Full **`poisson(log)` + `PoissonGAM` vertical slice** (non-negative responses + prior weights + log-exposure offsets, Eilers PIRLS + UBRE `gridsearch()` + shape constraints, Wood PIRLS + analytic-gradient UBRE + Laplace `REML`/`ML` with `ls_sat` and `Vc`/`edf2`/`sp_vcov`, `pygam` and R `mgcv` parity tests, and docs).
 > - **Done (`v2.8.0` / Milestone 4):** Non-canonical links (`gaussian` `log`/`inverse`, `binomial` `probit`/`cloglog`, `poisson` `sqrt`/`identity`), 2-column `(successes, failures)` binomial responses, signed Newton Hessian with PD fallback in Wood Laplace `REML`/`ML` and `GCV.Cp`/`UBRE`, and unknown-scale non-Gaussian support (`gaussian(log/inverse)` Pearson dispersion, `GCV`, profiled Laplace `REML`/`ML` with `Vc`/`edf2`).
 > - **Done (`v2.9.0` / Milestone 5):** Unknown-scale & quasi families (`gamma`/`GammaGAM`, `inverse_gaussian`/`inv_gauss`/`InvGaussGAM` with `inv_squared`/`1/mu^2`, `quasibinomial` 1D & 2-col, `quasipoisson`), Stirling-safe Gamma `ls_sat_and_derivs`, exact joint `(rho, log phi)` outer Hessian (`Vc`/`edf2`/`sp_vcov`), Fletcher dispersion matching `mgcv 1.9.4`, `NaN` `logLik`/`AIC`/`BIC` for quasi families, `pygam` and R `mgcv` parity/edge-case suites, and docs.
-> - **Open:** Wood `P-REML`/`P-ML`, `gamma != 1.0` in non-Gaussian Wood Laplace `REML`/`ML`, and optional `predict_proba()`.
+> - **Done (`v2.10.0` / Milestone 6):** Wood `P-REML`/`P-ML` (Gaussian fast path and non-Gaussian PIRLS/Laplace with analytic gradients, `Vc`/`edf2`/`sp_vcov`, and known-scale conversion to `REML`/`ML`), `gamma != 1.0` in non-Gaussian Wood Laplace `REML`/`ML` (including profiled `phi` and outer `(rho, log phi)` Hessian), `predict_proba()` for `binomial`/`quasibinomial` on both backends, R `mgcv 1.9.4` parity tests, and docs.
 
 **Design constraint:** Keep the existing Gaussian identity-link fast path (single up-front QR factorization) completely intact so Gaussian speed and parity do not regress. Zero new required dependencies (`numpy` + `scipy` only).
 

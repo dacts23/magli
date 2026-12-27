@@ -544,7 +544,7 @@ def test_wood_audit4_weights_gcv_tensor_re_tp_plot_liu2_and_method():
     rng = np.random.default_rng(42)
 
     # 1. Constructor method validation (ML implemented in roadmap item 44)
-    for bad in ("P-REML", "foo"):
+    for bad in ("GACV.Cp", "foo"):
         with pytest.raises(ValueError, match="Unknown method"):
             GAMCore("s(0)", method=bad)
         with pytest.raises(ValueError, match="Unknown method"):

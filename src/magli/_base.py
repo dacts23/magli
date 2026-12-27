@@ -532,16 +532,17 @@ class _GAMBase:
     def sp_vcov(self, reg: float = 0.001) -> np.ndarray | None:
         """Return the approximate smoothing-parameter covariance matrix.
 
-        Mirrors mgcv 1.9.4 ``sp.vcov`` for REML Wood fits:
+        Mirrors mgcv 1.9.4 ``sp.vcov`` for REML/ML/P-REML/P-ML Wood fits:
         ``solve(hess + reg)`` (with ``reg`` added to every matrix entry as in
-        mgcv) where ``hess`` is the stored outer criterion Hessian. As in
-        mgcv 1.9.4, when the scale is estimated the Hessian includes the
-        log-scale parameter as its final row/column, so free-sp fits return a
-        ``(n_free_sp + 1, n_free_sp + 1)`` matrix and fixed-sp fits return a
-        ``1 x 1`` scale block. Returns ``None`` for GCV and Eilers models.
+        mgcv) where ``hess`` is the stored outer criterion Hessian. For
+        ``REML``/``ML`` with estimated scale the Hessian includes the log-scale
+        parameter as its final row/column (``(n_free_sp + 1, n_free_sp + 1)``,
+        or ``1 x 1`` when all ``sp`` are fixed); for ``P-REML``/``P-ML`` it has
+        shape ``(n_free_sp, n_free_sp)`` with no log-scale block (``None`` when
+        all ``sp`` are fixed). Returns ``None`` for GCV/UBRE and Eilers models.
         """
         _, st = self._fitted_state()
-        if st.get("method") not in ("REML", "ML"):
+        if st.get("method") not in ("REML", "ML", "P-REML", "P-ML"):
             return None
         opt = st.get("optimizer") or {}
         hess = opt.get("hess")
@@ -1021,6 +1022,36 @@ class _GAMBase:
             offset=offset,
             iterms_type=iterms_type,
         )
+
+    def predict_proba(
+        self,
+        x: ArrayLike,
+        *,
+        offset: ArrayLike | None = None,
+        na_action: str = "pass",
+    ) -> np.ndarray:
+        """Return ``(n_samples, 2)`` class probabilities ``[1 - p, p]``.
+
+        Supported for ``binomial`` and ``quasibinomial`` models only.
+        """
+        family = getattr(self, "_fam", None)
+        if family is None or not family.supports_2col_binomial:
+            fam_name = family.name if family is not None else "gaussian"
+            raise ValueError(
+                "predict_proba() is only supported for binomial and "
+                f"quasibinomial families, got '{fam_name}'."
+            )
+        p = np.asarray(
+            self.predict(
+                x,
+                type="response",
+                se_fit=False,
+                offset=offset,
+                na_action=na_action,
+            ),
+            dtype=float,
+        )
+        return np.column_stack([1.0 - p, p])
 
     def _predict_aligned(
         self,

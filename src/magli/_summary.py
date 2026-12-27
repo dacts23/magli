@@ -465,6 +465,8 @@ def build_summary_dict(
         method_label = "-REML"
     elif method == "ML":
         method_label = "-ML"
+    elif method in ("P-REML", "P-ML"):
+        method_label = method
     elif method == "UBRE" or (
         non_gaussian and not est_disp_flag and "UBRE" in st and method == "GCV"
     ):

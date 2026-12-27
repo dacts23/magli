@@ -13,7 +13,7 @@ from .._linalg import _qr_compress
 from .._validation import _normalize_wood_method, _validate_scale
 from ._criteria import (
     _ml_range_logdet_and_inv,
-    _overlap_log_det_and_grad,
+    _penalty_log_det_and_grad,
     _setup_penalties,
     _solve_penalized_system,
 )
@@ -319,6 +319,7 @@ def _solve_reml_phi(
     method: str,
     M_p: int,
     family: Family,
+    gamma: float = 1.0,
 ) -> float:
     """Solve for the profiled REML/ML dispersion parameter ``phi``."""
     w_max = (
@@ -329,7 +330,7 @@ def _solve_reml_phi(
     phi_floor = max(1e-150, w_max / 1e150)
     log_phi_floor = float(np.log(phi_floor))
     df_phi = (
-        max(float(n_obs - M_p), 1.0)
+        max(float(n_obs) - gamma * float(M_p), 1.0)
         if method != "ML"
         else max(float(n_obs), 1.0)
     )
@@ -344,8 +345,8 @@ def _solve_reml_phi(
     def _g_and_gp(log_phi: float) -> tuple[float, float]:
         phi = float(np.exp(np.clip(log_phi, log_phi_floor, 700.0)))
         _, ls1, ls2 = family.ls_sat_and_derivs(y, w, scale=phi)
-        g = -Dp / (2.0 * phi) - phi * ls1 - reml_shift
-        gp = Dp / (2.0 * phi) - (phi**2) * ls2 - phi * ls1
+        g = (-Dp / (2.0 * phi) - phi * ls1) / gamma - reml_shift
+        gp = (Dp / (2.0 * phi) - (phi**2) * ls2 - phi * ls1) / gamma
         return g, gp
 
     lp = float(np.log(phi0))
@@ -399,40 +400,20 @@ def _laplace_reml_score_and_grad(
     w: np.ndarray | None = None,
     n_obs: int = 0,
     phi_fixed: float | None = 1.0,
+    gamma: float = 1.0,
 ) -> tuple[float, np.ndarray | None]:
-    """Compute Wood (2011) Laplace REML/ML score and optional analytic gradient w.r.t. rho."""
-    n_pens = pen["n_pens"]
+    """Compute Wood (2011) Laplace REML/ML/P-REML/P-ML score and optional analytic gradient."""
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
     rank_S_list = pen["rank_S_list"]
-    log_det_const = pen["log_det_const"]
-    pen_active = pen["active"]
     overlapping = pen["overlapping"]
-    overlap_groups = pen["overlap_groups"]
 
     coef = pirls["coef"]
     Dp = float(pirls["deviance"]) + _penalty_energy(coef, pen, current_sp)
+    is_pearson = method in ("P-REML", "P-ML")
 
-    if phi_fixed is None:
-        phi = _solve_reml_phi(Dp, y, w, n_obs, method, pen["M_p"], family)
-        ls_val = family.ls_sat(y, w, scale=phi) if (y is not None and w is not None) else ls_sat
-    else:
-        phi = float(phi_fixed)
-        ls_val = ls_sat
-
-    log_det_S = sum(
-        rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
-        for i in range(n_pens)
-        if pen_active[i] and not overlapping[i]
-    )
-    dlogS_overlap: dict[int, float] = {}
-    for grp, r_dim, proj_subs in overlap_groups:
-        ld_grp, dlogS_grp, _ = _overlap_log_det_and_grad(
-            grp, r_dim, proj_subs, current_sp, compute_grad
-        )
-        log_det_S += ld_grp
-        dlogS_overlap.update(dlogS_grp)
+    log_det_S, dlogS_overlap = _penalty_log_det_and_grad(pen, current_sp, compute_grad)
 
     if y is not None and w is not None and family.link.name != family.canonical_link:
         H_N, H_N_inv, log_det_H_N, _, dW_N_deta = _newton_hessian_factors(
@@ -450,7 +431,7 @@ def _laplace_reml_score_and_grad(
             active,
         )
 
-    if method == "ML":
+    if method in ("ML", "P-ML"):
         log_det_H_ld, H_tr = _ml_range_logdet_and_inv(
             H_N, pen["U_range"], need_inv=compute_grad
         )
@@ -458,9 +439,38 @@ def _laplace_reml_score_and_grad(
         log_det_H_ld = log_det_H_N
         H_tr = H_N_inv if compute_grad else None
 
-    score = 0.5 * Dp / phi + 0.5 * log_det_H_ld - 0.5 * log_det_S - ls_val
-    if method != "ML":
-        score -= 0.5 * pen["M_p"] * np.log(2.0 * np.pi * phi)
+    ls1 = 0.0
+    is_floored = False
+    if is_pearson:
+        assert y is not None and w is not None
+        reml_ind = 1.0 if method == "P-REML" else 0.0
+        mu_c = family.clip_mu(pirls["mu"])
+        V_c = np.maximum(family.variance(mu_c), np.finfo(float).tiny)
+        pearson_ss = float(np.sum(w[active] * (y[active] - mu_c[active]) ** 2 / V_c[active]))
+        denom_p = max(float(n_obs - pen["M_p"]), 1.0)
+        w_max = float(np.max(w[active])) if np.any(active) else 1.0
+        phi_floor = max(1e-150, w_max / 1e150)
+        raw_phi = pearson_ss / denom_p
+        is_floored = raw_phi <= phi_floor
+        phi = max(Dp / denom_p, phi_floor) if is_floored else raw_phi
+        ls0, ls1, _ = family.ls_sat_and_derivs(y, w, scale=phi)
+        score = (
+            0.5 * Dp / phi
+            - ls0
+            + 0.5 * log_det_H_ld
+            - 0.5 * log_det_S
+            - 0.5 * reml_ind * pen["M_p"] * np.log(2.0 * np.pi * phi)
+        )
+    else:
+        if phi_fixed is None:
+            phi = _solve_reml_phi(Dp, y, w, n_obs, method, pen["M_p"], family, gamma=gamma)
+            ls_val = family.ls_sat(y, w, scale=phi) if (y is not None and w is not None) else ls_sat
+        else:
+            phi = float(phi_fixed)
+            ls_val = ls_sat
+        score = (0.5 * Dp / phi - ls_val) / gamma + 0.5 * log_det_H_ld - 0.5 * log_det_S
+        if method != "ML":
+            score -= 0.5 * pen["M_p"] * (np.log(2.0 * np.pi * phi) - np.log(gamma))
 
     if not compute_grad:
         return float(score), None
@@ -473,6 +483,22 @@ def _laplace_reml_score_and_grad(
     X_H_tr = X @ H_tr
     h_diag = np.sum(X_H_tr * X, axis=1)
     grad_beta_part = X.T @ (h_diag * dW_N_deta)
+
+    grad_phi_beta: np.ndarray | None = None
+    dscore_dphi_neg = 0.0
+    if is_pearson and not is_floored:
+        assert y is not None and w is not None
+        dscore_dphi_neg = Dp / (2.0 * phi**2) + reml_ind * pen["M_p"] / (2.0 * phi) + ls1
+        resid = y[active] - mu_c[active]
+        dmu = family.link.dmu_deta(pirls["eta"][active])
+        dV = family.dvar_dmu(mu_c[active])
+        dphi_deta = (
+            w[active]
+            * dmu
+            * (-2.0 * resid / V_c[active] - (resid**2) * dV / (V_c[active] ** 2))
+            / denom_p
+        )
+        grad_phi_beta = X[active].T @ dphi_deta
 
     pen_sqrt = pen["pen_sqrt"]
     for k_i, idx in enumerate(free_indices):
@@ -489,7 +515,13 @@ def _laplace_reml_score_and_grad(
         dbeta = -(H_N_inv[:, s0:s1] @ (lam_j * (sqrt_s.T @ s_b)))
         dlogH_weight = float(grad_beta_part @ dbeta)
         dlogS = dlogS_overlap[idx] if overlapping[idx] else float(rank_S_list[idx])
-        grad[k_i] = 0.5 * (dDp / phi + dlogH_direct + dlogH_weight - dlogS)
+        if is_pearson:
+            g_val = 0.5 * dDp / phi + 0.5 * (dlogH_direct + dlogH_weight - dlogS)
+            if grad_phi_beta is not None:
+                g_val -= float(grad_phi_beta @ dbeta) * dscore_dphi_neg
+            grad[k_i] = g_val
+        else:
+            grad[k_i] = 0.5 * (dDp / (phi * gamma) + dlogH_direct + dlogH_weight - dlogS)
     return float(score), grad
 
 
@@ -512,6 +544,7 @@ def _laplace_outer_inference(
     y: np.ndarray | None = None,
     w: np.ndarray | None = None,
     family: Family | None = None,
+    gamma: float = 1.0,
 ) -> tuple[np.ndarray | None, np.ndarray | None]:
     """Compute edf2, Vc, and outer Hessian via central FD of the Laplace gradient.
 
@@ -535,8 +568,8 @@ def _laplace_outer_inference(
             sqrt_s = pen_sqrt[idx]
             if s1 > s0 and best_sp[idx] > 0.0 and sqrt_s.shape[0] > 0:
                 s_b = sqrt_s @ coef[s0:s1]
-                b_vec[k] = -best_sp[idx] * float(np.sum(s_b**2)) / (2.0 * phi_safe)
-        c_val = float(Dp_final / (2.0 * phi_safe) - (phi_safe**2) * ls2 - phi_safe * ls1)
+                b_vec[k] = -best_sp[idx] * float(np.sum(s_b**2)) / (2.0 * phi_safe * gamma)
+        c_val = float((Dp_final / (2.0 * phi_safe) - (phi_safe**2) * ls2 - phi_safe * ls1) / gamma)
         scale_block = (b_vec, c_val)
 
     if m == 0:
@@ -657,7 +690,7 @@ def _eval_wood_family_criterion(
             compute_grad,
             phi_fixed=phi_eff,
         )
-    elif method in ("REML", "ML"):
+    elif method in ("REML", "ML", "P-REML", "P-ML"):
         ls_val = (
             family.ls_sat(y, w, scale=phi_eff)
             if (ls_sat is None and phi_eff is not None)
@@ -678,6 +711,7 @@ def _eval_wood_family_criterion(
             w=w,
             n_obs=n_obs,
             phi_fixed=phi_eff,
+            gamma=gamma,
         )
     else:
         raise NotImplementedError(
@@ -751,6 +785,9 @@ def fit_wood_family_engine(
     n_obs = int(np.sum(active))
     log_w_sum = float(np.sum(np.log(w[active]))) if weights is not None else 0.0
     scale_estimated = (not family.known_scale) and (scale is None)
+    if not scale_estimated and method in ("P-REML", "P-ML"):
+        # Match mgcv:::estimate.gam: known scale converts P-REML/P-ML to REML/ML.
+        method = "REML" if method == "P-REML" else "ML"
     phi_fixed: float | None = (
         None
         if scale_estimated
@@ -809,7 +846,7 @@ def fit_wood_family_engine(
                 best_sp[idx] = float(sp_opt[idx])
             opt_x = np.log(np.array([best_sp[idx] for idx in free_indices], dtype=float))
             opt_message = "smoothing parameters supplied"
-        elif method in ("GCV", "GCV.CP", "UBRE", "REML", "ML"):
+        elif method in ("GCV", "GCV.CP", "UBRE", "REML", "ML", "P-REML", "P-ML"):
             mu_init = family.init_mu(y_arr, w)
             eta_init = family.link.clip_eta(family.link.link(mu_init))
             W_init, _ = family.fisher_score_weights(
@@ -926,22 +963,34 @@ def fit_wood_family_engine(
         se = np.full_like(se, np.nan)
 
     Dp_final = deviance + _penalty_energy(coef, pen, best_sp)
-    reml_scale: float | None = (
-        _solve_reml_phi(Dp_final, y_arr, w, n_obs, method, pen["M_p"], family)
-        if (method in ("REML", "ML") and scale_estimated and not is_saturated)
-        else None
-    )
+    reml_scale: float | None = None
+    if scale_estimated and not is_saturated:
+        if method in ("REML", "ML"):
+            reml_scale = _solve_reml_phi(
+                Dp_final, y_arr, w, n_obs, method, pen["M_p"], family, gamma=gamma
+            )
+        elif method in ("P-REML", "P-ML"):
+            w_max = float(np.max(w[active])) if np.any(active) else 1.0
+            phi_floor = max(1e-150, w_max / 1e150)
+            denom_p = max(float(n_obs - pen["M_p"]), 1.0)
+            raw_p = pearson_ss / denom_p
+            reml_scale = max(Dp_final / denom_p, phi_floor) if raw_p <= phi_floor else raw_p
 
     edf2_per_coef: np.ndarray | None = None
     vc_cov: np.ndarray | None = None
-    if (
+    run_outer_inf = (
         compute_inference
-        and method in ("REML", "ML")
-        and (free_indices or reml_scale is not None)
         and not constant_response
-        and (opt_x is not None or not free_indices)
+        and (opt_x is not None or (method in ("REML", "ML") and not free_indices))
         and np.isfinite(scale_val)
-    ):
+        and scale_val > 0.0
+        and not zero_scale
+        and (
+            (method in ("REML", "ML") and (free_indices or reml_scale is not None))
+            or (method in ("P-REML", "P-ML") and bool(free_indices))
+        )
+    )
+    if run_outer_inf:
         try:
             _, H_N_inv_final, _, _, _ = _newton_hessian_factors(
                 X, y_arr, w, pirls, active, S_final, family
@@ -950,6 +999,7 @@ def fit_wood_family_engine(
             def _eval_fixed_phi(rho_v: np.ndarray, *, compute_grad: bool = False, phi_fixed: float | None = None) -> Any:
                 return _eval(rho_v, compute_grad=compute_grad, phi_fixed_override=phi_fixed)
 
+            is_p_meth = method in ("P-REML", "P-ML")
             edf2_per_coef, vc_cov = _laplace_outer_inference(
                 opt_x,
                 coef,
@@ -963,11 +1013,12 @@ def fit_wood_family_engine(
                 _eval_fixed_phi,
                 optimizer_info,
                 scale_val=float(scale_val),
-                phi_hat=reml_scale,
-                Dp_final=Dp_final if reml_scale is not None else None,
+                phi_hat=None if is_p_meth else reml_scale,
+                Dp_final=(Dp_final if (not is_p_meth and reml_scale is not None) else None),
                 y=y_arr,
                 w=w,
                 family=family,
+                gamma=gamma,
             )
         except (linalg.LinAlgError, ValueError):
             edf2_per_coef = None
@@ -1022,7 +1073,7 @@ def fit_wood_family_engine(
             if n_obs > 0
             else float("nan")
         )
-    if method in ("REML", "ML"):
+    if method in ("REML", "ML", "P-REML", "P-ML"):
         score_out, _ = _laplace_reml_score_and_grad(
             X,
             pirls,
@@ -1038,6 +1089,7 @@ def fit_wood_family_engine(
             w=w,
             n_obs=n_obs,
             phi_fixed=phi_fixed,
+            gamma=gamma,
         )
     else:
         score_out = crit_val

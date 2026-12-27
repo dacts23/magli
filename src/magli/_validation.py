@@ -10,6 +10,8 @@ from numpy.typing import ArrayLike
 _WOOD_METHOD_ALIASES = {
     "REML": "REML",
     "ML": "ML",
+    "P-REML": "P-REML",
+    "P-ML": "P-ML",
     "GCV.CP": "GCV.CP",
     "GCV": "GCV.CP",
 }
@@ -193,14 +195,14 @@ def _normalize_wood_method(method: Any) -> str:
     key = method.strip().upper()
     if key in _WOOD_METHOD_ALIASES:
         return _WOOD_METHOD_ALIASES[key]
-    if key in ("P-REML", "P-ML", "FREML", "NCV", "UBRE", "GACV.CP"):
+    if key in ("FREML", "NCV", "UBRE", "GACV.CP"):
         raise ValueError(
             f"Unknown method '{method}': not implemented in magli; "
-            "choose 'REML', 'ML', or 'GCV.Cp'."
+            "choose 'REML', 'ML', 'P-REML', 'P-ML', or 'GCV.Cp'."
         )
     raise ValueError(
-        f"Unknown method '{method}'. Choose 'REML', 'ML', or 'GCV.Cp' "
-        "('GCV' is accepted as an alias for 'GCV.Cp')."
+        f"Unknown method '{method}'. Choose 'REML', 'ML', 'P-REML', 'P-ML', "
+        "or 'GCV.Cp' ('GCV' is accepted as an alias for 'GCV.Cp')."
     )
 
 

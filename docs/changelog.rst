@@ -1,6 +1,22 @@
 Changelog
 =========
 
+Version 2.10.0
+--------------
+*Released 2026-12-26*
+
+* **Wood ``P-REML`` & ``P-ML`` Smoothing Selection**:
+  - Enabled ``method='P-REML'`` and ``method='P-ML'`` in ``src/magli/_validation.py`` on both the Gaussian single-QR fast path (``_preml_score_and_grad()`` in ``src/magli/wood/_criteria.py``) and non-Gaussian PIRLS/Laplace (``_laplace_reml_score_and_grad()`` and ``fit_wood_family_engine()`` in ``src/magli/wood/_pirls.py``).
+  - Implemented Pearson-scale ``phi = P / (n_obs - M_p)`` with exact analytic ``dphi/drho`` gradients (through ``dbeta/drho`` for non-Gaussian families), ``(n_free_sp, n_free_sp)`` outer Hessian / ``Vc`` / ``edf2`` / ``sp_vcov()`` without a ``log(phi)`` block (``None`` when all ``sp`` are fixed), automatic conversion of known-scale ``P-REML``/``P-ML`` to ``REML``/``ML`` (matching ``mgcv:::estimate.gam``), and ``P-REML``/``P-ML`` summary labels without a leading ``-``.
+  - Added ``1e-150`` floor fallbacks to ``max(Dp / denom_p, phi_floor)`` and skipped floored ``dphi`` gradient terms to prevent ``NaN``/``LinAlgError`` crashes and ``1e+52``+ score explosions on exact-zero and constant-response fits, guarded zero-scale/failed outer Hessians against negative ``sp_vcov()`` variances, and fixed ``len(free_indices) == 0`` in ``src/magli/wood/_optimizer.py`` to preserve ``reml_scale`` (stored only for ``P-REML``/``P-ML`` on Gaussian fits).
+* **Non-Gaussian Wood Laplace ``gamma != 1.0``**:
+  - Extended ``_solve_reml_phi()``, ``_laplace_reml_score_and_grad()``, and ``_laplace_outer_inference()`` in ``src/magli/wood/_pirls.py`` to support ``gamma != 1.0`` (score, gradient, profiled dispersion ``phi``, and joint ``(rho, log phi)`` outer Hessian / ``Vc`` / ``edf2`` / ``sp_vcov()`` matching R ``mgcv 1.9.4``).
+* **``predict_proba()`` Helper**:
+  - Added ``predict_proba(x, *, offset=None, na_action='pass')`` on ``_GAMBase`` (and univariate ``_check_univariate_x()`` wrappers on both ``magli.wood.LinGAM`` and ``magli.eilers.LinGAM``), returning ``(n_samples, 2)`` ``[1 - p, p]`` probabilities for ``binomial`` and ``quasibinomial`` models and raising ``ValueError`` for other families.
+* **Cleanup, Tests & Docs**:
+  - Extracted shared ``_penalty_log_det_and_grad()`` (reused by ``_reml_score_and_grad()``, ``_preml_score_and_grad()``, and ``_laplace_reml_score_and_grad()``) and local ``_fd_hessian()`` inside ``_compute_outer_inference()``.
+  - Added ``tests/test_wood_preml_gamma_and_proba.py`` (77 tests covering analytic gradients vs central FD, conversions/invariance/zero-scale/constant-response guards, ``predict_proba()``, and R ``mgcv 1.9.4`` differential parity including weighted non-Gaussian and 2-column ``gamma != 1.0`` edge cases), updated method-rejection tests in ``tests/test_wood_bases.py`` and ``tests/test_wood_parity_roadmap.py``, and updated ``README.md``, ``docs/quickstart.rst``, ``docs/api.rst``, and ``ROADMAP.md``.
+
 Version 2.9.0
 -------------
 *Released 2026-12-26*

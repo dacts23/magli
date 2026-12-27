@@ -140,7 +140,7 @@ def _optimize_wood_rho(
     ]
     lo = np.array([b[0] for b in rho_bounds])
     hi = np.array([b[1] for b in rho_bounds])
-    if method in ("REML", "ML"):
+    if method in ("REML", "ML", "P-REML", "P-ML"):
         def _eval_opt(r: np.ndarray) -> Any:
             return _eval(r, compute_grad=True)
     else:
@@ -168,7 +168,7 @@ def _optimize_wood_rho(
     needs_restart = (
         not opt.success
         or np.any(at_lo)
-        or (method not in ("REML", "ML") and np.any(opt.x >= hi - 5.0))
+        or (method not in ("REML", "ML", "P-REML", "P-ML") and np.any(opt.x >= hi - 5.0))
         or np.any((opt.x >= hi - 5.0) & (opt.jac > 1e-8))
         or np.any(stuck_interior)
     )
@@ -333,6 +333,9 @@ def fit_wood_engine(
 
     known_scale_out = _validate_scale(scale)
     known_scale = None if known_scale_out is None else known_scale_out / w_scale
+    if known_scale is not None and method in ("P-REML", "P-ML"):
+        # Match mgcv:::estimate.gam: known scale converts P-REML/P-ML to REML/ML.
+        method = "REML" if method == "P-REML" else "ML"
     reported_method = (
         "UBRE" if (method == "GCV.CP" and known_scale is not None) else method
     )
@@ -377,10 +380,9 @@ def fit_wood_engine(
     }
     opt_x: np.ndarray | None = None
     if len(free_indices) == 0:
-        best_score, best_coef, best_H_inv, best_rss, _, best_edf = _eval(
+        best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
             np.zeros(0), compute_details=True
         )
-        best_scale = best_rss / max(n_obs - best_edf, 1)
         best_sp = sp_vals
     elif (
         sp_opt is not None
@@ -423,7 +425,7 @@ def fit_wood_engine(
     if known_scale is not None:
         scale_val = known_scale
     else:
-        n_scale = n if method in ("REML", "ML") else n_obs
+        n_scale = n if method in ("REML", "ML", "P-REML", "P-ML") else n_obs
         scale_val = best_rss / max(n_scale - best_edf, 1.0)
     Vp_unscaled = best_H_inv / w_scale
     Vp = best_H_inv * scale_val
@@ -522,7 +524,7 @@ def fit_wood_engine(
     else:
         scale_out = scale_val * w_scale
 
-    if reported_method in ("REML", "ML"):
+    if reported_method in ("REML", "ML", "P-REML", "P-ML"):
         score_out = best_score
         gcv_score = _gcv_score(n_obs, best_rss_out, total_edf, gamma)
     elif reported_method == "UBRE":
@@ -535,7 +537,7 @@ def fit_wood_engine(
         score_out = 0.0
         gcv_score = 0.0
 
-    return {
+    result: dict[str, Any] = {
         "coef": best_coef,
         "sp": best_sp_out,
         "full_sp": list(best_sp_out),
@@ -577,3 +579,6 @@ def fit_wood_engine(
         "_edof1_per_coef": edf1_per_coef,
         "optimizer": optimizer_info,
     }
+    if reported_method in ("P-REML", "P-ML") and not is_saturated and not zero_scale:
+        result["reml_scale"] = float(best_scale * w_scale)
+    return result

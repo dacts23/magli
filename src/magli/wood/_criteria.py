@@ -354,6 +354,31 @@ def _ml_range_logdet_and_inv(
     return log_det_H_ml, U_range @ H_rr_inv @ U_range.T
 
 
+def _penalty_log_det_and_grad(
+    pen: dict[str, Any],
+    current_sp: list[float],
+    compute_grad: bool,
+) -> tuple[float, dict[int, float]]:
+    """Compute penalty log-determinant and overlap-group derivatives wrt log-sp."""
+    rank_S_list = pen["rank_S_list"]
+    log_det_const = pen["log_det_const"]
+    active = pen["active"]
+    overlapping = pen["overlapping"]
+    log_det_S = sum(
+        rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
+        for i in range(pen["n_pens"])
+        if active[i] and not overlapping[i]
+    )
+    dlogS_overlap: dict[int, float] = {}
+    for grp, r_dim, proj_subs in pen["overlap_groups"]:
+        ld_grp, dlogS_grp, _ = _overlap_log_det_and_grad(
+            grp, r_dim, proj_subs, current_sp, compute_grad
+        )
+        log_det_S += ld_grp
+        dlogS_overlap.update(dlogS_grp)
+    return float(log_det_S), dlogS_overlap
+
+
 def _reml_score_and_grad(
     Dp: float,
     log_det_H: float,
@@ -370,16 +395,12 @@ def _reml_score_and_grad(
     H_logdet_inv: np.ndarray | None = None,
 ) -> tuple[float, float, np.ndarray | None]:
     """Evaluate REML or ML objective and optional gradient wrt log smoothing parameters."""
-    n_pens = pen["n_pens"]
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
     pen_sqrt = pen["pen_sqrt"]
     rank_S_list = pen["rank_S_list"]
-    log_det_const = pen["log_det_const"]
-    active = pen["active"]
     overlapping = pen["overlapping"]
-    overlap_groups = pen["overlap_groups"]
 
     mp = pen["M_p"]
     if method == "ML":
@@ -392,18 +413,7 @@ def _reml_score_and_grad(
         scale_est = max(Dp / scale_df, np.finfo(float).tiny)
     else:
         scale_est = max(float(known_scale), np.finfo(float).tiny)
-    log_det_S = sum(
-        rank_S_list[i] * np.log(current_sp[i]) + log_det_const[i]
-        for i in range(n_pens)
-        if active[i] and not overlapping[i]
-    )
-    dlogS_overlap: dict[int, float] = {}
-    for grp, r_dim, proj_subs in overlap_groups:
-        ld_grp, dlogS_grp, _ = _overlap_log_det_and_grad(
-            grp, r_dim, proj_subs, current_sp, compute_grad
-        )
-        log_det_S += ld_grp
-        dlogS_overlap.update(dlogS_grp)
+    log_det_S, dlogS_overlap = _penalty_log_det_and_grad(pen, current_sp, compute_grad)
 
     score = (
         Dp / (2.0 * gamma * scale_est)
@@ -431,6 +441,74 @@ def _reml_score_and_grad(
             )
             grad[k_i] = 0.5 * (dDp / (gamma * scale_est) + dlogH - dlogS)
     return score, scale_est, grad
+
+
+def _preml_score_and_grad(
+    Dp: float,
+    rss: float,
+    log_det_H: float,
+    n_obs: int,
+    log_w_sum: float,
+    current_sp: list[float],
+    coef: np.ndarray,
+    RtR: np.ndarray,
+    Xty: np.ndarray,
+    H_inv: np.ndarray | None,
+    pen: dict[str, Any],
+    compute_grad: bool,
+    method: str = "P-REML",
+    H_logdet_inv: np.ndarray | None = None,
+) -> tuple[float, float, np.ndarray | None]:
+    """Evaluate Pearson-scale P-REML or P-ML objective and optional gradient wrt log-sp."""
+    free_indices = pen["free_indices"]
+    pen_bounds = pen["pen_bounds"]
+    pen_sub = pen["pen_sub"]
+    pen_sqrt = pen["pen_sqrt"]
+    rank_S_list = pen["rank_S_list"]
+    overlapping = pen["overlapping"]
+
+    mp = pen["M_p"]
+    reml_ind = 1.0 if method == "P-REML" else 0.0
+    # mgcv:::gam.fit3 divides Pearson SS by (n_obs - M_p) for both P-REML and P-ML.
+    denom_p = max(float(n_obs - mp), 1.0)
+    raw_phi = rss / denom_p
+    phi_floor = 1e-150
+    is_floored = raw_phi <= phi_floor
+    phi = max(Dp / denom_p, phi_floor) if is_floored else raw_phi
+    log_df = max(float(n_obs) - reml_ind * float(mp), 1.0)
+
+    log_det_S, dlogS_overlap = _penalty_log_det_and_grad(pen, current_sp, compute_grad)
+
+    score = (
+        0.5 * Dp / phi
+        + 0.5 * log_df * np.log(2.0 * np.pi * phi)
+        + 0.5 * log_det_H
+        - 0.5 * log_det_S
+        - 0.5 * log_w_sum
+    )
+    grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
+    if compute_grad and H_inv is not None and grad is not None:
+        H_trace = H_inv if H_logdet_inv is None else H_logdet_inv
+        res_grad_vec = H_inv @ (RtR @ coef - Xty) if not is_floored else None
+        dscore_dphi = (0.5 * log_df / phi - 0.5 * Dp / (phi**2)) if not is_floored else 0.0
+        for k_i, idx in enumerate(free_indices):
+            s0, s1 = pen_bounds[idx]
+            sub = pen_sub[idx]
+            lam_i = current_sp[idx]
+            b_sub = coef[s0:s1]
+            dDp = lam_i * float(np.sum((pen_sqrt[idx] @ b_sub) ** 2))
+            dlogH = lam_i * float(np.sum(H_trace[s0:s1, s0:s1] * sub))
+            dlogS = (
+                dlogS_overlap[idx]
+                if overlapping[idx]
+                else float(rank_S_list[idx])
+            )
+            g_val = 0.5 * dDp / phi + 0.5 * (dlogH - dlogS)
+            if res_grad_vec is not None:
+                drss = -2.0 * lam_i * float(res_grad_vec[s0:s1] @ (sub @ b_sub))
+                g_val += (drss / denom_p) * dscore_dphi
+            grad[k_i] = g_val
+    return score, phi, grad
 
 
 def _gcv_score_and_grad(
@@ -588,6 +666,17 @@ def _eval_wood_criterion(
             Dp, log_det_H_eff, n_obs, log_w_sum, current_sp, coef, H_inv, pen,
             compute_grad, gamma=gamma, method=method, known_scale=known_scale,
             H_logdet_inv=H_logdet_inv,
+        )
+    elif method in ("P-REML", "P-ML"):
+        if method == "P-ML":
+            log_det_H_eff, H_logdet_inv = _ml_range_logdet_and_inv(
+                H, pen["U_range"], need_inv=compute_grad
+            )
+        else:
+            log_det_H_eff, H_logdet_inv = log_det_H, None
+        score, scale_est, grad = _preml_score_and_grad(
+            Dp, rss, log_det_H_eff, n_obs, log_w_sum, current_sp, coef, RtR, Xty,
+            H_inv, pen, compute_grad, method=method, H_logdet_inv=H_logdet_inv,
         )
     else:
         score, scale_est, edf, H_inv, grad = _gcv_score_and_grad(
