@@ -45,6 +45,7 @@ def _bind_named_configs(
         any(isinstance(f, str) for f in raw_offset_features)
         or any(isinstance(f, str) for cfg in configs for f in cfg["features"])
         or any(isinstance(cfg["kwargs"].get("by"), str) for cfg in configs)
+        or any(isinstance(cfg["kwargs"].get("fs_factor"), str) for cfg in configs)
     )
     if not has_named:
         return False, [], configs, [int(f) for f in raw_offset_features]
@@ -55,6 +56,8 @@ def _bind_named_configs(
         feats = [_reg(f) for f in cfg["features"]]
         if isinstance(kw.get("by"), str):
             kw["by"] = _reg(kw["by"])
+        if isinstance(kw.get("fs_factor"), str):
+            kw["fs_factor"] = _reg(kw["fs_factor"])
         resolved_configs.append({"type": cfg["type"], "features": feats, "kwargs": kw})
     resolved_offsets = [_reg(f) for f in raw_offset_features]
     return True, names, resolved_configs, resolved_offsets
@@ -179,6 +182,39 @@ def _missing_mask(values: np.ndarray) -> np.ndarray:
     if arr.dtype.kind in ("f", "c"):
         return ~np.isfinite(arr)
     return np.array([_is_missing_scalar(v) for v in arr], dtype=bool)
+
+
+def _is_factor_column(col: np.ndarray, *, table_is_cat: bool = False) -> bool:
+    """Return True when a column should be treated as a categorical factor."""
+    if table_is_cat:
+        return True
+    arr = np.asarray(col)
+    if arr.dtype.kind in ("b", "U", "S"):
+        return True
+    if arr.dtype == object:
+        for v in arr:
+            if _is_missing_scalar(v):
+                continue
+            if isinstance(v, (bool, np.bool_)) or not isinstance(
+                v, (int, float, np.number)
+            ):
+                return True
+    return False
+
+
+def _detect_table_cat_cols(x: Any, col_names: list[Any] | None = None) -> set[int]:
+    """Return column indices whose table dtype is categorical, bool, or string."""
+    if not (hasattr(x, "columns") and hasattr(x, "dtypes")):
+        return set()
+    names = col_names if col_names is not None else list(x.columns)
+    dtypes = x.dtypes
+    cats: set[int] = set()
+    for idx, name in enumerate(names):
+        if name in dtypes:
+            dt = dtypes[name]
+            if hasattr(dt, "categories") or getattr(dt, "kind", None) in ("b", "U", "S"):
+                cats.add(idx)
+    return cats
 
 
 def _require_int(val: Any, name: str) -> int:

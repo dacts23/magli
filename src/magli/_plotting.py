@@ -71,6 +71,10 @@ def _categorical_only_cols(terms: list[Any]) -> set[int]:
             factor_cols.add(term.feature)
         elif getattr(term, "bs", None) == "re":
             re_cols.add(term.feature)
+        elif getattr(term, "bs", None) == "fs":
+            if getattr(term, "_fs_fac_idx", None) is not None:
+                re_cols.add(term._fs_fac_idx)
+            cont_raw.add(getattr(term, "_fs_cont_idx", term.feature))
         elif "TensorTerm" in tname:
             bs_per = getattr(term, "bs_per", None)
             for k, f in enumerate(term.features):
@@ -81,7 +85,10 @@ def _categorical_only_cols(terms: list[Any]) -> set[int]:
         elif "SplineTerm" in tname or "LinearTerm" in tname:
             cont_raw.add(term.feature)
         if getattr(term, "by", None) is not None:
-            cont_raw.add(term.by)
+            if getattr(term, "_by_is_factor", False):
+                factor_cols.add(term.by)
+            else:
+                cont_raw.add(term.by)
     return factor_cols | (re_cols - cont_raw)
 
 
@@ -93,6 +100,7 @@ def _plot_category_bars(
     medians: np.ndarray,
     feat_idx: int,
     by_idx: int | None,
+    by_val: Any = 1.0,
 ) -> None:
     """Plot bar chart of partial dependence contributions across discrete levels."""
     unique_lvls = np.unique(np.asarray(x_arr[:, feat_idx]).ravel())
@@ -101,7 +109,7 @@ def _plot_category_bars(
         x_lvl = medians.copy().reshape(1, -1)
         x_lvl[0, feat_idx] = lvl
         if by_idx is not None:
-            x_lvl[0, by_idx] = 1.0
+            x_lvl[0, by_idx] = by_val
         contribs.append(model._partial_dependence_aligned(term_idx, x_lvl)[0])
     ax.bar(
         range(len(contribs)),
@@ -130,6 +138,7 @@ def _plot_tensor_panel(
 ) -> None:
     """Plot 2D surface, mixed curves, categorical heatmap, or 3D+ projection for a tensor term."""
     by_idx = getattr(term, "by", None)
+    by_val: Any = term.by_level if getattr(term, "_by_is_factor", False) else 1.0
     bs_per = getattr(term, "bs_per", None)
     if term.d == 2:
         f0_idx, f1_idx = term.features[0], term.features[1]
@@ -143,7 +152,7 @@ def _plot_tensor_panel(
             x_2d = np.tile(medians, (ng2d * ng2d, 1))
             x_2d[:, f0_idx], x_2d[:, f1_idx] = f0.ravel(), f1.ravel()
             if by_idx is not None:
-                x_2d[:, by_idx] = 1.0
+                x_2d[:, by_idx] = by_val
             im = ax.pcolormesh(
                 f0, f1, model._partial_dependence_aligned(term_idx, x_2d).reshape(ng2d, ng2d),
                 shading="auto", cmap="RdBu_r",
@@ -159,7 +168,7 @@ def _plot_tensor_panel(
                 x_sweep[:, num_idx] = fv
                 x_sweep[:, cat_idx] = lvl
                 if by_idx is not None:
-                    x_sweep[:, by_idx] = 1.0
+                    x_sweep[:, by_idx] = by_val
                 ax.plot(fv, model._partial_dependence_aligned(term_idx, x_sweep), lw=1.5, label=str(lvl))
             ax.axhline(0, color="gray", ls="--", lw=0.5)
             ax.set(xlabel=fname_fn(num_idx), ylabel="Contribution")
@@ -172,7 +181,7 @@ def _plot_tensor_panel(
             x_2d = np.tile(medians, (len(u0) * len(u1), 1))
             x_2d[:, f0_idx], x_2d[:, f1_idx] = u0[g0_idx.ravel()], u1[g1_idx.ravel()]
             if by_idx is not None:
-                x_2d[:, by_idx] = 1.0
+                x_2d[:, by_idx] = by_val
             im = ax.imshow(
                 model._partial_dependence_aligned(term_idx, x_2d).reshape(len(u0), len(u1)).T,
                 origin="lower", aspect="auto", cmap="RdBu_r",
@@ -196,21 +205,29 @@ def _plot_tensor_panel(
             x_sweep = np.tile(medians, (n_grid, 1))
             x_sweep[:, proj_feat] = fv
             if by_idx is not None:
-                x_sweep[:, by_idx] = 1.0
+                x_sweep[:, by_idx] = by_val
             ax.plot(fv, model._partial_dependence_aligned(term_idx, x_sweep), "C2-", lw=1.5)
             ax.set_xlabel(f"{fname_fn(proj_feat)} (projection)")
         else:
             f0_idx = term.features[0]
-            _plot_category_bars(ax, model, term_idx, x_arr, medians, f0_idx, by_idx)
+            _plot_category_bars(ax, model, term_idx, x_arr, medians, f0_idx, by_idx, by_val=by_val)
             ax.set_xlabel(f"{fname_fn(f0_idx)} (projection)")
-    feats_str = ",".join(model._col_name(f) for f in term.features)
-    by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
-    kind = getattr(term, "kind", "te")
-    title = (
-        f"{kind}({feats_str}{by_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
-        if hasattr(term, "n_splines_per")
-        else f"{kind}({feats_str}{by_str})"
-    )
+    if getattr(term, "_by_is_factor", False):
+        lbl = model._term_label(term)
+        title = (
+            f"{lbl}   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
+            if hasattr(term, "n_splines_per")
+            else lbl
+        )
+    else:
+        feats_str = ",".join(model._col_name(f) for f in term.features)
+        by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
+        kind = getattr(term, "kind", "te")
+        title = (
+            f"{kind}({feats_str}{by_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
+            if hasattr(term, "n_splines_per")
+            else f"{kind}({feats_str}{by_str})"
+        )
     ax.set_title(title)
 
 
@@ -291,22 +308,48 @@ def plot_gamcore_decomposition(
     for i, term in enumerate(model._terms):
         ax = fig.add_subplot(gs[1 + i // n_term_cols, i % n_term_cols])
         tname = type(term).__name__
-        if "SplineTerm" in tname and getattr(term, "bs", None) != "re":
+        if "SplineTerm" in tname and getattr(term, "bs", None) == "fs":
+            cont_idx = term._fs_cont_idx
+            fac_idx = term._fs_fac_idx
+            fv = feat_grids[cont_idx]
+            levels = term._meta["levels"]
+            for lvl in levels:
+                x_sweep = np.tile(medians, (n_grid, 1))
+                x_sweep[:, cont_idx] = fv
+                x_sweep[:, fac_idx] = lvl
+                ax.plot(fv, model._partial_dependence_aligned(i, x_sweep), lw=1.5, label=str(lvl))
+            ax.axhline(0, color="gray", ls="--", lw=0.5)
+            ax.set(
+                xlabel=_fname(cont_idx),
+                ylabel="Contribution",
+                title=f"{model._term_label(term)} [fs]   k={term.k}",
+            )
+            if len(levels) <= 10:
+                ax.legend(fontsize=7)
+        elif "SplineTerm" in tname and getattr(term, "bs", None) != "re":
             fv = feat_grids[term.feature]
             x_sweep = np.tile(medians, (n_grid, 1))
             x_sweep[:, term.feature] = fv
             by_idx = getattr(term, "by", None)
+            is_fac_by = getattr(term, "_by_is_factor", False)
             if by_idx is not None:
-                x_sweep[:, by_idx] = 1.0
+                x_sweep[:, by_idx] = term.by_level if is_fac_by else 1.0
             feat_lbl = model._col_name(term.feature)
             by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
             cons = getattr(term, "constraint", None)
-            ax.plot(fv, model._partial_dependence_aligned(i, x_sweep), "C1-", lw=2, label=f"s({feat_lbl}{by_str})" + (f" [{cons}]" if cons else ""))
+            lbl = (
+                model._term_label(term)
+                if is_fac_by
+                else f"s({feat_lbl}{by_str})" + (f" [{cons}]" if cons else "")
+            )
+            ax.plot(fv, model._partial_dependence_aligned(i, x_sweep), "C1-", lw=2, label=lbl)
             if extrap_frac > 0:
                 _shade_extrap(ax, fv, feat_mins[term.feature], feat_maxs[term.feature])
             ax.axhline(0, color="gray", ls="--", lw=0.5)
             if hasattr(term, "n_splines"):
                 title = f"s({feat_lbl})   K={term.n_splines}, lam={term.lam:.3f}" + (f"  [{cons}]" if cons else "")
+            elif is_fac_by:
+                title = f"{lbl}  k={term.k}, sp={(term.sp[0] if term.sp else 0.0):.3g}"
             else:
                 title = f"s({feat_lbl}{by_str})  k={term.k}, sp={(term.sp[0] if term.sp else 0.0):.3g}"
             ax.set(xlabel=_fname(term.feature), ylabel="Contribution", title=title)
@@ -317,8 +360,9 @@ def plot_gamcore_decomposition(
             )
         elif "FactorTerm" in tname or getattr(term, "bs", None) == "re":
             by_idx = getattr(term, "by", None)
+            by_val = term.by_level if getattr(term, "_by_is_factor", False) else 1.0
             feat_lbl = model._col_name(term.feature)
-            _plot_category_bars(ax, model, i, x_arr, medians, term.feature, by_idx)
+            _plot_category_bars(ax, model, i, x_arr, medians, term.feature, by_idx, by_val=by_val)
             if getattr(term, "bs", None) == "re":
                 by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
                 title = f"s({feat_lbl}{by_str}, bs='re')"

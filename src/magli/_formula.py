@@ -10,6 +10,18 @@ def _eval_ast(node: ast.AST) -> Any:
     return node.id if isinstance(node, ast.Name) else ast.literal_eval(node)
 
 
+def _unwrap_factor_call(node: ast.AST, context: str) -> tuple[Any, bool]:
+    """Unwrap a 1-arg ``f(col)`` marker call, returning ``(col, True)`` or ``(val, False)``."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id.lower() == "f":
+        if len(node.args) != 1 or node.keywords:
+            raise ValueError(
+                f"'f()' inside {context} must take exactly 1 positional feature argument "
+                "and no keyword arguments."
+            )
+        return _eval_ast(node.args[0]), True
+    return _eval_ast(node), False
+
+
 def _flatten_plus(node: ast.AST) -> list[ast.AST]:
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
         return _flatten_plus(node.left) + _flatten_plus(node.right)
@@ -103,8 +115,8 @@ def parse_formula(formula: str) -> list[dict[str, Any]]:
             raise ValueError(
                 f"Starred '**kwargs' unpacking is not supported in formula '{formula}'."
             )
-        positional = [_eval_ast(a) for a in node.args]
         kwargs: dict[str, Any] = {}
+        by_is_f = False
         for kw in node.keywords:
             if kw.arg is None:
                 continue
@@ -112,13 +124,44 @@ def parse_formula(formula: str) -> list[dict[str, Any]]:
                 raise ValueError(
                     f"Duplicate keyword argument '{kw.arg}' in '{func_name}()' of formula '{formula}'."
                 )
-            kwargs[kw.arg] = _eval_ast(kw.value)
-        min_feats = 2 if func_name in ("te", "ti") else 1
+            if kw.arg == "by" and func_name in ("s", "te", "ti"):
+                kwargs[kw.arg], by_is_f = _unwrap_factor_call(kw.value, f"'{func_name}(..., by=...)'")
+            else:
+                kwargs[kw.arg] = _eval_ast(kw.value)
+        if by_is_f:
+            if "by_factor" in kwargs and kwargs["by_factor"] is False:
+                raise ValueError(
+                    f"Conflicting 'by=f(...)' and 'by_factor=False' in '{func_name}()'."
+                )
+            kwargs["by_factor"] = True
+
+        is_fs = (
+            func_name == "s"
+            and isinstance(kwargs.get("bs"), str)
+            and kwargs["bs"].lower() == "fs"
+        )
+        positional: list[Any] = []
+        fs_factor: Any = None
+        for a in node.args:
+            val, is_f = _unwrap_factor_call(a, f"'{func_name}()'") if is_fs else (_eval_ast(a), False)
+            if is_f:
+                if fs_factor is not None:
+                    raise ValueError("Only one feature in 's(..., bs=\"fs\")' may be wrapped in 'f()'.")
+                fs_factor = val
+            positional.append(val)
+        if fs_factor is not None:
+            kwargs["fs_factor"] = fs_factor
+
+        min_feats = 2 if (func_name in ("te", "ti") or is_fs) else 1
         if len(positional) < min_feats:
             raise ValueError(
                 f"'{func_name}()' requires at least {min_feats} feature index(es)."
             )
-        if func_name in ("s", "f", "l", "offset") and len(positional) > 1:
+        if is_fs and len(positional) > 2:
+            raise ValueError(
+                f"'s(..., bs=\"fs\")' accepts exactly 2 positional features (got {len(positional)})."
+            )
+        if func_name in ("s", "f", "l", "offset") and not is_fs and len(positional) > 1:
             raise ValueError(
                 f"'{func_name}()' accepts only 1 positional feature index (got {len(positional)}). "
                 f"Use keyword arguments (e.g. '{func_name}({positional[0]}, k={positional[1]})')."
@@ -143,6 +186,11 @@ def parse_formula(formula: str) -> list[dict[str, Any]]:
                 raise ValueError(
                     f"'by' column name in '{func_name}()' must be a non-empty string."
                 )
+            elif by_is_f:
+                raise ValueError(
+                    f"'by=f(...)' feature reference in '{func_name}()' must be a non-negative integer "
+                    f"or non-empty column name, got {by_val!r}."
+                )
         if has_int and has_str:
             raise ValueError(
                 "Cannot mix integer column indices and string column names in the same formula."
@@ -154,7 +202,7 @@ def parse_formula(formula: str) -> list[dict[str, Any]]:
         result.append(
             {
                 "type": func_name,
-                "features": positional[:1] if min_feats == 1 else list(positional),
+                "features": list(positional) if len(positional) > 1 else positional[:1],
                 "kwargs": kwargs,
             }
         )

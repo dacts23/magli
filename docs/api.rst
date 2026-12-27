@@ -45,16 +45,22 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
      - Maximum basis dimension (number of spline functions). Must be :math:`\ge 3`.
    * - ``bs``
      - ``str``, default=``'tp'``
-     - Basis family: ``'tp'`` (thin plate), ``'ts'`` (shrinkage TP), ``'cr'`` (cubic regression), ``'cs'`` (shrinkage cubic), ``'cc'`` (cyclic cubic), ``'ps'`` (P-spline), ``'cp'`` (cyclic P-spline), ``'bs'`` (B-spline), ``'re'`` (random effect).
+     - Basis family: ``'tp'`` (thin plate), ``'ts'`` (shrinkage TP), ``'cr'`` (cubic regression), ``'cs'`` (shrinkage cubic), ``'cc'`` (cyclic cubic), ``'ps'`` (P-spline), ``'cp'`` (cyclic P-spline), ``'bs'`` (B-spline), ``'re'`` (random effect), ``'fs'`` (random factor-smooth interaction ``s(x, g, bs='fs')``).
+   * - ``xt``
+     - ``str`` or ``dict``, optional
+     - Marginal basis name (default ``'tp'``) for ``bs='fs'`` interactions (rejects ``'re'`` and ``'fs'``).
    * - ``m``
      - ``tuple`` or ``int``, optional
      - Spline and derivative penalty order (e.g. ``m=(3, 2)`` for cubic spline with 2nd difference penalty).
    * - ``sp`` / ``lam``
-     - ``float``, optional
-     - Fixed smoothing parameter :math:`\lambda`. If omitted, estimated automatically. Set to ``0`` to fit an unpenalized smooth with fixed degrees of freedom (equivalent to ``fx=TRUE`` in R's ``mgcv``).
+     - ``float`` or sequence, optional
+     - Fixed smoothing parameter :math:`\lambda` (or per-level/per-penalty sequence for factor-``by`` / ``bs='fs'`` smooths). If omitted, estimated automatically. Set to ``0`` to fit an unpenalized smooth with fixed degrees of freedom (equivalent to ``fx=TRUE`` in R's ``mgcv``).
    * - ``by``
-     - ``int``, optional
-     - Column index of a continuous covariate :math:`z` for varying-coefficient smooths :math:`z \cdot f(x_j)`.
+     - ``int`` or ``str``, optional
+     - Covariate column for varying-coefficient smooths :math:`z \cdot f(x_j)` (continuous) or factor-``by`` smooths (auto-detected for categorical/string/bool columns; use ``by=f(g)`` or ``by_factor=True`` for integer-coded categories). Expands into one smooth per level labelled ``s(x):g<level>`` (or ``te``/``ti`` equivalent) with global sum-to-zero constraint absorption before masking; unseen levels contribute ``0`` at prediction time.
+   * - ``by_factor``
+     - ``bool``, optional
+     - Explicitly force factor-``by`` (``True``) or continuous numeric ``by`` (``False``).
    * - ``constraint``
      - ``str``, optional
      - Eilers shape constraint: ``'periodic'``, ``'mono_inc'`` (or ``'monotonic_inc'``), ``'mono_dec'`` (or ``'monotonic_dec'``), ``'convex'``, ``'concave'``. Wood supports periodic smooths through cyclic bases.
@@ -64,6 +70,17 @@ Fits an unconstrained or constrained smooth curve :math:`f(x_j)` using penalized
    canonical (constant, centered-linear) basis. R ``mgcv`` uses the LAPACK
    eigenvector basis, whose null-space orientation is arbitrary, so single and
    tensor ``cs`` fits can differ by that rotation while penalty eigenvalues match.
+   Similarly, ``s(x, g, bs='fs', xt='tp')`` inherits minor 2D null-space
+   basis-orientation differences from the underlying ``tp`` basis (``xt='cr'``,
+   ``'ps'``, and ``'cc'`` match R ``mgcv`` closely). Factor-``by`` smooths
+   expand one level smooth per unique level (``s(x):g<level>``,
+   ``te(x1,x2):g<level>``, ``ti(x1,x2):g<level>``), matching R
+   ``mgcv::smoothCon``'s order of penalty rescaling and global sum-to-zero
+   constraint absorption before masking, and ``bs='fs'`` matches
+   ``mgcv:::smooth.construct.fs.smooth.spec`` (uncentered Khatri-Rao basis,
+   shared wiggliness + null-space random slope/intercept penalties, and Wood
+   2013 ``reTest`` p-values). Unseen factor levels return ``0`` contribution at
+   ``predict()`` time.
    For ``bs='tp'`` with more than 2000 unique covariate values, magli places 2000
    deterministic quantile knots, whereas R ``mgcv`` draws a seeded random
    2000-subset of unique values.

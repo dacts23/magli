@@ -213,6 +213,14 @@ def instantiate_terms(
         kw = dict(cfg['kwargs'])
 
         if t == 's':
+            if isinstance(kw.get('bs'), str) and kw['bs'].lower() == 'fs':
+                raise ValueError(
+                    "bs='fs' is only supported in the Wood backend (magli.wood)."
+                )
+            if 'by_factor' in kw:
+                raise ValueError(
+                    "Factor 'by' smooths are only supported in the Wood backend (magli.wood)."
+                )
             term_order = kw.pop('spline_order', spline_order)
             k_val = _pop_alias(kw, 'n_splines', 'k')
             lam_val = _pop_alias(kw, 'lam', 'sp')
@@ -224,6 +232,10 @@ def instantiate_terms(
                 constraint=kw.pop('constraint', None),
             ))
         elif t == 'te':
+            if 'by_factor' in kw:
+                raise ValueError(
+                    "Factor 'by' smooths are only supported in the Wood backend (magli.wood)."
+                )
             term_order = kw.pop('spline_order', spline_order)
             k_val = _pop_alias(kw, 'n_splines', 'k')
             lam_val = _pop_alias(kw, 'lam', 'sp')

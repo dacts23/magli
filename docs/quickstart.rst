@@ -58,9 +58,11 @@ Scope and Known Differences
 
 magli fits **Gaussian** (``identity``, ``log``, ``inverse``), **binomial** (``logit``, ``probit``, ``cloglog``; binary 0/1 or 2-column ``(successes, failures)``), **Poisson** (``log``, ``sqrt``, ``identity``), **Gamma** (``log``, ``inverse``, ``identity``), **Inverse Gaussian** (``inv_squared`` / ``1/mu^2``, ``log``, ``inverse``, ``identity``), **quasibinomial** (1D or 2-column), and **quasipoisson**
 models with observation weights and additive offsets (``offset(i)`` /
-``offset=``).  ``GACV.Cp``/``NCV``/``FREML``, factor ``by``, ``t2()``, multivariate ``tp``/``ts``, and
+``offset=``).  ``GACV.Cp``/``NCV``/``FREML``, ``t2()``, multivariate ``tp``/``ts``, and
 ``bam``/``gamm`` are not implemented and raise clear ``ValueError`` errors where
-applicable.  Wood models default to ``method='REML'`` whereas R ``mgcv::gam``
+applicable.  Wood supports factor ``by`` smooths (``s``/``te``/``ti(..., by=g)`` and
+``by=f(g)`` / ``by_factor=True`` for integer-coded categories) and random
+factor-smooth interactions (``s(x, g, bs='fs')``, default ``xt='tp'``).  Wood models default to ``method='REML'`` whereas R ``mgcv::gam``
 defaults to ``GCV.Cp``; ``'REML'``, ``'ML'``, ``'P-REML'``, ``'P-ML'``, ``'GCV.Cp'``, and the ``'GCV'``
 alias (normalized to ``'GCV.CP'``) are accepted case-insensitively.  Passing a
 known positive residual variance ``scale=`` (or using a known-scale family) converts
@@ -282,10 +284,12 @@ with zero extra required dependencies, so they work directly with ``clone()``,
 ``s(i, ...)``: univariate smooth
    * ``k`` / ``n_splines`` (default 10): basis dimension (max flexibility).
    * ``sp`` / ``lam``: fixed smoothing parameter; omit to estimate it (REML/GCV), or set ``0`` for an unpenalized smooth (equivalent to ``fx=TRUE`` in R's ``mgcv``).
-   * ``bs`` (wood only, default ``'tp'``): ``tp``, ``ts``, ``cr``, ``cs``, ``cc``, ``ps``, ``cp``, ``bs``, ``re`` (random effects).
+   * ``bs`` (wood only, default ``'tp'``): ``tp``, ``ts``, ``cr``, ``cs``, ``cc``, ``ps``, ``cp``, ``bs``, ``re`` (random effects), ``fs`` (random factor-smooth interaction ``s(x, g, bs='fs', xt='cr')``).
+   * ``xt`` (wood ``bs='fs'`` only, default ``'tp'``): marginal basis name (or dict with ``'bs'``) for random factor-smooth interactions.
    * ``m`` (wood only, ``ps``/``cp``/``bs`` bases): basis and penalty order, as in mgcv.
    * ``knots`` (wood only): user-supplied knot locations.
-   * ``by`` (wood only): 0-indexed column index of a continuous varying-coefficient multiplier.
+   * ``by`` (wood only): continuous varying-coefficient multiplier or categorical/string/bool factor column (expands into one level smooth per category, labelled ``s(x):g<level>``; wrap integer-coded categories as ``by=f(g)`` or pass ``by_factor=True``). Unseen factor levels contribute ``0`` at prediction time.
+   * ``by_factor`` (wood only, optional bool): explicitly force factor-``by`` (``True``) or continuous numeric ``by`` (``False``) when auto-detection is ambiguous.
    * ``constraint`` (eilers only): ``mono_inc``, ``mono_dec``, ``convex``, ``concave``, ``periodic``. The wood backend supports ``periodic`` only (fitted with a cyclic ``cc``/``cp`` basis).
    * ``spline_order`` (eilers only, default 3): B-spline degree.
 

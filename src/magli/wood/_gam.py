@@ -15,6 +15,7 @@ from .._formula import parse_formula
 from .._plotting import plot_gamcore_decomposition
 from .._validation import (
     _bind_named_configs,
+    _detect_table_cat_cols,
     _iter_1d,
     _normalize_wood_method,
     _require_bool,
@@ -31,6 +32,7 @@ from ._terms import (
     _WoodTensorTerm,
     _WoodTerm,
     apply_side_constraints,
+    expand_and_compile_wood_terms,
     instantiate_wood_terms,
 )
 
@@ -136,6 +138,8 @@ class GAMCore(_GAMBase):
             fit_intercept=self.fit_intercept,
             spline_order=self.spline_order,
         )
+        self._base_terms: list[_WoodTerm] = list(self._terms)
+        self._table_categorical_cols: set[int] = set()
 
         self._init_fit_state()
 
@@ -144,7 +148,21 @@ class GAMCore(_GAMBase):
         return f"GAMCore(formula='{self.formula}', method='{self.method}') [{status}]"
 
     def _compile(self, x: np.ndarray) -> None:
-        super()._compile(x)
+        self._terms = list(self._base_terms)
+        n_cols = x.shape[1] if x.ndim > 1 else 1
+        self._validate_feature_indices(n_cols)
+        self.n_features_in_ = n_cols
+        needs_expand = any(
+            getattr(t, "by", None) is not None or getattr(t, "bs", None) == "fs"
+            for t in self._base_terms
+        )
+        if needs_expand:
+            self._terms = expand_and_compile_wood_terms(
+                self._base_terms, x, table_cat_cols=self._table_categorical_cols
+            )
+        else:
+            for term in self._terms:
+                term.compile(x)
         apply_side_constraints(self._terms, x, self.fit_intercept)
 
     def fit(
@@ -190,6 +208,7 @@ class GAMCore(_GAMBase):
         y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         state = self._snapshot_fit_state()
         try:
+            self._table_categorical_cols = _detect_table_cat_cols(x, fit_cols)
             self._compile(x_arr)
             self._set_feature_names_in(fit_cols)
             self._training_binom_trials = trials
@@ -350,13 +369,19 @@ class GAMCore(_GAMBase):
         y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
         self._validate_feature_indices(x_arr.shape[1] if x_arr.ndim > 1 else 1)
         self._evaluate_offset(x_arr, offset)
+        cat_cols = _detect_table_cat_cols(x, fit_cols)
+        base_terms = self._base_terms
+        needs_expand = any(
+            getattr(t, "by", None) is not None or getattr(t, "bs", None) == "fs"
+            for t in base_terms
+        )
 
         if n_splines_grids is None:
             n_splines_grids = n_splines if n_splines is not None else k_kw
 
         all_smooth = [
             i
-            for i, t in enumerate(self._terms)
+            for i, t in enumerate(base_terms)
             if isinstance(t, _WoodTensorTerm)
             or (isinstance(t, _WoodSplineTerm) and t.bs != "re")
         ]
@@ -373,17 +398,22 @@ class GAMCore(_GAMBase):
                 self.gamma = prev_gamma
                 raise
 
-        selected = self._parse_search_terms(
-            search_terms,
-            {
-                "s": _WoodSplineTerm,
-                "te": lambda t: isinstance(t, _WoodTensorTerm) and t.kind == "te",
-                "ti": lambda t: isinstance(t, _WoodTensorTerm) and t.kind == "ti",
-                "f": _WoodFactorTerm,
-                "l": _WoodLinearTerm,
-            },
-            all_smooth,
-        )
+        saved_terms = self._terms
+        self._terms = base_terms
+        try:
+            selected = self._parse_search_terms(
+                search_terms,
+                {
+                    "s": _WoodSplineTerm,
+                    "te": lambda t: isinstance(t, _WoodTensorTerm) and t.kind == "te",
+                    "ti": lambda t: isinstance(t, _WoodTensorTerm) and t.kind == "ti",
+                    "f": _WoodFactorTerm,
+                    "l": _WoodLinearTerm,
+                },
+                all_smooth,
+            )
+        finally:
+            self._terms = saved_terms
         smooth_set = set(all_smooth)
         smooth_indices = [i for i in selected if i in smooth_set]
         if not smooth_indices:
@@ -402,7 +432,7 @@ class GAMCore(_GAMBase):
         if n_splines_grids is None:
             grids: list[Any] = [
                 np.array([4, 6, 8])
-                if isinstance(self._terms[i], _WoodTensorTerm)
+                if isinstance(base_terms[i], _WoodTensorTerm)
                 else np.arange(6, 16, 2)
                 for i in smooth_indices
             ]
@@ -430,16 +460,18 @@ class GAMCore(_GAMBase):
             for g in grids
         ]
 
-        # Cache compiled terms by (term_idx, k) so unchanged bases are compiled once.
+        # Cache compiled terms (expanded lists for factor-by) by (base_term_idx, k).
         n_features = x_arr.shape[1] if x_arr.ndim > 1 else 1
         x_compile = x_arr
         searched_set = set(smooth_indices)
-        term_cache: dict[tuple[int, int | None], _WoodTerm] = {}
-        for i in range(len(self._terms)):
+        term_cache: dict[tuple[int, int | None], list[_WoodTerm]] = {}
+        for i in range(len(base_terms)):
             if i not in searched_set:
-                t = copy.copy(self._terms[i])
-                t.compile(x_compile)
-                term_cache[(i, None)] = t
+                term_cache[(i, None)] = (
+                    expand_and_compile_wood_terms([base_terms[i]], x_compile, table_cat_cols=cat_cols)
+                    if needs_expand
+                    else _compile_single_copy(base_terms[i], x_compile)
+                )
 
         best_gcv = np.inf
         best_model: GAMCore | None = None
@@ -465,18 +497,22 @@ class GAMCore(_GAMBase):
                             built = instantiate_wood_terms(
                                 [cfg],
                                 select=self.select,
-                                fit_intercept=getattr(self._terms[i], "absorb_cons", True),
+                                fit_intercept=getattr(base_terms[i], "absorb_cons", True),
                                 spline_order=self.spline_order,
                             )[0]
-                            built.compile(x_compile)
-                            term_cache[cache_key] = built
+                            term_cache[cache_key] = (
+                                expand_and_compile_wood_terms([built], x_compile, table_cat_cols=cat_cols)
+                                if needs_expand
+                                else _compile_single_copy(built, x_compile)
+                            )
                     else:
                         cache_key = (i, None)
-                    t_copy = copy.copy(term_cache[cache_key])
-                    if isinstance(t_copy, (_WoodSplineTerm, _WoodTensorTerm)):
-                        user_sp = t_copy._user_sp
-                        t_copy.sp = list(user_sp) if user_sp is not None else None
-                    cand_terms.append(t_copy)
+                    for cached_t in term_cache[cache_key]:
+                        t_copy = copy.copy(cached_t)
+                        if isinstance(t_copy, (_WoodSplineTerm, _WoodTensorTerm)):
+                            user_sp = t_copy._user_sp
+                            t_copy.sp = list(user_sp) if user_sp is not None else None
+                        cand_terms.append(t_copy)
 
                 apply_side_constraints(cand_terms, x_compile, self.fit_intercept)
                 cand_model = GAMCore.__new__(GAMCore)
@@ -496,6 +532,8 @@ class GAMCore(_GAMBase):
                 cand_model._offset_features = list(self._offset_features)
                 cand_model._store_design_matrix = self._store_design_matrix
                 cand_model.n_features_in_ = n_features
+                cand_model._base_terms = list(base_terms)
+                cand_model._table_categorical_cols = set(cat_cols)
                 cand_model._terms = cand_terms
                 cand_model._term_configs = configs_copy
                 cand_model._training_binom_trials = trials
@@ -516,6 +554,12 @@ class GAMCore(_GAMBase):
 
         if best_model is not None:
             _finalize_gridsearch_best(best_model, x_arr, y_arr, w_arr, offset)
+            best_model._base_terms = instantiate_wood_terms(
+                best_model._term_configs,
+                select=self.select,
+                fit_intercept=self.fit_intercept,
+                spline_order=self.spline_order,
+            )
             best_model._training_binom_trials = trials
             self.gamma = gamma
             self._adopt_fit(best_model)
@@ -529,6 +573,8 @@ class GAMCore(_GAMBase):
         if hasattr(other, "feature_names_in_"):
             self.feature_names_in_ = other.feature_names_in_
         self._term_configs = other._term_configs
+        self._base_terms = other._base_terms
+        self._table_categorical_cols = other._table_categorical_cols
         self._terms = other._terms
         self._coef_slices = other._coef_slices
         self.coef_ = other.coef_
@@ -559,6 +605,12 @@ class GAMCore(_GAMBase):
             figsize=figsize,
             feature_names=feature_names,
         )
+
+
+def _compile_single_copy(term: _WoodTerm, x: np.ndarray) -> list[_WoodTerm]:
+    t = copy.copy(term)
+    t.compile(x)
+    return [t]
 
 
 def _finalize_gridsearch_best(

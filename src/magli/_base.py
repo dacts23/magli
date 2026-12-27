@@ -629,7 +629,9 @@ class _GAMBase:
         return copy.deepcopy(self)
 
     _FIT_STATE_ATTRS: tuple[str, ...] = (
+        "_base_terms",
         "_terms",
+        "_table_categorical_cols",
         "_coef_slices",
         "coef_",
         "statistics_",
@@ -832,9 +834,25 @@ class _GAMBase:
             return f"f({self._col_name(term.feature)})"
         if "LinearTerm" in tname:
             return f"l({self._col_name(term.feature)})"
-        by_str = (
-            f",by={self._col_name(term.by)}" if getattr(term, "by", None) is not None else ""
-        )
+        if getattr(term, "bs", None) == "fs":
+            feats = getattr(term, "features", [term.feature])
+            return f"s({','.join(self._col_name(f) for f in feats)})"
+        by = getattr(term, "by", None)
+        if by is not None and getattr(term, "_by_is_factor", False):
+            lvl = getattr(term, "by_level", "")
+            lvl_str = (
+                f"{lvl:g}"
+                if isinstance(lvl, (int, float, np.number))
+                and not isinstance(lvl, (bool, np.bool_))
+                else str(lvl)
+            )
+            suffix = f":{self._col_name(by)}{lvl_str}"
+            if "SplineTerm" in tname:
+                return f"s({self._col_name(term.feature)}){suffix}"
+            kind = getattr(term, "kind", "te")
+            feats = getattr(term, "features", [])
+            return f"{kind}({','.join(self._col_name(f) for f in feats)}){suffix}"
+        by_str = f",by={self._col_name(by)}" if by is not None else ""
         if "SplineTerm" in tname:
             return f"s({self._col_name(term.feature)}{by_str})"
         kind = getattr(term, "kind", "te")

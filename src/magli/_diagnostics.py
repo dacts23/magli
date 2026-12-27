@@ -186,7 +186,11 @@ def check_basis_dim(
         tname = type(t).__name__
         if "SplineTerm" not in tname and "TensorTerm" not in tname:
             continue
-        feats = list(getattr(t, "features", None) or [t.feature])
+        feats = (
+            [t._fs_cont_idx]
+            if getattr(t, "bs", None) == "fs"
+            else list(getattr(t, "features", None) or [t.feature])
+        )
         label = model._term_label(t)
         k_prime = int(t.n_coefs)
         edf = float(model.statistics_["edf_per_term"][i])

@@ -22,6 +22,7 @@ from scipy import linalg
 from scipy.interpolate import BSpline
 from scipy.sparse.linalg import ArpackError, eigsh
 
+from .._linalg import _khatri_rao
 from .._validation import _missing_mask, _require_int
 
 
@@ -826,3 +827,146 @@ def absorb_sum_to_zero_constraint(
         ZS = Z.T @ S @ Z
         S_tilde.append(0.5 * (ZS + ZS.T))
     return X_tilde, S_tilde, Z
+
+
+def _nat_param(
+    X: np.ndarray,
+    S: np.ndarray,
+    rank: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+    """Natural parameterization matching R ``mgcv:::nat.param(..., type=1, unit.fnorm=TRUE)``."""
+    tol = float(np.finfo(float).eps ** 0.8)
+    n, p = X.shape
+    Q, R = np.linalg.qr(X, mode="reduced")
+    if n >= p and R.shape[0] == p and np.all(np.abs(np.diag(R)) > tol * np.max(np.abs(np.diag(R)))):
+        R_inv = linalg.solve_triangular(R, np.eye(p), lower=False)
+    else:
+        warnings.warn("smooth model matrix not full rank", RuntimeWarning, stacklevel=3)
+        R_inv = np.linalg.pinv(R, rcond=tol)
+    RSR = R_inv.T @ S @ R_inv
+    RSR = 0.5 * (RSR + RSR.T)
+    # driver="evr" matches R's eigen(..., symmetric=TRUE) orientation on the 2D null space.
+    evals, evecs = linalg.eigh(RSR, driver="evr", check_finite=False)
+    evals = evals[::-1]
+    evecs = evecs[:, ::-1]
+    max_ev = float(np.max(evals)) if len(evals) else 0.0
+    if rank is None or rank < 1 or rank > S.shape[0]:
+        rank = int(np.sum(evals > max_ev * tol))
+    rank = min(max(int(rank), 0), p)
+    null_exists = rank < p
+    D = evals[:rank].copy()
+    X_nat = Q @ evecs
+    P = R_inv @ evecs
+    if rank > 0:
+        E = np.concatenate([np.sqrt(np.maximum(D, 0.0)), np.ones(p - rank)])
+        P = P / E[None, :]
+        X_nat = X_nat / E[None, :]
+        scale = 1.0 / float(np.sqrt(np.mean(X_nat[:, :rank] ** 2)))
+        X_nat[:, :rank] *= scale
+        P[:, :rank] *= scale
+        D = np.full(rank, scale ** 2, dtype=float)
+    if null_exists:
+        scalef = 1.0 / float(np.sqrt(np.mean(X_nat[:, rank:] ** 2)))
+        X_nat[:, rank:] *= scalef
+        P[:, rank:] *= scalef
+    return X_nat, D, P, rank
+
+
+def build_fs_basis(
+    x_cont: np.ndarray,
+    g_fac: np.ndarray,
+    k: int = 10,
+    base_bs: str = "tp",
+    knots: np.ndarray | None = None,
+    m: int | tuple[int, int] | None = None,
+) -> tuple[np.ndarray, list[np.ndarray], dict[str, Any]]:
+    """Build random factor-smooth interaction basis matching R ``mgcv:::smooth.construct.fs.smooth.spec``."""
+    base_bs_l = base_bs.lower()
+    if base_bs_l in ("re", "fs"):
+        raise ValueError(f"bs='fs' cannot use base_bs='{base_bs}'.")
+    try:
+        levels, inv_idx = np.unique(g_fac, return_inverse=True)
+    except TypeError as exc:
+        raise ValueError(
+            "Factor-smooth basis bs='fs' requires uniformly typed "
+            "categorical values; mixed or unorderable types found."
+        ) from exc
+    nf = len(levels)
+    if nf < 2:
+        raise ValueError(
+            f"Factor-smooth basis bs='fs' requires at least 2 factor levels (got {nf})."
+        )
+    X_raw, S_base, base_meta = build_smooth_basis(
+        np.asarray(x_cont, dtype=float), bs=base_bs_l, k=k, knots=knots, m=m
+    )
+    if len(S_base) > 1:
+        raise ValueError(
+            f"'fs' smooth cannot use a multiply penalized basis (got bs='{base_bs}')."
+        )
+    base_rank = base_meta.get("rank")
+    X_nat, D, P, rank = _nat_param(X_raw, S_base[0], rank=base_rank)
+    p = X_nat.shape[1]
+    null_d = p - rank
+    G = np.eye(nf, dtype=float)[inv_idx]
+    X_fs = _khatri_rao([G, X_nat])
+
+    S_list: list[np.ndarray] = [
+        np.diag(np.tile(np.concatenate([D, np.zeros(null_d)]), nf))
+    ]
+    for i in range(null_d):
+        um = np.zeros(p, dtype=float)
+        um[rank + i] = 1.0
+        S_list.append(np.diag(np.tile(um, nf)))
+
+    meta: dict[str, Any] = {
+        "bs": "fs",
+        "base_meta": base_meta,
+        "P": P,
+        "levels": levels,
+        "base_rank": rank,
+        "base_null_dim": null_d,
+        "base_p": p,
+        "rank": [rank * nf] + [nf] * null_d,
+        "null_space_dim": 0,
+    }
+    return X_fs, S_list, meta
+
+
+def predict_fs_basis(
+    x_cont: np.ndarray,
+    g_fac: np.ndarray,
+    meta: dict[str, Any],
+) -> np.ndarray:
+    """Evaluate a compiled ``bs='fs'`` basis on new data; unseen levels return zero rows."""
+    n = len(x_cont)
+    levels = meta["levels"]
+    nf = len(levels)
+    p = int(meta["base_p"])
+    if n == 0:
+        return np.empty((0, nf * p), dtype=float)
+    x_arr = np.asarray(x_cont)
+    g_arr = np.asarray(g_fac)
+    miss = _missing_mask(x_arr) | _missing_mask(g_arr)
+    if np.any(miss):
+        x_clean = np.array(
+            [0.0 if m else float(v) for v, m in zip(x_arr, miss)], dtype=float
+        )
+    else:
+        x_clean = np.asarray(x_arr, dtype=float)
+    Xb = predict_smooth_basis(x_clean, meta["base_meta"]) @ meta["P"]
+    G = np.zeros((n, nf), dtype=float)
+    if g_arr.dtype == object or levels.dtype == object or g_arr.dtype.kind != levels.dtype.kind:
+        level_map = {lev: i for i, lev in enumerate(levels)}
+        for row_idx in range(n):
+            if miss[row_idx]:
+                continue
+            col_idx = level_map.get(g_arr[row_idx])
+            if col_idx is not None:
+                G[row_idx, col_idx] = 1.0
+    else:
+        for i, lev in enumerate(levels):
+            G[:, i] = (~miss) & (g_arr == lev)
+    X_out = _khatri_rao([G, Xb])
+    if np.any(miss):
+        X_out[miss, :] = np.nan
+    return X_out

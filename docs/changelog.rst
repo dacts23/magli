@@ -1,6 +1,24 @@
 Changelog
 =========
 
+Version 2.11.0
+--------------
+*Released 2026-12-26*
+
+* **Wood Factor-``by`` Smooths (``s``, ``te``, ``ti``)**:
+  - Auto-detected categorical, string, bool, and pandas ``Categorical`` ``by`` columns as factor ``by`` (plus explicit ``by=f(g)`` / ``by_factor=True`` for integer-coded categories and ``by_factor=False`` to keep continuous numeric ``by`` unambiguous) in ``src/magli/_formula.py`` and ``src/magli/_validation.py``.
+  - Expanded factor-``by`` terms into per-level smooths via ``expand_factor_by()`` and ``expand_and_compile_wood_terms()`` in ``src/magli/wood/_terms.py`` matching R ``mgcv::smoothCon`` order (unmasked basis -> ``rescale_penalty`` -> global ``absorb_sum_to_zero_constraint`` -> per-level masking -> ``select=True`` null-space penalty and per-level/broadcast ``sp``).
+  - Updated ``apply_side_constraints()`` to key by ``(feature, by, by_level)``, formatted labels as ``s(x):g<level>`` / ``te(...):g<level>`` / ``ti(...):g<level>`` (integer-valued floats formatted cleanly without ``.0``), and zeroed unseen factor levels cleanly at ``predict()`` time.
+* **Wood Random Factor-Smooth Interactions (``s(x, g, bs='fs')``)**:
+  - Extended ``parse_formula()`` and ``_WoodSplineTerm`` to accept 2 positional features ``(x, g)`` with case-insensitive ``bs='fs'`` / ``'FS'``, optional ``f(g)`` disambiguation (``fs_factor``), ``xt=`` marginal basis control (default ``'tp'``), and ``spline_order`` propagation to ``xt``.
+  - Added ``_nat_param()`` (using ``scipy.linalg.eigh(..., driver='evr')`` to match R ``eigen(..., symmetric=TRUE)`` orientation), ``build_fs_basis()`` (uncentered Khatri-Rao product with shared wiggliness and null-space random slope/intercept penalties), and ``predict_fs_basis()`` (all-zero rows for unseen levels, ``NaN`` for missing values) in ``src/magli/wood/_smooths.py``.
+  - Rejected ``bs='fs'`` and ``by_factor`` cleanly in ``magli.eilers`` (``src/magli/eilers/_terms.py``).
+* **Lifecycle Fixes, Plotting, Tests & Docs**:
+  - Fixed ``GAMCore.gridsearch()`` in ``src/magli/wood/_gam.py`` to rebuild ``_base_terms`` from the winning ``_term_configs`` so subsequent ``fit()`` calls preserve the tuned ``k``.
+  - Fixed ``check()`` / ``check_basis_dim()`` in ``src/magli/_diagnostics.py`` to evaluate ``bs='fs'`` on its continuous predictor column only (matching R ``mgcv::k.check``).
+  - Rejected misplaced ``xt=``, ``fs_factor=``, and ``by_factor=`` options in ``_WoodSplineTerm`` / ``_WoodTensorTerm``, updated ``_plotting.py`` for factor-``by`` and per-level ``bs='fs'`` curves, and updated ``README.md``, ``docs/quickstart.rst``, ``docs/api.rst``, and ``ROADMAP.md``.
+  - Added ``tests/test_wood_factor_smooth_vs_r.py`` (59 unit and R ``mgcv 1.9.4`` parity tests across methods, 6 non-Gaussian families, edge cases, and review regressions).
+
 Version 2.10.0
 --------------
 *Released 2026-12-26*
