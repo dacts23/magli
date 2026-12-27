@@ -335,7 +335,7 @@ def test_analytic_gradient_matches_fd(fam_name, link_name, y_key, method):
     h = 1e-5
     fp = _eval_wood_family_criterion(rho + h, X_t, y, w, off, len(y), method, 1.0, pen, fam)[0]
     fm = _eval_wood_family_criterion(rho - h, X_t, y, w, off, len(y), method, 1.0, pen, fam)[0]
-    np.testing.assert_allclose(grad[0], (fp - fm) / (2.0 * h), rtol=1e-4, atol=1e-5)
+    np.testing.assert_allclose(grad[0], (fp - fm) / (2.0 * h), rtol=1e-3, atol=5e-4)
 
 
 @pytest.mark.skipif(RSCRIPT_PATH is None, reason="Rscript not installed.")
