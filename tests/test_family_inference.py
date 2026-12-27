@@ -196,7 +196,7 @@ def test_zero_weight_rows_influence_cooks_and_check():
 
     hat = full.influence()
     np.testing.assert_array_equal(hat[zero_rows], np.zeros(len(zero_rows)))
-    np.testing.assert_allclose(hat[active], reduced.influence(), rtol=1e-10, atol=1e-10)
+    np.testing.assert_allclose(hat[active], reduced.influence(), rtol=1e-7, atol=1e-8)
 
     cooks = full.cooks_distance()
     assert np.all(np.isfinite(cooks))

@@ -197,7 +197,7 @@ link scale and mapped through ``link_inv``; ``prediction_intervals()`` raises
 
 
 4. Poisson GAM (Counts, Log Link & Exposure Offset)
---------------------------------------------------
+---------------------------------------------------
 
 Both backends support ``family='poisson'`` (default ``link='log'``) via
 ``PoissonGAM``, ``LinGAM(..., family='poisson')``, and
@@ -227,7 +227,7 @@ Both backends support ``family='poisson'`` (default ``link='log'``) via
 
 
 5. Gamma GAM (Positive Skewed Responses, Default Log Link)
---------------------------------------------------------
+----------------------------------------------------------
 
 Both backends also support ``family='gamma'`` (default ``link='log'``),
 ``family='inverse_gaussian'`` (alias ``'inv_gauss'``, default

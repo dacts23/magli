@@ -238,7 +238,7 @@ All models in ``magli`` inherit from :class:`magli._base._GAMBase`, providing a 
 method interface across both backends:
 
 .. autoclass:: magli._base._GAMBase
-   :members: predict, predict_proba, fitted, residuals, vcov, model_matrix, deviance, nobs, df_residual, influence, cooks_distance, concurvity, sp_vcov, check, anova, partial_dependence, confidence_intervals, prediction_intervals, summary, summary_dict, aic, bic, loglikelihood, deviance_explained, plot_decomposition, plot_diagnostics
+   :members: predict, predict_proba, fitted, residuals, vcov, model_matrix, deviance, nobs, df_residual, influence, cooks_distance, concurvity, sp_vcov, check, anova, partial_dependence, confidence_intervals, prediction_intervals, posterior_samples, simultaneous_intervals, simulate, summary, summary_dict, aic, bic, loglikelihood, deviance_explained, plot_decomposition, plot_diagnostics
    :noindex:
 
 
