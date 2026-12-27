@@ -388,7 +388,7 @@ def test_formula_parser_factor_by_and_fs():
         "s(x, by=f(g), by_factor=False)",
         "s(x, by=f(a, b))",
         "s(x, by=f(a, coding='dummy'))",
-        "s(x, g)",
+        "s(x, g, bs='cr')",
         "s(x, g, z, bs='fs')",
         "s(f(a), f(b), bs='fs')",
         "s(0, by=f(g))",

@@ -140,6 +140,13 @@ def parse_formula(formula: str) -> list[dict[str, Any]]:
             and isinstance(kwargs.get("bs"), str)
             and kwargs["bs"].lower() == "fs"
         )
+        is_iso_tp = func_name == "s" and (
+            kwargs.get("bs") is None
+            or (
+                isinstance(kwargs.get("bs"), str)
+                and kwargs["bs"].lower() in ("tp", "ts")
+            )
+        )
         positional: list[Any] = []
         fs_factor: Any = None
         for a in node.args:
@@ -161,7 +168,12 @@ def parse_formula(formula: str) -> list[dict[str, Any]]:
             raise ValueError(
                 f"'s(..., bs=\"fs\")' accepts exactly 2 positional features (got {len(positional)})."
             )
-        if func_name in ("s", "f", "l", "offset") and not is_fs and len(positional) > 1:
+        if (
+            func_name in ("s", "f", "l", "offset")
+            and not is_fs
+            and not is_iso_tp
+            and len(positional) > 1
+        ):
             raise ValueError(
                 f"'{func_name}()' accepts only 1 positional feature index (got {len(positional)}). "
                 f"Use keyword arguments (e.g. '{func_name}({positional[0]}, k={positional[1]})')."

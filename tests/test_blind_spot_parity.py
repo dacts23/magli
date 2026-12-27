@@ -238,7 +238,7 @@ def test_eilers_multiterm_weights_intervals_orders_vs_pygam():
 
 def test_adversarial_and_edge_cases():
     """Verify formula, shape, dtype, k=3 cr, unfitted guards, and constrained gridsearch edge cases."""
-    for bad_formula in (123, ["s(0)"], "", "   ", "s(0) +", "s(0, **{'k': 10})", "te(0)", "s(0, 1)"):
+    for bad_formula in (123, ["s(0)"], "", "   ", "s(0) +", "s(0, **{'k': 10})", "te(0)", "s(0, 1, bs='cr')"):
         with pytest.raises(ValueError):
             parse_formula(bad_formula)
 

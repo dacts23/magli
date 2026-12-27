@@ -21,7 +21,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.11.1"
+    assert magli.__version__ == "2.12.0"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -281,7 +281,7 @@ def test_audit_fixes_comprehensive():
 
     # 5. Formula parser rejects extra positional arguments
     with pytest.raises(ValueError, match="accepts only 1 positional"):
-        WoodGAMCore("s(0, 10)")
+        WoodGAMCore("s(0, 10, bs='cr')")
     with pytest.raises(ValueError, match="accepts only 1 positional"):
         WoodGAMCore("l(0, 1)")
 

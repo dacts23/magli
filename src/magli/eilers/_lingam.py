@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 from numpy.typing import ArrayLike
 
@@ -222,6 +224,18 @@ class LinGAM(GAMCore):
     ) -> np.ndarray:
         _check_univariate_x(x)
         return super().predict_proba(x, offset=offset, na_action=na_action)
+
+    def posterior_samples(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().posterior_samples(x, *args, **kwargs)
+
+    def simultaneous_intervals(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().simultaneous_intervals(x, *args, **kwargs)
+
+    def simulate(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().simulate(x, *args, **kwargs)
 
     def partial_dependence(
         self, term_idx: int, x: ArrayLike, se_fit: bool = False

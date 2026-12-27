@@ -16,9 +16,12 @@ from ._prediction import (
     compute_intervals,
     partial_dependence_aligned,
     partial_dependence_model,
+    posterior_samples_model,
     predict_aligned,
     predict_terms,
     select_term_indices,
+    simulate_model,
+    simultaneous_intervals_model,
 )
 from ._summary import build_summary_dict as _build_summary_dict_fn
 from ._validation import (
@@ -848,13 +851,15 @@ class _GAMBase:
             )
             suffix = f":{self._col_name(by)}{lvl_str}"
             if "SplineTerm" in tname:
-                return f"s({self._col_name(term.feature)}){suffix}"
+                feats = getattr(term, "features", None) or [term.feature]
+                return f"s({','.join(self._col_name(f) for f in feats)}){suffix}"
             kind = getattr(term, "kind", "te")
             feats = getattr(term, "features", [])
             return f"{kind}({','.join(self._col_name(f) for f in feats)}){suffix}"
         by_str = f",by={self._col_name(by)}" if by is not None else ""
         if "SplineTerm" in tname:
-            return f"s({self._col_name(term.feature)}{by_str})"
+            feats = getattr(term, "features", None) or [term.feature]
+            return f"s({','.join(self._col_name(f) for f in feats)}{by_str})"
         kind = getattr(term, "kind", "te")
         feats = getattr(term, "features", [])
         return f"{kind}({','.join(self._col_name(f) for f in feats)}{by_str})"
@@ -1282,6 +1287,90 @@ class _GAMBase:
         offset: ArrayLike | None = None,
     ) -> np.ndarray:
         return compute_intervals(self, x, width, prediction, offset=offset)
+
+    def posterior_samples(
+        self,
+        x: ArrayLike,
+        n_draws: int = 1000,
+        *,
+        type: str = "response",
+        unconditional: bool = False,
+        freq: bool = False,
+        offset: ArrayLike | None = None,
+        na_action: str = "pass",
+        seed: int | np.random.Generator | None = None,
+    ) -> np.ndarray:
+        r"""Draw ``(n_draws, n_samples)`` posterior samples of the mean or linear predictor.
+
+        Samples coefficient perturbations from :math:`\mathcal{N}(0, V_\beta)` via
+        symmetric eigendecomposition with negative eigenvalues clamped to ``0.0``.
+        """
+        return posterior_samples_model(
+            self,
+            x,
+            n_draws=n_draws,
+            type=type,
+            unconditional=unconditional,
+            freq=freq,
+            offset=offset,
+            na_action=na_action,
+            seed=seed,
+        )
+
+    def simultaneous_intervals(
+        self,
+        x: ArrayLike,
+        width: float = 0.95,
+        *,
+        n_draws: int = 1000,
+        type: str = "response",
+        unconditional: bool = False,
+        freq: bool = False,
+        offset: ArrayLike | None = None,
+        na_action: str = "pass",
+        seed: int | np.random.Generator | None = None,
+    ) -> np.ndarray:
+        r"""Compute Wood (2017) max-:math:`t` simultaneous confidence bands.
+
+        Returns an array of shape ``(n_samples, 2)`` with ordered ``[lo, hi]`` bounds.
+        """
+        return simultaneous_intervals_model(
+            self,
+            x,
+            width=width,
+            n_draws=n_draws,
+            type=type,
+            unconditional=unconditional,
+            freq=freq,
+            offset=offset,
+            na_action=na_action,
+            seed=seed,
+        )
+
+    def simulate(
+        self,
+        x: ArrayLike,
+        n_draws: int = 1000,
+        *,
+        unconditional: bool = False,
+        freq: bool = False,
+        offset: ArrayLike | None = None,
+        trials: int | ArrayLike | None = None,
+        na_action: str = "pass",
+        seed: int | np.random.Generator | None = None,
+    ) -> np.ndarray:
+        """Draw ``(n_draws, n_samples)`` response-level posterior predictive samples."""
+        return simulate_model(
+            self,
+            x,
+            n_draws=n_draws,
+            unconditional=unconditional,
+            freq=freq,
+            offset=offset,
+            trials=trials,
+            na_action=na_action,
+            seed=seed,
+        )
 
     def loglikelihood(self) -> float:
         r"""Compute the Gaussian log-likelihood of the fitted model.

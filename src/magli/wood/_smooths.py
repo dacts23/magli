@@ -14,6 +14,7 @@ Supported basis types:
 
 from __future__ import annotations
 
+import math
 import warnings
 from typing import Any
 
@@ -21,6 +22,8 @@ import numpy as np
 from scipy import linalg
 from scipy.interpolate import BSpline
 from scipy.sparse.linalg import ArpackError, eigsh
+from scipy.spatial.distance import cdist
+from scipy.special import gamma as sp_gamma
 
 from .._linalg import _khatri_rao
 from .._validation import _missing_mask, _require_int
@@ -592,57 +595,126 @@ def _top_k_eig(E: np.ndarray, k: int) -> tuple[np.ndarray, np.ndarray]:
     return eigvals[sort_idx], eigvecs[:, sort_idx]
 
 
-def build_tp_basis(
-    x: np.ndarray,
-    k: int = 10,
-    shrink: bool = False,
-) -> tuple[np.ndarray, list[np.ndarray], dict]:
-    """Thin plate regression spline basis ('tp' / 'ts') following Wood (2003).
+def _tp_default_m(d: int) -> int:
+    """Default thin-plate penalty derivative order matching R mgcv: ceil((d+2)/2)."""
+    return (d + 3) // 2
 
-    With more than 2000 unique x values, magli places 2000 deterministic
-    evenly spaced quantile knots; R mgcv draws a seeded random 2000-subset.
-    Fits differ only by that knot selection and remain close in practice.
-    """
-    x = np.asarray(x, dtype=float).ravel()
-    M = 2
-    if k < M + 1:
-        raise ValueError(f"k must be at least {M + 1} for bs='{'ts' if shrink else 'tp'}', got {k}.")
 
-    x_mean = float(np.mean(x))
-    x_c = x - x_mean
+def _tp_null_dim(d: int, m: int) -> int:
+    """Null-space polynomial dimension M = C(m + d - 1, d)."""
+    return math.comb(m + d - 1, d)
 
-    xu, inv_idx = np.unique(x_c, return_inverse=True)
-    nu = len(xu)
-    if nu < k:
+
+def _tp_default_k(d: int, m: int | None = None) -> int:
+    """Default thin-plate basis dimension matching R mgcv's M + c(8, 27, 100)."""
+    m_eff = _tp_default_m(d) if m is None else _require_int(m, "m")
+    if m_eff < 1 or 2 * m_eff <= d:
         raise ValueError(
-            f"Covariate has only {nu} unique values, cannot support basis dimension k={k}."
+            f"Thin plate penalty order m={m_eff} must satisfy 2*m > d (got d={d})."
         )
+    return _tp_null_dim(d, m_eff) + (8, 27, 100)[min(d, 3) - 1]
 
-    max_knots = 2000
-    if nu > max_knots:
-        xk = _place_knots(xu, max_knots)
-        E = _eta_1d(xk[:, None] - xk[None, :])
-        T = np.column_stack([np.ones(len(xk)), xk])
-        v_k, U_k = _top_k_eig(E, k)
-        Q = _wood_qt(T.T @ U_k)
-        UkZ = U_k @ Q[:, : k - M]
-        X_smooth = _eta_1d_matmul(x_c, xk, UkZ)
-        X = np.column_stack([X_smooth, np.ones(len(x_c)), x_c])
-        knot_coords = xk
-    else:
-        E = _eta_1d(xu[:, None] - xu[None, :])
-        T = np.column_stack([np.ones(nu), xu])
-        v_k, U_k = _top_k_eig(E, k)
-        Q = _wood_qt(T.T @ U_k)
-        X_u = (U_k * v_k[None, :]) @ Q
-        X_u[:, k - M :] = T
-        UkZ = U_k @ Q[:, : k - M]
-        X = X_u[inv_idx, :]
-        knot_coords = xu
 
+def _tp_poly_exponents(d: int, m: int) -> list[tuple[int, ...]]:
+    """All d-tuples of non-negative ints with sum < m, coordinate 0 varying fastest."""
+    exps: list[tuple[int, ...]] = []
+
+    def _rec(dim: int, rem: int, cur: list[int]) -> None:
+        if dim == d:
+            exps.append(tuple(reversed(cur)))
+            return
+        for p in range(rem):
+            cur.append(p)
+            _rec(dim + 1, rem - p, cur)
+            cur.pop()
+
+    _rec(0, m, [])
+    return exps
+
+
+def _eval_tp_poly(X_c: np.ndarray, exps: list[tuple[int, ...]]) -> np.ndarray:
+    """Evaluate multivariate monomial basis on centered coordinates X_c (n, d)."""
+    n = X_c.shape[0]
+    if n == 0:
+        return np.empty((0, len(exps)), dtype=float)
+    cols: list[np.ndarray] = []
+    for e in exps:
+        col = np.ones(n, dtype=float)
+        for j, pw in enumerate(e):
+            if pw:
+                col = col * (X_c[:, j] ** pw)
+        cols.append(col)
+    T = np.column_stack(cols)
+    invalid = ~np.all(np.isfinite(X_c), axis=1)
+    if np.any(invalid):
+        T[invalid, :] = np.nan
+    return T
+
+
+def _eta_nd(r: np.ndarray, d: int, m: int) -> np.ndarray:
+    """Isotropic thin-plate radial kernel eta_{m,d}(r) following Wood (2003)."""
+    if d % 2 == 0:
+        half_d = d // 2
+        c = ((-1.0) ** (m + 1 + half_d)) / (
+            (2.0 ** (2 * m - 1))
+            * (np.pi**half_d)
+            * math.factorial(m - 1)
+            * math.factorial(m - half_d)
+        )
+        out = np.zeros_like(r, dtype=float)
+        nz = r > 0.0
+        rn = r[nz]
+        out[nz] = c * (rn ** (2 * m - d)) * np.log(rn)
+        return out
+    c = sp_gamma(d / 2.0 - m) / (
+        (2.0 ** (2 * m)) * (np.pi ** (d / 2.0)) * math.factorial(m - 1)
+    )
+    return np.asarray(c * (r ** (2 * m - d)), dtype=float)
+
+
+def _eta_nd_matmul(
+    X_c: np.ndarray,
+    knots: np.ndarray,
+    UkZ: np.ndarray,
+    d: int,
+    m: int,
+    chunk: int = 2048,
+) -> np.ndarray:
+    """Evaluate _eta_nd(cdist(X_c, knots), d, m) @ UkZ in row chunks, propagating NaNs."""
+    n = len(X_c)
+    q = UkZ.shape[1]
+    if n == 0:
+        return np.empty((0, q), dtype=float)
+    valid = np.all(np.isfinite(X_c), axis=1)
+    if np.all(valid):
+        out = np.empty((n, q), dtype=float)
+        for start in range(0, n, chunk):
+            end = min(start + chunk, n)
+            out[start:end] = _eta_nd(cdist(X_c[start:end], knots), d, m) @ UkZ
+        return out
+    out = np.full((n, q), np.nan, dtype=float)
+    X_v = X_c[valid]
+    if len(X_v) > 0:
+        res_v = np.empty((len(X_v), q), dtype=float)
+        for start in range(0, len(X_v), chunk):
+            end = min(start + chunk, len(X_v))
+            res_v[start:end] = _eta_nd(cdist(X_v[start:end], knots), d, m) @ UkZ
+        out[valid] = res_v
+    return out
+
+
+def _finalize_tp_basis(
+    X: np.ndarray,
+    v_k: np.ndarray,
+    Q: np.ndarray,
+    k_val: int,
+    M: int,
+    shrink: bool,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Assemble penalty matrix, RMS-scale columns/penalty, and apply optional ts shrinkage."""
     S_full = Q.T @ (v_k[:, None] * Q)
-    S_full[k - M :, :] = 0.0
-    S_full[:, k - M :] = 0.0
+    S_full[k_val - M :, :] = 0.0
+    S_full[:, k_val - M :] = 0.0
     S = 0.5 * (S_full + S_full.T)
 
     col_rms = np.sqrt(np.mean(X**2, axis=0))
@@ -656,7 +728,163 @@ def build_tp_basis(
         es_val[:M] = es_val[M] * 0.1
         S = es_vec @ (es_val[:, None] * es_vec.T)
         S = 0.5 * (S + S.T)
+    return X, S, col_rms
 
+
+def build_tp_basis(
+    x: np.ndarray,
+    k: int | None = None,
+    m: int | None = None,
+    shrink: bool = False,
+    knots: np.ndarray | None = None,
+) -> tuple[np.ndarray, list[np.ndarray], dict]:
+    """Thin plate regression spline basis ('tp' / 'ts') following Wood (2003).
+
+    Supports 1D and multivariate (d >= 2) isotropic smooths. With more than
+    2000 unique covariate rows, 1D uses 2000 deterministic evenly spaced
+    quantile knots and d-D uses a fixed-seed (seed=1) random 2000-row subset
+    matching R mgcv (avoiding stride aliasing on structured grids).
+    """
+    x_arr = np.asarray(x, dtype=float)
+    if x_arr.ndim not in (1, 2) or (x_arr.ndim == 2 and x_arr.shape[1] == 0):
+        raise ValueError(
+            f"Expected 1D or 2D array with >= 1 columns for thin plate basis, got shape {x_arr.shape}."
+        )
+    if x_arr.ndim == 2 and x_arr.shape[1] >= 2:
+        d = x_arr.shape[1]
+        m_eff = _tp_default_m(d) if m is None else _require_int(m, "m")
+        if m_eff < 1 or 2 * m_eff <= d:
+            raise ValueError(
+                f"Thin plate penalty order m={m_eff} must satisfy 2*m > d (got d={d})."
+            )
+        exps = _tp_poly_exponents(d, m_eff)
+        M = len(exps)
+        k_val = _tp_default_k(d, m_eff) if k is None else _require_int(k, "k")
+        if k_val < M + 1:
+            raise ValueError(
+                f"k must be at least {M + 1} for {d}D bs='{'ts' if shrink else 'tp'}' "
+                f"with m={m_eff}, got {k_val}."
+            )
+
+        shift = np.mean(x_arr, axis=0)
+        X_c = x_arr - shift[None, :]
+        max_knots = 2000
+        Xk: np.ndarray | None = None
+        Xu: np.ndarray | None = None
+        inv_idx: np.ndarray | None = None
+
+        if knots is not None:
+            K_arr = np.asarray(knots, dtype=float)
+            if K_arr.ndim != 2 or K_arr.shape[1] != d or not np.all(np.isfinite(K_arr)):
+                raise ValueError(
+                    f"knots for {d}D thin plate spline must be a finite 2D array with {d} columns."
+                )
+            Xk = np.unique(K_arr - shift[None, :], axis=0)
+            if len(Xk) < k_val:
+                raise ValueError(
+                    f"knots has only {len(Xk)} unique rows, cannot support basis dimension k={k_val}."
+                )
+        else:
+            Xu, inv_raw = np.unique(X_c, axis=0, return_inverse=True)
+            inv_idx = inv_raw.ravel()
+            nu = len(Xu)
+            if nu < k_val:
+                raise ValueError(
+                    f"Covariates have only {nu} unique rows, cannot support basis dimension k={k_val}."
+                )
+            if nu > max_knots:
+                idx = np.random.default_rng(1).choice(nu, max_knots, replace=False)
+                Xk = Xu[idx]
+
+        if Xk is not None:
+            E = _eta_nd(cdist(Xk, Xk), d, m_eff)
+            T_k = _eval_tp_poly(Xk, exps)
+            v_k, U_k = _top_k_eig(E, k_val)
+            Q = _wood_qt(T_k.T @ U_k)
+            UkZ = U_k @ Q[:, : k_val - M]
+            X_smooth = _eta_nd_matmul(X_c, Xk, UkZ, d, m_eff)
+            X = np.column_stack([X_smooth, _eval_tp_poly(X_c, exps)])
+            knot_coords = Xk
+        else:
+            assert Xu is not None and inv_idx is not None
+            E = _eta_nd(cdist(Xu, Xu), d, m_eff)
+            T = _eval_tp_poly(Xu, exps)
+            v_k, U_k = _top_k_eig(E, k_val)
+            Q = _wood_qt(T.T @ U_k)
+            X_u = (U_k * v_k[None, :]) @ Q
+            X_u[:, k_val - M :] = T
+            UkZ = U_k @ Q[:, : k_val - M]
+            X = X_u[inv_idx, :]
+            knot_coords = Xu
+
+        X, S, col_rms = _finalize_tp_basis(X, v_k, Q, k_val, M, shrink)
+        return (
+            X,
+            [S],
+            {
+                "bs": "ts" if shrink else "tp",
+                "d": d,
+                "m": m_eff,
+                "exps": exps,
+                "shift": shift,
+                "col_rms": col_rms,
+                "Xu": knot_coords,
+                "UkZ": UkZ,
+                "k": k_val,
+                "M": M,
+                "rank": k_val if shrink else k_val - M,
+                "null_space_dim": 0 if shrink else M,
+            },
+        )
+
+    k_val = 10 if k is None else _require_int(k, "k")
+    if knots is not None:
+        raise ValueError(f"knots is not supported for bs='{'ts' if shrink else 'tp'}'.")
+    if m is not None and (isinstance(m, bool) or m != 2):
+        raise ValueError(
+            f"m must be 2 (or omitted) for bs='{'ts' if shrink else 'tp'}': "
+            "this thin plate implementation uses a fixed 2nd-order penalty."
+        )
+    x = x_arr.ravel()
+    M = 2
+    if k_val < M + 1:
+        raise ValueError(
+            f"k must be at least {M + 1} for bs='{'ts' if shrink else 'tp'}', got {k_val}."
+        )
+
+    x_mean = float(np.mean(x))
+    x_c = x - x_mean
+
+    xu, inv_idx = np.unique(x_c, return_inverse=True)
+    nu = len(xu)
+    if nu < k_val:
+        raise ValueError(
+            f"Covariate has only {nu} unique values, cannot support basis dimension k={k_val}."
+        )
+
+    max_knots = 2000
+    if nu > max_knots:
+        xk = _place_knots(xu, max_knots)
+        E = _eta_1d(xk[:, None] - xk[None, :])
+        T = np.column_stack([np.ones(len(xk)), xk])
+        v_k, U_k = _top_k_eig(E, k_val)
+        Q = _wood_qt(T.T @ U_k)
+        UkZ = U_k @ Q[:, : k_val - M]
+        X_smooth = _eta_1d_matmul(x_c, xk, UkZ)
+        X = np.column_stack([X_smooth, np.ones(len(x_c)), x_c])
+        knot_coords = xk
+    else:
+        E = _eta_1d(xu[:, None] - xu[None, :])
+        T = np.column_stack([np.ones(nu), xu])
+        v_k, U_k = _top_k_eig(E, k_val)
+        Q = _wood_qt(T.T @ U_k)
+        X_u = (U_k * v_k[None, :]) @ Q
+        X_u[:, k_val - M :] = T
+        UkZ = U_k @ Q[:, : k_val - M]
+        X = X_u[inv_idx, :]
+        knot_coords = xu
+
+    X, S, col_rms = _finalize_tp_basis(X, v_k, Q, k_val, M, shrink)
     return (
         X,
         [S],
@@ -666,9 +894,9 @@ def build_tp_basis(
             "col_rms": col_rms,
             "Xu": knot_coords,
             "UkZ": UkZ,
-            "k": k,
+            "k": k_val,
             "M": M,
-            "rank": k if shrink else k - M,
+            "rank": k_val if shrink else k_val - M,
             "null_space_dim": 0 if shrink else M,
         },
     )
@@ -694,6 +922,25 @@ def predict_smooth_basis(x: np.ndarray, meta: dict[str, Any]) -> np.ndarray:
                 )
             B[valid, :] = B_val
         return B
+    if bs in ("tp", "ts") and int(meta.get("d", 1)) > 1:
+        d = int(meta["d"])
+        X_arr = np.asarray(x, dtype=float)
+        if X_arr.ndim == 1:
+            if len(X_arr) != d:
+                raise ValueError(
+                    f"Expected 2D array with {d} columns for {d}D bs='{bs}', got 1D of length {len(X_arr)}."
+                )
+            X_arr = X_arr.reshape(1, d)
+        elif X_arr.ndim != 2 or X_arr.shape[1] != d:
+            raise ValueError(
+                f"Expected 2D array with {d} columns for {d}D bs='{bs}', got shape {X_arr.shape}."
+            )
+        if len(X_arr) == 0:
+            return np.empty((0, int(meta["k"])), dtype=float)
+        X_c = X_arr - meta["shift"][None, :]
+        X_smooth = _eta_nd_matmul(X_c, meta["Xu"], meta["UkZ"], d, int(meta["m"]))
+        T_new = _eval_tp_poly(X_c, meta["exps"])
+        return np.column_stack([X_smooth, T_new]) / meta["col_rms"][None, :]
     x = np.asarray(x, dtype=float).ravel()
     if bs in ("tp", "ts"):
         shift = meta["shift"]
@@ -737,7 +984,7 @@ def _pair_m(
 def build_smooth_basis(
     x: np.ndarray,
     bs: str = "tp",
-    k: int = 10,
+    k: int | None = None,
     knots: np.ndarray | None = None,
     m: int | tuple[int, int] | None = None,
 ) -> tuple[np.ndarray, list[np.ndarray], dict]:
@@ -749,14 +996,21 @@ def build_smooth_basis(
     """
     bs = bs.lower()
     if bs in ("tp", "ts"):
+        x_arr = np.asarray(x, dtype=float)
+        if x_arr.ndim == 2 and x_arr.shape[1] >= 2:
+            m_val = None if m is None else _require_int(m, "m")
+            return build_tp_basis(
+                x_arr, k=k, m=m_val, shrink=(bs == "ts"), knots=knots
+            )
         if knots is not None:
             raise ValueError(f"knots is not supported for bs='{bs}'.")
-        if m is not None and m != 2:
+        if m is not None and (isinstance(m, bool) or m != 2):
             raise ValueError(
                 f"m must be 2 (or omitted) for bs='{bs}': this thin plate "
                 "implementation uses a fixed 2nd-order penalty."
             )
-        return build_tp_basis(x, k=k, shrink=(bs == "ts"))
+        return build_tp_basis(x_arr, k=10 if k is None else k, shrink=(bs == "ts"))
+    k = 10 if k is None else k
     if bs in ("cr", "cs", "cc"):
         if m is not None:
             raise ValueError(f"m is not supported for bs='{bs}'.")

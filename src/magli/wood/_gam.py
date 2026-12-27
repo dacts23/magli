@@ -621,12 +621,19 @@ def _resolve_wood_k_grids(
 ) -> list[np.ndarray]:
     """Resolve and validate per-term basis-dimension candidate grids for Wood GAMCore."""
     if n_splines_grids is None:
-        grids: list[Any] = [
-            np.array([4, 6, 8])
-            if isinstance(base_terms[i], _WoodTensorTerm)
-            else np.arange(6, 16, 2)
-            for i in smooth_indices
-        ]
+        from ._smooths import _tp_default_m, _tp_null_dim
+
+        grids: list[Any] = []
+        for i in smooth_indices:
+            t = base_terms[i]
+            if isinstance(t, _WoodTensorTerm):
+                grids.append(np.array([4, 6, 8]))
+            elif isinstance(t, _WoodSplineTerm) and t.d >= 2 and t.bs in ("tp", "ts"):
+                m_eff = _tp_default_m(t.d) if t.m is None else _require_int(t.m, "m")
+                start = max(6, _tp_null_dim(t.d, m_eff) + 2)
+                grids.append(np.arange(start, start + 10, 2))
+            else:
+                grids.append(np.arange(6, 16, 2))
     elif isinstance(n_splines_grids, np.ndarray) and n_splines_grids.ndim == 2:
         if n_splines_grids.shape[0] != len(smooth_indices):
             raise ValueError(

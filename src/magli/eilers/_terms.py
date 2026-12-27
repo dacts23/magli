@@ -217,6 +217,10 @@ def instantiate_terms(
                 raise ValueError(
                     "bs='fs' is only supported in the Wood backend (magli.wood)."
                 )
+            if len(feats) > 1:
+                raise ValueError(
+                    "Multivariate isotropic s() is only supported in the Wood backend (magli.wood)."
+                )
             if 'by_factor' in kw:
                 raise ValueError(
                     "Factor 'by' smooths are only supported in the Wood backend (magli.wood)."

@@ -82,7 +82,10 @@ def _categorical_only_cols(terms: list[Any]) -> set[int]:
                     re_cols.add(f)
                 else:
                     cont_raw.add(f)
-        elif "SplineTerm" in tname or "LinearTerm" in tname:
+        elif "SplineTerm" in tname:
+            for f in getattr(term, "features", None) or [term.feature]:
+                cont_raw.add(f)
+        elif "LinearTerm" in tname:
             cont_raw.add(term.feature)
         if getattr(term, "by", None) is not None:
             if getattr(term, "_by_is_factor", False):
@@ -222,7 +225,7 @@ def _plot_tensor_panel(
     else:
         feats_str = ",".join(model._col_name(f) for f in term.features)
         by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
-        kind = getattr(term, "kind", "te")
+        kind = getattr(term, "kind", "s" if "SplineTerm" in type(term).__name__ else "te")
         title = (
             f"{kind}({feats_str}{by_str})   K=({','.join(str(k) for k in term.n_splines_per)})   {term.n_coefs} coefs"
             if hasattr(term, "n_splines_per")
@@ -326,6 +329,14 @@ def plot_gamcore_decomposition(
             )
             if len(levels) <= 10:
                 ax.legend(fontsize=7)
+        elif (
+            "SplineTerm" in tname
+            and getattr(term, "bs", None) not in ("fs", "re")
+            and len(getattr(term, "features", [term.feature])) > 1
+        ):
+            _plot_tensor_panel(
+                ax, plt, model, i, term, x_arr, medians, feat_grids, is_numeric, n_grid, _fname
+            )
         elif "SplineTerm" in tname and getattr(term, "bs", None) != "re":
             fv = feat_grids[term.feature]
             x_sweep = np.tile(medians, (n_grid, 1))

@@ -1,6 +1,19 @@
 Changelog
 =========
 
+Version 2.12.0
+--------------
+*Released 2026-12-26*
+
+* **Posterior Simulation, Simultaneous Confidence Bands & Response Simulation**:
+  - Added ``posterior_samples()``, ``simultaneous_intervals()`` (Wood 2017 max-*t* bands with row sorting for decreasing links), and ``simulate()`` (generative response-level posterior predictive draws for Gaussian, binomial with scalar/array ``trials``, Poisson with large-mean normal fallback, Gamma, and Inverse Gaussian; ``NotImplementedError`` for quasi families) on ``_GAMBase`` in ``src/magli/_base.py`` and ``src/magli/_prediction.py``, with concise univariate forwarding wrappers on both ``magli.wood.LinGAM`` and ``magli.eilers.LinGAM``.
+  - Uses clamped symmetric eigendecomposition (``eigh``) so rank-deficient or near-singular ``Vp``/``Ve``/``Vc`` covariances never fail Cholesky, supports ``unconditional=True`` fallback warning, ``freq=True``, offsets, ``na_action``, empty inputs, and ``seed``/``Generator`` reproducibility.
+  - Refactored ``_eval_lpmatrix_and_eta()`` and ``_sample_posterior_from_design()`` so each call builds the model matrix exactly once, and added ``tests/test_posterior_simulation.py`` covering unit, edge-case, and R ``mgcv 1.9.4`` parity checks.
+* **Multivariate Isotropic Thin-Plate Regression Splines (``magli.wood``)**:
+  - Extended ``bs='tp'`` and ``bs='ts'`` in ``src/magli/wood/_smooths.py`` and ``src/magli/wood/_terms.py`` to support *d* >= 2 covariates (``s(x1, x2, ...)``) matching R ``mgcv 1.9.4`` (default ``m = (d + 3) // 2``, default ``k = M + c(8, 27, 100)[min(d, 3)]``, monomial ordering, explicit ``knots=``, fixed-seed 2,000-knot subsampling avoiding grid stride aliasing, shared ``_finalize_tp_basis()``, and strict shape validation).
+  - Updated formula parsing (``src/magli/_formula.py``), Eilers rejection (``src/magli/eilers/_terms.py``), side constraints, labels (``src/magli/_base.py``), default ``gridsearch()`` grids (``src/magli/wood/_gam.py``), and decomposition plotting (``src/magli/_plotting.py``) plus ``README.md``.
+  - Added ``tests/test_wood_multivariate_tp_vs_r.py`` verifying R ``mgcv 1.9.4`` parity across ``REML``/``ML``/``P-REML``/``P-ML``/``GCV.Cp``/``UBRE``, 3D ``tp``, ``m=3``, explicit ``knots=``, 19,991-row structured grid subsampling, side constraints, continuous/factor ``by=``, ``select=True``, weights/offsets, ``Ve``/``Vc``/``terms``/``iterms``, and all supported families.
+
 Version 2.11.1
 --------------
 *Released 2026-12-26*

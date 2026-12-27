@@ -13,6 +13,7 @@ from ._validation import (
     _extract_table_columns,
     _missing_mask,
     _replace_na_sentinels,
+    _require_int,
 )
 
 
@@ -177,6 +178,22 @@ def predict_terms(
     return fit_out
 
 
+def _row_missing_mask(
+    model: Any, x_arr: np.ndarray, offset: ArrayLike | None
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Compute per-row missingness across used features and optional offset."""
+    n_orig = len(x_arr)
+    row_missing = np.zeros(n_orig, dtype=bool)
+    for col in model._used_feature_indices():
+        if col < x_arr.shape[1]:
+            row_missing |= _missing_mask(x_arr[:, col])
+    offset_arr: np.ndarray | None = None
+    if offset is not None:
+        offset_arr = model._validate_explicit_offset(offset, n_orig, allow_nan=True)
+        row_missing |= _missing_mask(offset_arr)
+    return row_missing, offset_arr
+
+
 def predict_aligned(
     model: Any,
     x_arr: np.ndarray,
@@ -193,7 +210,6 @@ def predict_aligned(
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Run prediction on an already-reshaped covariate array."""
     coef, st = model._fitted_state()
-    n_orig = len(x_arr)
     if type not in ("response", "link", "terms", "iterms", "lpmatrix"):
         raise ValueError(
             f"Unknown predict type '{type}'. Choose 'response', 'link', "
@@ -202,14 +218,7 @@ def predict_aligned(
     na_key = "pass" if na_action is None else str(na_action).lower()
     if na_key not in ("pass", "omit", "exclude"):
         raise ValueError("na_action must be 'pass', 'omit', or 'exclude'.")
-    row_missing = np.zeros(n_orig, dtype=bool)
-    for col in model._used_feature_indices():
-        if col < x_arr.shape[1]:
-            row_missing |= _missing_mask(x_arr[:, col])
-    offset_arr: np.ndarray | None = None
-    if offset is not None:
-        offset_arr = model._validate_explicit_offset(offset, n_orig, allow_nan=True)
-        row_missing |= _missing_mask(offset_arr)
+    row_missing, offset_arr = _row_missing_mask(model, x_arr, offset)
     if na_key in ("omit", "exclude") and np.any(row_missing):
         keep = ~row_missing
         x_arr = x_arr[keep]
@@ -437,3 +446,299 @@ def compute_intervals(
 
     se = np.sqrt(np.maximum(var, 0.0))
     return np.column_stack([lp + q_lo * se, lp + q_hi * se])
+
+
+def _select_vcov(model: Any, *, freq: bool, unconditional: bool) -> np.ndarray:
+    """Return coefficient covariance matrix, warning if unconditional Vc is absent."""
+    _, st = model._fitted_state()
+    if unconditional and not freq and st.get("Vc") is None:
+        warnings.warn(
+            "Smoothness uncertainty corrected covariance not available",
+            UserWarning,
+            stacklevel=3,
+        )
+    return np.asarray(model.vcov(freq=freq, unconditional=unconditional), dtype=float)
+
+
+def _draw_centered_mvnorm(
+    cov: np.ndarray, n_draws: int, rng: np.random.Generator
+) -> np.ndarray:
+    """Draw centered N(0, cov) samples via clamped symmetric eigendecomposition."""
+    p = cov.shape[0]
+    if p == 0:
+        return np.zeros((n_draws, 0), dtype=float)
+    V = 0.5 * (cov + cov.T)
+    if not np.all(np.isfinite(V)):
+        return np.full((n_draws, p), np.nan, dtype=float)
+    eigvals, eigvecs = np.linalg.eigh(V)
+    factor = eigvecs * np.sqrt(np.maximum(eigvals, 0.0))
+    return rng.standard_normal((n_draws, p)) @ factor.T
+
+
+def _validate_trials(
+    trials: int | ArrayLike | None, n_orig: int, keep: np.ndarray | None
+) -> int | np.ndarray:
+    """Validate binomial trial count (positive int scalar or length-n integer array)."""
+    if trials is None:
+        return 1
+    if isinstance(trials, (bool, np.bool_)):
+        raise ValueError("trials must be a positive integer or 1D array of positive integers.")
+    if np.ndim(trials) == 0:
+        scalar = trials.item() if isinstance(trials, np.ndarray) else trials
+        val = _require_int(scalar, "trials")
+        if val < 1:
+            raise ValueError("trials must be >= 1.")
+        return val
+    arr = np.asarray(trials)
+    if arr.ndim > 2 or (arr.ndim == 2 and arr.shape[1] != 1):
+        raise ValueError(
+            f"trials must be a positive integer or 1D array of shape (n,), got shape {arr.shape}."
+        )
+    arr = arr.ravel()
+    if arr.dtype.kind not in ("i", "u"):
+        raise ValueError("trials must contain positive integers only.")
+    if len(arr) != n_orig:
+        raise ValueError(
+            f"trials length ({len(arr)}) must match n_samples ({n_orig})."
+        )
+    if np.any(arr < 1):
+        raise ValueError("trials must be positive integers (>= 1).")
+    arr_int = arr.astype(int, copy=False)
+    return arr_int[keep] if keep is not None else arr_int
+
+
+def _eval_lpmatrix_and_eta(
+    model: Any,
+    x: ArrayLike,
+    offset: ArrayLike | None,
+    na_action: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, int]:
+    """Build model matrix and link-scale linear predictor once for simulation/bands."""
+    coef, _ = model._fitted_state()
+    na_key = "pass" if na_action is None else str(na_action).lower()
+    if na_key not in ("pass", "omit", "exclude"):
+        raise ValueError("na_action must be 'pass', 'omit', or 'exclude'.")
+    x_arr = model._reshape_x(x)
+    n_orig = len(x_arr)
+    row_missing, offset_arr = _row_missing_mask(model, x_arr, offset)
+    keep: np.ndarray | None = None
+    if na_key in ("omit", "exclude") and np.any(row_missing):
+        keep = ~row_missing
+        x_arr = x_arr[keep]
+        if offset_arr is not None:
+            offset_arr = offset_arr[keep]
+    X = np.asarray(model._build_model_matrix(x_arr), dtype=float)
+    formula_offset = (
+        model._evaluate_offset(x_arr, allow_nan=True)
+        if getattr(model, "_offset_features", None)
+        else np.zeros(len(x_arr), dtype=float)
+    )
+    eta_hat = X @ coef + formula_offset
+    if offset_arr is not None:
+        eta_hat = eta_hat + offset_arr
+    return X, np.asarray(eta_hat, dtype=float), keep, n_orig
+
+
+def _sample_posterior_from_design(
+    model: Any,
+    X: np.ndarray,
+    eta_hat: np.ndarray,
+    n_draws_int: int,
+    *,
+    type: str,
+    unconditional: bool,
+    freq: bool,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw posterior link or response samples from precomputed X and eta_hat."""
+    cov = _select_vcov(model, freq=bool(freq), unconditional=bool(unconditional))
+    deltas = _draw_centered_mvnorm(cov, n_draws_int, rng)
+    eta = eta_hat[None, :] + deltas @ X.T
+    family = getattr(model, "_fam", None)
+    if type == "response" and family is not None and not family.is_gaussian_identity:
+        return np.asarray(family.link.link_inv(eta), dtype=float)
+    return np.asarray(eta, dtype=float)
+
+
+def posterior_samples_model(
+    model: Any,
+    x: ArrayLike,
+    n_draws: int = 1000,
+    *,
+    type: str = "response",
+    unconditional: bool = False,
+    freq: bool = False,
+    offset: ArrayLike | None = None,
+    na_action: str = "pass",
+    seed: int | np.random.Generator | None = None,
+) -> np.ndarray:
+    """Draw posterior linear-predictor or response-scale mean samples."""
+    model._check_fitted()
+    n_draws_int = _require_int(n_draws, "n_draws")
+    if n_draws_int < 1:
+        raise ValueError("n_draws must be >= 1.")
+    if type not in ("response", "link"):
+        raise ValueError(f"Unknown type '{type}'. Choose 'response' or 'link'.")
+
+    X, eta_hat, _, _ = _eval_lpmatrix_and_eta(model, x, offset, na_action)
+    rng = np.random.default_rng(seed)
+    return _sample_posterior_from_design(
+        model,
+        X,
+        eta_hat,
+        n_draws_int,
+        type=type,
+        unconditional=unconditional,
+        freq=freq,
+        rng=rng,
+    )
+
+
+def simultaneous_intervals_model(
+    model: Any,
+    x: ArrayLike,
+    width: float = 0.95,
+    *,
+    n_draws: int = 1000,
+    type: str = "response",
+    unconditional: bool = False,
+    freq: bool = False,
+    offset: ArrayLike | None = None,
+    na_action: str = "pass",
+    seed: int | np.random.Generator | None = None,
+) -> np.ndarray:
+    """Compute Wood (2017) max-t simultaneous confidence bands."""
+    model._check_fitted()
+    if isinstance(width, (bool, np.bool_, complex, np.complexfloating)) or not isinstance(
+        width, (int, float, np.number)
+    ):
+        raise ValueError("width must be strictly between 0 and 1.")
+    width_f = float(width)
+    if not (0.0 < width_f < 1.0):
+        raise ValueError("width must be strictly between 0 and 1.")
+    n_draws_int = _require_int(n_draws, "n_draws")
+    if n_draws_int < 1:
+        raise ValueError("n_draws must be >= 1.")
+    if type not in ("response", "link"):
+        raise ValueError(f"Unknown type '{type}'. Choose 'response' or 'link'.")
+
+    X, eta_hat, _, _ = _eval_lpmatrix_and_eta(model, x, offset, na_action)
+    cov = _select_vcov(model, freq=bool(freq), unconditional=bool(unconditional))
+    if len(eta_hat) == 0:
+        return np.empty((0, 2), dtype=float)
+
+    se_eta = np.sqrt(np.maximum(np.sum((X @ cov) * X, axis=1), 0.0))
+    valid = np.isfinite(se_eta) & (se_eta > 0.0) & np.isfinite(eta_hat)
+    if np.any(valid):
+        rng = np.random.default_rng(seed)
+        deltas = _draw_centered_mvnorm(cov, n_draws_int, rng)
+        delta_eta = deltas @ X[valid].T
+        max_t = np.max(np.abs(delta_eta) / se_eta[valid][None, :], axis=1)
+        c_crit = float(np.quantile(max_t, width_f))
+    else:
+        c_crit = 0.0
+
+    bounds = np.column_stack([eta_hat - c_crit * se_eta, eta_hat + c_crit * se_eta])
+    family = getattr(model, "_fam", None)
+    if type == "response" and family is not None and not family.is_gaussian_identity:
+        bounds = np.sort(np.asarray(family.link.link_inv(bounds), dtype=float), axis=1)
+    return bounds
+
+
+def simulate_model(
+    model: Any,
+    x: ArrayLike,
+    n_draws: int = 1000,
+    *,
+    unconditional: bool = False,
+    freq: bool = False,
+    offset: ArrayLike | None = None,
+    trials: int | ArrayLike | None = None,
+    na_action: str = "pass",
+    seed: int | np.random.Generator | None = None,
+) -> np.ndarray:
+    """Draw response-level posterior predictive samples from the fitted family."""
+    model._check_fitted()
+    family = getattr(model, "_fam", None)
+    fam_name = family.name if family is not None else "gaussian"
+    if fam_name in ("quasibinomial", "quasipoisson"):
+        raise NotImplementedError(
+            f"simulate() is not supported for '{fam_name}' (no generative likelihood)."
+        )
+    if trials is not None and fam_name != "binomial":
+        raise ValueError("trials is only supported for the 'binomial' family.")
+
+    n_draws_int = _require_int(n_draws, "n_draws")
+    if n_draws_int < 1:
+        raise ValueError("n_draws must be >= 1.")
+
+    n_trials: int | np.ndarray = 1
+    if fam_name == "binomial" and (
+        trials is not None
+        and (isinstance(trials, (bool, np.bool_)) or np.ndim(trials) == 0)
+    ):
+        n_trials = _validate_trials(trials, 0, None)
+
+    X, eta_hat, keep, n_orig = _eval_lpmatrix_and_eta(model, x, offset, na_action)
+    if fam_name == "binomial" and trials is not None and not (
+        isinstance(trials, (bool, np.bool_)) or np.ndim(trials) == 0
+    ):
+        n_trials = _validate_trials(trials, n_orig, keep)
+
+    rng = np.random.default_rng(seed)
+    mu = _sample_posterior_from_design(
+        model,
+        X,
+        eta_hat,
+        n_draws_int,
+        type="response",
+        unconditional=unconditional,
+        freq=freq,
+        rng=rng,
+    )
+    out = np.full(mu.shape, np.nan, dtype=float)
+    if mu.shape[1] == 0:
+        return out
+
+    phi = float(model._scale_variance())
+    if fam_name == "gaussian":
+        if np.isfinite(phi) and phi >= 0.0:
+            valid = np.isfinite(mu)
+            out[valid] = rng.normal(mu[valid], np.sqrt(phi))
+        return out
+    if fam_name == "binomial":
+        p_mat = np.clip(mu, 0.0, 1.0)
+        valid = np.isfinite(p_mat)
+        if isinstance(n_trials, np.ndarray):
+            n_mat = np.broadcast_to(n_trials[None, :], mu.shape)
+            out[valid] = rng.binomial(n_mat[valid], p_mat[valid])
+        else:
+            out[valid] = rng.binomial(n_trials, p_mat[valid])
+        return out
+    if fam_name == "poisson":
+        valid = np.isfinite(mu)
+        lam = np.maximum(mu[valid], 0.0)
+        small = lam <= 1e15
+        if np.all(small):
+            out[valid] = rng.poisson(lam)
+        else:
+            draws = np.empty_like(lam)
+            if np.any(small):
+                draws[small] = rng.poisson(lam[small])
+            big = lam[~small]
+            # shortcut: normal approximation for lam > 1e15 avoids NumPy rng.poisson overflow
+            draws[~small] = np.maximum(np.round(rng.normal(big, np.sqrt(big))), 0.0)
+            out[valid] = draws
+        return out
+    if fam_name == "gamma":
+        if np.isfinite(phi) and phi > 0.0:
+            valid = np.isfinite(mu) & (mu > 0.0)
+            out[valid] = rng.gamma(shape=1.0 / phi, scale=mu[valid] * phi)
+        return out
+    if fam_name == "inverse_gaussian":
+        if np.isfinite(phi) and phi > 0.0:
+            valid = np.isfinite(mu) & (mu > 0.0)
+            # Var(Y) = phi * mu^3 => NumPy wald scale parameter lambda = 1 / phi.
+            out[valid] = rng.wald(mu[valid], 1.0 / phi)
+        return out
+    raise NotImplementedError(f"simulate() is not supported for family '{fam_name}'.")

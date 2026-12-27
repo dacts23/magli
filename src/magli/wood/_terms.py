@@ -24,6 +24,9 @@ from .._validation import (
 )
 from ._smooths import (
     _pair_m,
+    _tp_default_k,
+    _tp_default_m,
+    _tp_null_dim,
     absorb_sum_to_zero_constraint,
     build_fs_basis,
     build_smooth_basis,
@@ -364,7 +367,7 @@ def apply_side_constraints(
         if isinstance(term, _WoodSplineTerm):
             if term.bs in ("re", "fs"):
                 continue
-            dim, feats, by = 1, [term.feature], term.by
+            dim, feats, by = term.d, list(term.features), term.by
             by_lev = term.by_level if term._by_is_factor else None
         elif isinstance(term, _WoodTensorTerm):
             if all(b == "re" for b in term.bs_per):
@@ -547,12 +550,12 @@ def _parse_wood_sp(
 
 
 class _WoodSplineTerm(_WoodTerm):
-    """Univariate smooth term s(x, bs='tp', k=10) or factor-smooth s(x, g, bs='fs')."""
+    """Univariate or multivariate isotropic smooth term s(...), or factor-smooth bs='fs'."""
 
     def __init__(
         self,
         feature: int,
-        k: int = 10,
+        k: int | None = None,
         bs: str = "tp",
         sp: float | None = None,
         fx: bool = False,
@@ -568,8 +571,11 @@ class _WoodSplineTerm(_WoodTerm):
         xt: Any = None,
         fs_factor: int | None = None,
     ) -> None:
-        self.feature = int(feature)
-        self.k = _require_int(k, "n_splines (k)")
+        self.features = (
+            [int(f) for f in features] if features is not None else [int(feature)]
+        )
+        self.feature = self.features[0]
+        self.d = len(self.features)
         self.bs = bs.lower()
         self.select = _require_bool(select, "select")
         self.absorb_cons = _require_bool(absorb_cons, "absorb_cons")
@@ -590,9 +596,6 @@ class _WoodSplineTerm(_WoodTerm):
             )
         if constraint == "periodic" and self.bs not in ("cc", "cp"):
             self.bs = "cc"
-        min_k = 1 if self.bs == "re" else 3
-        if self.k < min_k:
-            raise ValueError(f"n_splines (k) must be at least {min_k}.")
         self.m = m
         self.knots = knots
         self.by = _validate_by(by)
@@ -605,21 +608,48 @@ class _WoodSplineTerm(_WoodTerm):
                 raise ValueError(
                     "bs='fs' requires exactly 2 features: s(x, g, bs='fs')."
                 )
-            self.features = [int(features[0]), int(features[1])]
             if self.features[0] == self.features[1]:
                 raise ValueError("bs='fs' requires 2 distinct features.")
             if self.fs_factor is not None and self.fs_factor not in self.features:
                 raise ValueError("fs_factor must be one of the two s(..., bs='fs') features.")
             _resolve_xt_base_bs(self.xt)
+            self.k = 10 if k is None else _require_int(k, "n_splines (k)")
+            if self.k < 3:
+                raise ValueError("n_splines (k) must be at least 3.")
         else:
             if self.xt is not None:
                 raise ValueError("'xt' is only supported for bs='fs'.")
             if self.fs_factor is not None:
                 raise ValueError("'fs_factor' is only supported for bs='fs'.")
-            if features is not None and len(features) != 1:
-                raise ValueError(
-                    f"Univariate smooth bs='{self.bs}' accepts only 1 feature."
+            if self.d > 1:
+                if self.bs not in ("tp", "ts"):
+                    raise ValueError(
+                        f"Smooth bs='{self.bs}' accepts only 1 feature; "
+                        "use bs='tp' or 'ts' for multivariate smooths."
+                    )
+                if len(set(self.features)) != self.d:
+                    raise ValueError("Multivariate s() requires distinct features.")
+                m_eff = _tp_default_m(self.d) if m is None else _require_int(m, "m")
+                if m_eff < 1 or 2 * m_eff <= self.d:
+                    raise ValueError(
+                        f"Thin plate penalty order m={m_eff} must satisfy 2*m > d (got d={self.d})."
+                    )
+                min_k = _tp_null_dim(self.d, m_eff) + 1
+                self.k = (
+                    _tp_default_k(self.d, m_eff)
+                    if k is None
+                    else _require_int(k, "n_splines (k)")
                 )
+                if self.k < min_k:
+                    raise ValueError(
+                        f"n_splines (k) must be at least {min_k} for {self.d}D "
+                        f"bs='{self.bs}' with m={m_eff}, got {self.k}."
+                    )
+            else:
+                self.k = 10 if k is None else _require_int(k, "n_splines (k)")
+                min_k = 1 if self.bs == "re" else 3
+                if self.k < min_k:
+                    raise ValueError(f"n_splines (k) must be at least {min_k}.")
         fx_b = _require_bool(fx, "fx")
         if fx_b and sp is not None:
             raise ValueError("Specify only one of 'fx=True' or 'sp'.")
@@ -661,11 +691,18 @@ class _WoodSplineTerm(_WoodTerm):
             )
         return (f1, f0) if is_cat0 else (f0, f1)
 
+    def _extract_smooth_input(self, x: np.ndarray) -> np.ndarray:
+        if self.bs == "re":
+            return np.asarray(x[:, self.feature]).ravel()
+        if self.d == 1:
+            return np.asarray(x[:, self.feature], dtype=float).ravel()
+        return np.asarray(x[:, self.features], dtype=float)
+
     def _extract_cols(self, x: np.ndarray) -> np.ndarray:
         if self.bs == "fs":
             assert self._fs_fac_idx is not None
             return np.asarray(x[:, [self._fs_cont_idx, self._fs_fac_idx]])
-        cols = [self.feature] + ([self.by] if self.by is not None else [])
+        cols = list(self.features) + ([self.by] if self.by is not None else [])
         return (
             np.asarray(x[:, cols])
             if (self.bs == "re" or self._by_is_factor)
@@ -730,11 +767,7 @@ class _WoodSplineTerm(_WoodTerm):
             return None
         by_col = np.asarray(x[:, self.by]).ravel()
         levels = _factor_levels(by_col)
-        col = (
-            np.asarray(x[:, self.feature]).ravel()
-            if self.bs == "re"
-            else np.asarray(x[:, self.feature], dtype=float).ravel()
-        )
+        col = self._extract_smooth_input(x)
         X_raw, S_list, meta = build_smooth_basis(
             col, bs=self.bs, k=self.k, knots=self.knots, m=self.m
         )
@@ -780,11 +813,7 @@ class _WoodSplineTerm(_WoodTerm):
                 self._raw_sp, self._fx, self.select, d=1, select_extra=self._sel_range
             )
             self._user_sp = list(self.sp) if self.sp is not None else None
-        col = (
-            np.asarray(x[:, self.feature]).ravel()
-            if self.bs == "re"
-            else np.asarray(x[:, self.feature], dtype=float).ravel()
-        )
+        col = self._extract_smooth_input(x)
         X_raw, S_list, self._meta = build_smooth_basis(
             col, bs=self.bs, k=self.k, knots=self.knots, m=self.m
         )
@@ -813,11 +842,7 @@ class _WoodSplineTerm(_WoodTerm):
                 np.asarray(x[:, self._fs_fac_idx]).ravel(),
                 self._meta,
             )
-        col = (
-            np.asarray(x[:, self.feature]).ravel()
-            if self.bs == "re"
-            else np.asarray(x[:, self.feature], dtype=float).ravel()
-        )
+        col = self._extract_smooth_input(x)
         if self._Z is None:
             self.compile(x)
         curr_cols = self._extract_cols(x)
@@ -1157,7 +1182,6 @@ def instantiate_wood_terms(
             if constraint_val == "periodic" and bs_val not in ("cc", "cp"):
                 bs_val = "cc"
             k_val = _pop_alias(kw, "k", "n_splines")
-            k_val = 10 if k_val is None else k_val
             sp_val = _pop_alias(kw, "sp", "lam", None)
             fx_val = kw.pop("fx", False)
             by_val = kw.pop("by", None)
@@ -1182,7 +1206,7 @@ def instantiate_wood_terms(
                     by=by_val,
                     select=select,
                     absorb_cons=absorb,
-                    features=feats if len(feats) > 1 else None,
+                    features=feats,
                     by_factor=by_factor_val,
                     xt=xt_val,
                     fs_factor=fs_factor_val,
