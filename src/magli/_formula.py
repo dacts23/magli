@@ -198,9 +198,9 @@ def parse_formula(formula: str) -> list[dict[str, Any]]:
                 raise ValueError(
                     f"'by' column name in '{func_name}()' must be a non-empty string."
                 )
-            elif by_is_f:
+            else:
                 raise ValueError(
-                    f"'by=f(...)' feature reference in '{func_name}()' must be a non-negative integer "
+                    f"'by' feature reference in '{func_name}()' must be a non-negative integer "
                     f"or non-empty column name, got {by_val!r}."
                 )
         if has_int and has_str:

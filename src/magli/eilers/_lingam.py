@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import numpy as np
 from numpy.typing import ArrayLike
 
+from .._base import _init_fixed_family_lingam, _UnivariateGuardMixin
 from .._plotting import plot_lingam_decomposition
 from .._validation import (
     _check_univariate_x,
@@ -20,7 +19,7 @@ from ._gam import GAMCore
 from ._terms import _SplineTerm
 
 
-class LinGAM(GAMCore):
+class LinGAM(_UnivariateGuardMixin, GAMCore):
     r"""Single-term Penalized B-spline GAM (Eilers & Marx backend).
 
     Fits univariate P-spline models :math:`y = \beta_0 + f(x) + \epsilon` using
@@ -174,12 +173,10 @@ class LinGAM(GAMCore):
         ek = self.edge_knots_
         if ek is None:
             return None
-        scale = (ek[1] - ek[0]) or 1.0
-        return (
-            np.linspace(0.0, 1.0, 1 + self.n_splines - self.spline_order)
-            * scale
-            + ek[0]
-        )
+        n_knots = 1 + self.n_splines - self.spline_order
+        if ek[1] == ek[0]:
+            return np.full(n_knots, ek[0], dtype=float)
+        return np.linspace(ek[0], ek[1], n_knots)
 
     def __repr__(self) -> str:
         status = "fitted" if self.is_fitted else "unfitted"
@@ -205,44 +202,6 @@ class LinGAM(GAMCore):
         super().fit(x, y, weights=weights, offset=offset, sample_weight=sample_weight)
         return self
 
-    def predict(
-        self,
-        x: ArrayLike,
-        type: str = "response",
-        se_fit: bool = False,
-        **kwargs,
-    ):
-        _check_univariate_x(x)
-        return super().predict(x, type=type, se_fit=se_fit, **kwargs)
-
-    def predict_proba(
-        self,
-        x: ArrayLike,
-        *,
-        offset: ArrayLike | None = None,
-        na_action: str = "pass",
-    ) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().predict_proba(x, offset=offset, na_action=na_action)
-
-    def posterior_samples(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().posterior_samples(x, *args, **kwargs)
-
-    def simultaneous_intervals(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().simultaneous_intervals(x, *args, **kwargs)
-
-    def simulate(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().simulate(x, *args, **kwargs)
-
-    def partial_dependence(
-        self, term_idx: int, x: ArrayLike, se_fit: bool = False
-    ):
-        _check_univariate_x(x)
-        return super().partial_dependence(term_idx, x, se_fit=se_fit)
-
     def gridsearch(  # type: ignore[override]  # univariate LinGAM narrows GAMCore signature
         self,
         x: ArrayLike,
@@ -254,10 +213,14 @@ class LinGAM(GAMCore):
         weights: ArrayLike | None = None,
         offset: ArrayLike | None = None,
         sample_weight: ArrayLike | None = None,
+        *,
+        lam_grids: ArrayLike | None = None,
+        n_splines_grids: ArrayLike | None = None,
     ) -> LinGAM:
-        r"""Tune smoothing parameter `lam` and basis count `n_splines` via GCV grid search.
+        r"""Tune smoothing parameter `lam` and basis count `n_splines` via GCV/UBRE grid search.
 
-        The Eilers-Marx backend always ranks candidates by GCV.
+        The Eilers-Marx backend ranks candidates by UBRE for known-scale families
+        (e.g. binomial, Poisson) and by GCV otherwise.
 
         Parameters
         ----------
@@ -270,7 +233,7 @@ class LinGAM(GAMCore):
         n_splines : array_like of int, optional
             Candidate spline counts.
         gamma : float, default=1.4
-            GCV inflation multiplier.
+            GCV/UBRE inflation multiplier.
         n_jobs : int, default=1
             Number of parallel threads for grid evaluation.
         weights : array_like of shape (n_samples,), optional
@@ -284,8 +247,23 @@ class LinGAM(GAMCore):
             Fitted optimal model.
         """
         _check_univariate_x(x)
-        nsp = [_iter_1d(n_splines)] if n_splines is not None else None
-        lam_g = _iter_1d(lam) if lam is not None else None
+        if lam is not None and lam_grids is not None:
+            raise ValueError("Specify only one of 'lam' or 'lam_grids', not both.")
+        if n_splines is not None and n_splines_grids is not None:
+            raise ValueError(
+                "Specify only one of 'n_splines' or 'n_splines_grids', not both."
+            )
+        lam_in = lam if lam is not None else lam_grids
+        nsp_in = n_splines if n_splines is not None else n_splines_grids
+        nsp = [_iter_1d(nsp_in)] if nsp_in is not None else None
+        if lam_in is not None:
+            lam_arr = np.asarray(lam_in)
+            if lam_arr.ndim == 2 and lam_arr.shape[1] == 1:
+                lam_g: ArrayLike | None = _iter_1d(lam_arr.ravel())
+            else:
+                lam_g = _iter_1d(lam_in)
+        else:
+            lam_g = None
         super().gridsearch(
             x,
             y,
@@ -327,9 +305,9 @@ class LogisticGAM(LinGAM):
     """Univariate Eilers GAM with a binomial response and logit link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] != "binomial":
-            raise ValueError("LogisticGAM requires family='binomial'")
-        kwargs["family"] = "binomial"
+        args, kwargs = _init_fixed_family_lingam(
+            "LogisticGAM", "binomial", ("binomial",), 7, args, kwargs
+        )
         super().__init__(*args, **kwargs)
 
 
@@ -337,9 +315,9 @@ class PoissonGAM(LinGAM):
     """Univariate Eilers GAM with a Poisson response and log link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] != "poisson":
-            raise ValueError("PoissonGAM requires family='poisson'")
-        kwargs["family"] = "poisson"
+        args, kwargs = _init_fixed_family_lingam(
+            "PoissonGAM", "poisson", ("poisson",), 7, args, kwargs
+        )
         super().__init__(*args, **kwargs)
 
 
@@ -347,9 +325,9 @@ class GammaGAM(LinGAM):
     """Univariate Eilers GAM with a Gamma response and default log link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] != "gamma":
-            raise ValueError("GammaGAM requires family='gamma'")
-        kwargs["family"] = "gamma"
+        args, kwargs = _init_fixed_family_lingam(
+            "GammaGAM", "gamma", ("gamma",), 7, args, kwargs
+        )
         super().__init__(*args, **kwargs)
 
 
@@ -357,7 +335,12 @@ class InvGaussGAM(LinGAM):
     """Univariate Eilers GAM with an inverse Gaussian response and default 1/mu^2 link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] not in ("inverse_gaussian", "inv_gauss"):
-            raise ValueError("InvGaussGAM requires family='inverse_gaussian'")
-        kwargs["family"] = "inverse_gaussian"
+        args, kwargs = _init_fixed_family_lingam(
+            "InvGaussGAM",
+            "inverse_gaussian",
+            ("inverse_gaussian", "inv_gauss"),
+            7,
+            args,
+            kwargs,
+        )
         super().__init__(*args, **kwargs)

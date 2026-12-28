@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from ._validation import _missing_mask, _require_nonneg_float
@@ -74,19 +76,48 @@ class _FactorTerm(_Term):
         assert levels is not None
         col = np.asarray(x[:, self.feature]).ravel()
         missing = _missing_mask(col)
-        B = np.empty((len(col), len(levels)), dtype=float)
-        B.fill(np.nan)
-        valid = ~missing
-        if np.any(valid):
-            B_val = (col[valid, None] == levels[None, :]).astype(float)
-            unseen = ~np.any(B_val > 0.0, axis=1)
-            if np.any(unseen):
-                vals = ", ".join(sorted({repr(v) for v in col[valid][unseen]}))
-                raise ValueError(
-                    f"Unseen level(s) {vals} for factor feature {self.feature}; "
-                    f"training levels: {list(levels)}"
-                )
-            B[valid, :] = B_val
+        B = np.zeros((len(col), len(levels)), dtype=float)
+        if np.any(missing):
+            B[missing, :] = np.nan
+        valid_rows = np.flatnonzero(~missing)
+        if valid_rows.size:
+            valid_vals = col[valid_rows]
+            # Homogeneous non-object dtypes with matching kind use O(n log L) searchsorted.
+            if (
+                valid_vals.dtype != object
+                and levels.dtype != object
+                and valid_vals.dtype.kind == levels.dtype.kind
+            ):
+                pos = np.searchsorted(levels, valid_vals)
+                in_bounds = pos < len(levels)
+                safe_pos = np.where(in_bounds, pos, 0)
+                matched = in_bounds & (levels[safe_pos] == valid_vals)
+                if not np.all(matched):
+                    vals = ", ".join(sorted({repr(v) for v in valid_vals[~matched]}))
+                    raise ValueError(
+                        f"Unseen level(s) {vals} for factor feature {self.feature}; "
+                        f"training levels: {list(levels)}"
+                    )
+                B[valid_rows, safe_pos] = 1.0
+            else:
+                level_map: dict[tuple[bool, Any], int] = {
+                    (isinstance(lv, (bool, np.bool_)), lv): j for j, lv in enumerate(levels)
+                }
+                idx = np.empty(valid_rows.size, dtype=int)
+                unseen_vals: set[str] = set()
+                for i, v in enumerate(valid_vals):
+                    key = (isinstance(v, (bool, np.bool_)), v)
+                    j = level_map.get(key)
+                    if j is None:
+                        unseen_vals.add(repr(v))
+                    else:
+                        idx[i] = j
+                if unseen_vals:
+                    raise ValueError(
+                        f"Unseen level(s) {', '.join(sorted(unseen_vals))} for factor feature "
+                        f"{self.feature}; training levels: {list(levels)}"
+                    )
+                B[valid_rows, idx] = 1.0
         return B[:, 1:] if (self.coding == "dummy" and not self.full_levels) else B
 
     def build_penalty(self, lam: float | None = None) -> np.ndarray:
@@ -116,3 +147,9 @@ class _LinearTerm(_Term):
 
     def penalty_bases(self) -> list[np.ndarray]:
         return [np.array([[1.0]])]
+
+
+def _is_smooth_term(term: object) -> bool:
+    """Return True when a compiled term is a spline or tensor smooth."""
+    tname = type(term).__name__
+    return "SplineTerm" in tname or "TensorTerm" in tname

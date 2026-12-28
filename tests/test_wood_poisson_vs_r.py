@@ -183,13 +183,7 @@ def _assert_fixed_match(model, r_res, *, active_mask=None, check_diagnostics=Fal
     )
     np.testing.assert_allclose(model.loglikelihood(), r_res["loglik"], rtol=1e-7, atol=1e-8)
     np.testing.assert_allclose(model.aic(), r_res["aic"], rtol=1e-6, atol=1e-7)
-    if active_mask is None:
-        np.testing.assert_allclose(model.bic(), r_res["bic"], rtol=1e-6, atol=1e-7)
-    else:
-        # Wood stores total row count n_samples for BIC whereas R mgcv's BIC uses active n_obs.
-        df_r = (r_res["aic"] + 2.0 * r_res["loglik"]) / 2.0
-        expected_bic = -2.0 * r_res["loglik"] + np.log(len(active_mask)) * df_r
-        np.testing.assert_allclose(model.bic(), expected_bic, rtol=1e-6, atol=1e-7)
+    np.testing.assert_allclose(model.bic(), r_res["bic"], rtol=1e-6, atol=1e-7)
     if check_diagnostics:
         sdict = model.summary_dict()
         p_table = np.atleast_2d(np.asarray(r_res["p_table"]))

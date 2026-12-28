@@ -2060,11 +2060,13 @@ def test_anova_response_identity_negative_f_and_options_vs_mgcv():
     with pytest.raises(ValueError, match="same response"):
         m0.anova(m1_y2)
 
-    # Negative deviance / reversed nesting returns NaN F and p, not negative F.
+    # Reversed nesting matches R mgcv::anova(m2, m1) (positive F and p matching forward order).
     with _warnings.catch_warnings():
         _warnings.simplefilter("ignore")
+        fwd = m1.anova(m2)
         rev = m2.anova(m1)
-    assert np.isnan(rev["f_stat"][1]) and np.isnan(rev["p_value"][1])
+    assert np.isclose(rev["f_stat"][1], fwd["f_stat"][1], rtol=1e-10)
+    assert np.isclose(rev["p_value"][1], fwd["p_value"][1], rtol=1e-10)
 
     # Single-model anova returns structured tables including pTerms table.
     single = m2.anova()

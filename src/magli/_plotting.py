@@ -8,7 +8,8 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
 
-from ._validation import _check_univariate_x, _validate_weights, _validate_xyw
+from ._diagnostics import _diagnostic_residuals
+from ._validation import _check_univariate_x, _validate_xyw
 
 
 def _import_pyplot() -> Any:
@@ -427,9 +428,12 @@ def plot_lingam_decomposition(
     X_grid = model._build_model_matrix(x_grid.reshape(-1, 1))
     B_grid = X_grid[:, :k_smooth]
     eta_pred = X_grid @ model.coef_
+    show_weighted_fit = show_weighted and (
+        family is None or family.is_gaussian_identity
+    )
     y_pred = (
         family.link.link_inv(eta_pred)
-        if (family is not None and not family.is_gaussian_identity and not show_weighted)
+        if (family is not None and not family.is_gaussian_identity)
         else eta_pred
     )
 
@@ -483,7 +487,7 @@ def plot_lingam_decomposition(
 
     ax3 = axes[2]
     ax3.scatter(x_arr, y_arr, alpha=0.5, color="gray", s=12, label="Data")
-    if show_weighted:
+    if show_weighted_fit:
         intercept_val = model.intercept_
         for j in range(k_smooth):
             ax3.plot(
@@ -501,6 +505,9 @@ def plot_lingam_decomposition(
         ax3.legend(fontsize=6, loc="upper left")
     else:
         ax3.plot(x_grid, y_pred, "k-", lw=2, label="GAM fit")
+        if show_weighted and knots is not None:
+            for knot in knots:
+                ax3.axvline(knot, color="gray", ls="--", lw=1)
         ax3.legend(fontsize=7, loc="upper left")
     ax3.set(xlabel="x", ylabel="y", title=fit_title)
 
@@ -527,37 +534,23 @@ def plot_diagnostics(
     plt = _import_pyplot()
     model._check_fitted()
     family = getattr(model, "_fam", None)
-    allow_2col = family is not None and family.supports_2col_binomial
-    x_arr, y_arr, _ = _validate_xyw(model._reshape_x(x), y, allow_2col=allow_2col)
-    if family is not None and allow_2col and y_arr.ndim == 2:
-        if weights is not None:
-            w_in = _validate_weights(weights, len(y_arr))
-            y_arr, w_arr = family.normalize_y_weights(y_arr, w_in)
-        else:
-            y_arr, trials_w = family.normalize_y_weights(y_arr, None)
-            tr_w = getattr(model, "_training_weights", None)
-            tr_t = getattr(model, "_training_binom_trials", None)
-            if (
-                tr_w is not None
-                and tr_t is not None
-                and len(tr_w) == len(y_arr)
-                and len(tr_t) == len(y_arr)
-                and np.allclose(tr_t, trials_w)
-            ):
-                w_arr = np.asarray(tr_w, dtype=float)
-            else:
-                w_arr = trials_w
-        _, off_arr = model._resolve_weights_and_offset(len(y_arr), None, offset)
-    else:
-        w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
-    y_fit = model._predict_aligned(x_arr, offset=off_arr)
+    x_arr, y_arr, w_arr, off_arr, lin_pred, y_fit, residuals = _diagnostic_residuals(
+        model, x, y, weights=weights, offset=offset, validate_x=True
+    )
     if family is not None and not family.is_gaussian_identity:
         w_eff = np.ones_like(y_arr) if w_arr is None else w_arr
-        residuals = np.sign(y_arr - y_fit) * np.sqrt(
-            family.deviance_resids(y_arr, y_fit, w_eff)
+        off_total = model._evaluate_offset(x_arr, off_arr)
+        dev = float(family.deviance(y_arr, y_fit, w_eff))
+        null_dev = float(
+            family.null_deviance(
+                y_arr, w_eff, off_total, fit_intercept=model.fit_intercept
+            )
         )
-        lin_pred = model._predict_aligned(x_arr, type="link", offset=off_arr)
-        dev_expl = float(model.deviance_explained())
+        dev_expl = (
+            1.0 - dev / null_dev
+            if np.isfinite(null_dev) and null_dev > 0.0
+            else float("nan")
+        )
         panel4_title = (
             f"Response vs. Fitted Values (Dev. expl.={dev_expl * 100:.1f}%)"
             if np.isfinite(dev_expl)
@@ -565,8 +558,6 @@ def plot_diagnostics(
         )
     else:
         raw_res = y_arr - y_fit
-        residuals = raw_res if w_arr is None else np.sqrt(w_arr) * raw_res
-        lin_pred = y_fit
         if w_arr is None:
             ss_tot = float(np.sum((y_arr - np.mean(y_arr)) ** 2))
             r2 = 1.0 - float(np.sum(raw_res**2)) / ss_tot if ss_tot > 0.0 else 0.0

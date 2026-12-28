@@ -1,4 +1,4 @@
-"""UBRE grid-search combo builders and runner for non-Gaussian Eilers P-spline GAMs."""
+"""Shared grid-search combo builders and non-Gaussian GCV/UBRE runner for Eilers GAMs."""
 
 from __future__ import annotations
 
@@ -214,12 +214,12 @@ def build_k_combos(
         is_nested_nsp = True
     if not is_nested_nsp:
         shared = _iter_1d(grids_seq)
-        if n_nsp_searched and n_nsp_searched != n_nsp_slots:
+        if n_nsp_searched != n_nsp_slots:
             grids_seq = expand_partial_grids(
                 terms, [shared] * n_nsp_searched, search_idx, "nsp"
             )
         else:
-            grids_seq = [shared] * max(n_nsp_slots, 1)
+            grids_seq = [shared] * n_nsp_slots
     else:
         grids_seq = normalize_nested_grids(
             terms, formula, grids_seq, n_nsp_slots, n_nsp_searched,
@@ -346,6 +346,8 @@ def build_lam_combos(
     searched_slot_indices = [
         si for si, (ti, _) in enumerate(slot_term_map) if ti in search_idx
     ]
+    if lam_grids is not None and terms and not searched_slot_indices:
+        raise ValueError("search_terms matched no terms for lam gridsearch.")
     grids_seq: Any = np.logspace(-3, 3, 11) if lam_grids is None else lam_grids
     is_nested_lam = check_nonempty_nested(grids_seq, "lam_grids")
 
@@ -486,30 +488,21 @@ def run_eilers_gridsearch(
     offset_vec = model._evaluate_offset(x, offset)
     lam_order = sorted(range(len(lam_combos)), key=lambda i: lam_combos[i], reverse=True)
 
-    def _precompute_k(k_combo: Any):
-        terms_copy = _instantiate_k_combo_terms(
-            model._term_configs, k_combo, model.spline_order, x_compile
-        )
-        X_k, _ = model._hstack_weighted_terms(
-            terms_copy, x, weights, model.fit_intercept, weighted=False
-        )
-        bases_list, m = _precompute_penalty_bases(terms_copy, model.fit_intercept)
-        return X_k, bases_list, m, terms_copy
-
     n_jobs, workers = _resolve_n_jobs(n_jobs)
     n_k = len(all_k_combos)
-    if n_jobs != 1 and n_k > 1:
-        with ThreadPoolExecutor(max_workers=min(workers, n_k)) as ex:
-            precomputed = list(ex.map(_precompute_k, all_k_combos))
-    else:
-        precomputed = [_precompute_k(c) for c in all_k_combos]
 
-    def _eval_k_combo(k_idx: int) -> tuple[float, int, int]:
-        X_k, bases_list, m, terms_k = precomputed[k_idx]
+    def _eval_k_combo(k_idx: int) -> tuple[float, int, int, list[_Term]]:
+        terms_k = _instantiate_k_combo_terms(
+            model._term_configs, all_k_combos[k_idx], model.spline_order, x_compile
+        )
+        X_k, _ = model._hstack_weighted_terms(
+            terms_k, x, weights, model.fit_intercept, weighted=False
+        )
+        bases_list, m = _precompute_penalty_bases(terms_k, model.fit_intercept)
         slices_k = [b[1] for b in bases_list]
         P_buf = np.zeros((m, m))
         beta_init: np.ndarray | None = None
-        best_ubre = np.inf
+        best_crit = np.inf
         best_l_idx = lam_order[0]
         for l_idx in lam_order:
             _assemble_penalty_from_bases(bases_list, lam_combos[l_idx], m, out=P_buf)
@@ -540,10 +533,10 @@ def run_eilers_gridsearch(
                     if denom > 0.0
                     else float("inf")
                 )
-            if crit < best_ubre:
-                best_ubre = crit
+            if crit < best_crit:
+                best_crit = crit
                 best_l_idx = l_idx
-        return best_ubre, k_idx, best_l_idx
+        return best_crit, k_idx, best_l_idx, terms_k
 
     if n_jobs != 1 and n_k > 1:
         with ThreadPoolExecutor(max_workers=min(workers, n_k)) as ex:
@@ -551,10 +544,10 @@ def run_eilers_gridsearch(
     else:
         k_results = [_eval_k_combo(i) for i in range(n_k)]
 
-    _, best_k_idx, best_l_idx = min(k_results, key=lambda r: r[0])
+    _, _, best_l_idx, winning_terms = min(k_results)
     return _apply_gridsearch_winner(
         model,
-        precomputed[best_k_idx][-1],
+        winning_terms,
         lam_combos[best_l_idx],
         x_compile,
         x,

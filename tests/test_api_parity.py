@@ -21,7 +21,7 @@ def test_import_and_factory():
     assert not hasattr(magli, "GAM")
     assert not hasattr(magli, "LinGAM")
     assert not hasattr(magli, "GAMCore")
-    assert magli.__version__ == "2.12.0"
+    assert magli.__version__ == "2.12.1"
 
     assert isinstance(WoodGAM(k=10), WoodLinGAM)
     assert isinstance(EilersGAM(n_splines=10), EilersLinGAM)
@@ -846,7 +846,7 @@ def test_audit7_validation_check_and_plots():
     assert chk_flat["k_index"][0] < 0.85 and chk_flat["p_value"][0] < 0.01
 
     # 3. Integer-coded te(re, re) uses imshow discrete heatmap; te(cr, re) check() returns NaN; te(by=) title shows by; _expand_per_axis accepts 0-D ndarray
-    from magli._base import _expand_per_axis
+    from magli._validation import _expand_per_axis
     assert _expand_per_axis(np.array(5), 2, "k") == [5, 5]
 
     X_re2 = np.column_stack([np.tile([0, 1, 2], n // 3 + 1)[:n], np.repeat([10, 20, 30], n // 3 + 1)[:n]])
@@ -868,7 +868,8 @@ def test_audit7_validation_check_and_plots():
 
 def test_audit11_edge_case_validation():
     """Verify audit-11 input-validation, constant-x, NaN, and formatting fixes without R."""
-    from magli._base import _require_nonneg_float, _validate_weights, _validate_y
+    from magli._base import _validate_weights, _validate_y
+    from magli._validation import _require_nonneg_float
 
     rng = np.random.default_rng(11)
     n = 60
@@ -935,7 +936,7 @@ def test_audit_object_complex_diag_r2_and_lingam_predict():
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from magli._base import _validate_xyw
+    from magli._validation import _validate_xyw
 
     x = np.linspace(0.0, 1.0, 30)
     y = 2.0 * x + 1.0

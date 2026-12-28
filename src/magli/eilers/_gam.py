@@ -124,6 +124,8 @@ class GAMCore(_GAMBase):
             blocks.append(t.build_penalty())
         if self.fit_intercept:
             blocks.append(np.zeros((1, 1)))
+        if not blocks:
+            return np.zeros((0, 0), dtype=float)
         return blocks[0] if len(blocks) == 1 else block_diag(*blocks)
 
     @staticmethod
@@ -246,7 +248,7 @@ class GAMCore(_GAMBase):
         ):
             w_scale = float(np.mean(weights[weights > 0])) if weights is not None else 1.0
             coef, _, B_q, V_inv = _solve_constrained(
-                R, qty, P, self._terms, self._coef_slices, self.fit_intercept,
+                R, qty, P, self._terms, self._coef_slices,
                 weight_scale=w_scale,
             )
         else:
@@ -326,10 +328,12 @@ class GAMCore(_GAMBase):
             "Ve_unscaled": Ve_unscaled,
             "se": se,
             "rss": rss,
+            "deviance": rss,
             "null_deviance": null_deviance,
             "deviance_explained": dev_explained,
             "r_sq_adj": r_sq_adj,
             "n_samples": n_obs,
+            "scale_estimated": True,
             "GCV": _gcv_score(n_obs, rss, edof, gamma),
             "log_weights_sum": log_w_sum,
             "offset": offset_vec.copy(),
@@ -517,7 +521,7 @@ class GAMCore(_GAMBase):
         else:
             k_results = [_eval_k_combo(i) for i in range(n_k)]
 
-        _, best_k_idx, best_l_idx = min(k_results, key=lambda r: r[0])
+        _, best_k_idx, best_l_idx = min(k_results)
         return _apply_gridsearch_winner(
             self,
             precomputed[best_k_idx][-1],

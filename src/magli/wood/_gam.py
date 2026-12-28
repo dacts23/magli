@@ -473,8 +473,12 @@ class GAMCore(_GAMBase):
                 cand_stats = cand_model.statistics_
                 if cand_stats is None:
                     raise RuntimeError("Fitted candidate is missing statistics.")
-                if best_model is None or cand_stats["GCV"] < best_gcv:
-                    best_gcv = cand_stats["GCV"]
+                cand_gcv = cand_stats["GCV"]
+                if best_model is None or (
+                    np.isfinite(cand_gcv)
+                    and (not np.isfinite(best_gcv) or cand_gcv < best_gcv)
+                ):
+                    best_gcv = cand_gcv
                     best_model = cand_model
             except (ValueError, np.linalg.LinAlgError) as exc:
                 last_err = exc
@@ -520,7 +524,7 @@ class GAMCore(_GAMBase):
                     built = instantiate_wood_terms(
                         [cfg],
                         select=self.select,
-                        fit_intercept=getattr(base_terms[i], "absorb_cons", True),
+                        fit_intercept=True,
                         spline_order=self.spline_order,
                     )[0]
                     term_cache[cache_key] = (

@@ -1,6 +1,28 @@
 Changelog
 =========
 
+Version 2.12.1
+--------------
+*Released 2026-12-28*
+
+* **Eilers Backend Fixes**:
+  - Added smooth quadratic hinge energy (``l2_con=0.0``) to ``solve_pirls_family()`` step-halving when ``constraint`` is active so binding monotonicity/convexity constraints converge and hold on binomial, Poisson, and Gamma models (including constrained ``gridsearch()``).
+  - Fixed the working-weight floor guard for constrained PIRLS, added near-convergence stall handling to eliminate spurious warnings, precomputed ``_penalty_sqrt(P)`` outside unconstrained PIRLS, and dropped unused ``block_diag``/``fit_intercept`` from ``_solve_constrained()``.
+  - Fixed ``offset(0)`` no-intercept ``_build_penalty()`` returning shape ``(1, 0)``, included ``offset_vec`` in non-Gaussian ``constant_response``, aligned ``_gcv_score()`` in ``_family_fit.py``, added ``"deviance"`` and ``"scale_estimated": True`` to Gaussian ``statistics_``, and made ``gridsearch()`` tie-breaking deterministic across ``n_jobs``.
+  - Reduced peak memory in non-Gaussian ``gridsearch()`` by inlining ``_precompute_k()`` into ``_eval_k_combo()``, rejected explicit ``lam`` grids matching zero terms, returned constant ``knots_`` when ``ek[1] == ek[0]``, and added ``lam_grids``/``n_splines_grids`` aliases and single-column 2D ``lam`` handling in ``eilers.LinGAM.gridsearch()``.
+* **Wood Backend Fixes**:
+  - Fixed ``wood.LinGAM.gridsearch()`` candidate cloning to keep ``_base_terms`` in sync (preserving tuned ``lam`` and subsequent ``.lam``/``.n_splines`` edits on refit), reset ``_penalty_user_sp`` in ``lam.setter``, rejected ``n_splines`` for ``bs='re'`` gridsearch, and made ``gridsearch()`` winner selection ``NaN``-safe.
+  - Diagonally balanced ``H_final`` in ``_assess_fit_degeneracy()`` so healthy multi-smooth GAMs with linear effects are no longer falsely flagged rank-deficient, required ``R.shape[0] >= p`` for finite ``condition_number``, warned and returned ``NaN`` on ``LinAlgError`` in ``_compute_term_tests()``, and warned on jitter-inflated ``Vc``.
+  - Fixed Fletcher dispersion blowup when zero-weight rows fall outside the link domain (``_estimate_family_scale()``), added the smooth GCV barrier in ``_gcv_ubre_family_score_and_grad()``, aligned ``scale_df = gamma * log_df`` and ``eff_mp`` clamping for small-sample ``gamma > 1`` REML/ML, and kept ``eta``/``mu`` consistent past ``|eta| = 50`` for ``log`` link.
+  - Precomputed ``coef_init`` once before non-Gaussian optimization, skipped inner ``need_inv=True`` inversions and redundant final PIRLS solves (reusing ``opt.jac``), guarded all-zero penalty matrices in ``_init_rho()`` and non-finite scores in ``_optimize_wood_rho()``, fixed ``_liu2()`` underflow/cancellation, and removed the algebraic no-op ``const`` in ``_psum_chisq()``.
+  - Made ``_nat_param()`` raise a clear ``ValueError`` for ``n < k`` or rank-deficient ``bs='fs'`` bases, raveled ``(n, 1)`` inputs for ``bs='re'`` and ``bs='fs'``, replaced dense 3D Khatri-Rao allocation in ``bs='fs'`` with direct block assignment, propagated ``NaN`` across all columns in 1D ``tp``/``ts`` ``predict_smooth_basis()``, set ``max_knots = max(2000, k_val)``, fixed factor-``by`` ``cc`` + ``select=True`` with flat per-level ``sp``, rejected duplicate features in ``te``/``ti``, and vectorized ``_factor_by_mask()``.
+* **Shared Core, Inference, Diagnostics & Plotting Fixes**:
+  - Added ``_link_inv_bounds()`` so response-scale confidence and simultaneous intervals stay valid when ``sqrt`` or ``inverse`` links straddle ``eta = 0``; chunked ``simultaneous_intervals_model()`` to bound memory on large datasets; cached ``cmX`` for ``type='iterms', se_fit=True``; accepted 1D ``np.ndarray`` in ``select_term_indices()``; and shared ``_validate_width()`` and ``_filter_na_rows()``.
+  - Guarded read-only properties in ``_GAMBase._restore_fit_state()`` (fixing ``eilers.LinGAM`` rollback), fixed non-Gaussian ``eilers`` ``plot_decomposition()`` to plot response-scale curves, added ``_diagnostic_residuals()`` with family domain validation and zero-weight deviance masking, and computed non-Gaussian ``plot_diagnostics()`` deviance explained on the passed data.
+  - Made reversed ``compare_anova()`` calls return positive F/Chi-square statistics and p-values matching R ``mgcv::anova``, rejected mismatched family/link in ``compare_anova()``, guarded non-finite covariance blocks in ``_param_term_row()`` and ``NaN`` ``ref_df`` in Eilers ``summary(dispersion=...)``, and narrowed ``try/except`` in ``check_basis_dim()``.
+  - Scaled the lower-bound nudge in ``Family.null_deviance()`` for large offsets, masked zero-weight/non-finite ``eta`` in ``deviance_from_eta()``, switched Wood ``bic()`` and Gaussian-identity ``loglikelihood()`` to active ``nobs()`` (matching R ``mgcv``), fixed Eilers zero-weight unseen factor levels in ``residuals(type='working')`` and ``vcov(sandwich=True)``, delegated ``model_matrix(x=None, **kwargs)`` to ``predict()``, rejected invalid non-factor ``by=`` in ``parse_formula()``, added ``StringDType``/``BooleanDtype``/``NaT`` validation improvements, and accelerated ``_FactorTerm.build_columns()`` and ``_missing_mask()``.
+  - Deduplicated ``_UnivariateGuardMixin``, ``_init_fixed_family_lingam()``, ``_expand_factor_by_terms()``, ``_tp_project()``, ``_fd_hessian()``/``_vc_from_hess()``/``_laplace_outer_inference()``, and ``_assemble_penalty()``/``_penalty_energy()``; removed dead helpers in ``_base.py`` and unused re-exports; and added regression tests in ``tests/test_audit_fixes.py``.
+
 Version 2.12.0
 --------------
 *Released 2026-12-26*

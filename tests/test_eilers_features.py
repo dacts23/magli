@@ -529,7 +529,7 @@ def test_audit8_constrained_gridsearch_and_tiny_scale():
     for lam_val in (1e-4, 1.0, 1e8, 1e14):
         _assemble_penalty_from_bases(bases_ill, (lam_val, lam_val), m_ill, out=P_ill)
         c_g, edf_g = _solve_constrained_grid(R_ill, RtR_ill, Rt_qty_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True, B_ill)
-        c_s, U1_s, _, _ = _solve_constrained(R_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True)
+        c_s, U1_s, _, _ = _solve_constrained(R_ill, qty_ill, P_ill, eg_ill._terms, slices_ill)
         assert np.allclose(X_d @ c_g, X_d @ c_s, atol=5e-5)
         assert np.isclose(edf_g, float(np.sum(U1_s**2)), atol=5e-4)
 
@@ -538,7 +538,7 @@ def test_audit8_constrained_gridsearch_and_tiny_scale():
         R_ill, RtR_ill, np.full_like(Rt_qty_ill, np.nan), qty_ill,
         P_ill, eg_ill._terms, slices_ill, True, B_ill,
     )
-    c_s, U1_s, _, _ = _solve_constrained(R_ill, qty_ill, P_ill, eg_ill._terms, slices_ill, True)
+    c_s, U1_s, _, _ = _solve_constrained(R_ill, qty_ill, P_ill, eg_ill._terms, slices_ill)
     assert np.all(np.isfinite(c_fb)) and np.allclose(c_fb, c_s, atol=1e-12)
     assert np.isclose(edf_fb, float(np.sum(U1_s**2)), atol=1e-12)
 

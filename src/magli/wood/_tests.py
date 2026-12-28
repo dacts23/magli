@@ -21,9 +21,10 @@ def _liu2(x: float, lam: np.ndarray, df: np.ndarray) -> float:
         return 1.0 if x <= mu_q else 0.0
     s1 = c3 / c2**1.5
     t = (x - mu_q) / np.sqrt(2.0 * c2)
-    if c3 == 0.0 or s1 == 0.0:
+    if abs(s1) < 1e-6:
         return float(stats.norm.sf(t))
-    a, df_liu = 1.0 / abs(s1), c2**3 / c3**2
+    a = 1.0 / abs(s1)
+    df_liu = a * a
     q = (t if s1 >= 0 else -t) * np.sqrt(2.0) * a + df_liu
     sf = stats.chi2.sf(q, df_liu)
     return float(sf if s1 >= 0 else 1.0 - sf)
@@ -73,24 +74,12 @@ def _psum_chisq(x: float, lam: np.ndarray, df: np.ndarray) -> float:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if use_weighted:
-            const = 0.25 * math.pi * sum(
-                d * (1.0 if lam_i > 0.0 else (-1.0 if lam_i < 0.0 else 0.0))
-                for lam_i, d in pairs
-            )
-
             def parts(u: float) -> tuple[float, float]:
-                phi = const
+                phi = 0.0
                 log_rho = 0.0
                 for lam_i, d in pairs:
                     lu = lam_i * u
-                    phi += 0.5 * d * (
-                        atan(lu)
-                        - (
-                            0.5 * math.pi
-                            if lam_i > 0.0
-                            else (-0.5 * math.pi if lam_i < 0.0 else 0.0)
-                        )
-                    )
+                    phi += 0.5 * d * atan(lu)
                     log_rho += d * log1p(lu * lu)
                 return phi, log_rho
 

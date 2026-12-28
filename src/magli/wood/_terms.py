@@ -52,17 +52,19 @@ def _factor_by_mask(by_col: np.ndarray, level: Any) -> np.ndarray:
     miss = _missing_mask(arr)
     out = np.zeros(len(arr), dtype=float)
     lev_kind = np.asarray(level).dtype.kind
-    if arr.dtype == object or arr.dtype.kind != lev_kind:
-        if not (
-            (arr.dtype.kind in ("U", "S") and lev_kind not in ("U", "S"))
-            or (lev_kind in ("U", "S") and arr.dtype.kind not in ("U", "S", "O"))
-        ):
-            for i in range(len(arr)):
-                if not miss[i] and arr[i] == level:
-                    out[i] = 1.0
-    else:
-        eq = arr == level
-        out[(~miss) & np.asarray(eq, dtype=bool)] = 1.0
+    if not (
+        (arr.dtype.kind in ("U", "S", "T") and lev_kind not in ("U", "S", "T"))
+        or (lev_kind in ("U", "S", "T") and arr.dtype.kind not in ("U", "S", "T", "O"))
+    ):
+        eq = np.asarray(arr == level, dtype=bool)
+        if arr.dtype == object and isinstance(level, (bool, int, np.bool_, np.integer)):
+            lev_is_bool = isinstance(level, (bool, np.bool_))
+            cand = np.flatnonzero((~miss) & eq)
+            for idx in cand:
+                if isinstance(arr[idx], (bool, np.bool_)) == lev_is_bool:
+                    out[idx] = 1.0
+        else:
+            out[(~miss) & eq] = 1.0
     if np.any(miss):
         out[miss] = np.nan
     return out
@@ -132,6 +134,54 @@ def _split_factor_by_sp(
     # or s(x, by=g, sp=[main, null]) with select=True).
     parsed = _parse_wood_sp(seq, False, select, d=d, select_extra=select_extra)
     return [list(parsed) if parsed is not None else None for _ in range(n_levels)]
+
+
+def _expand_factor_by_terms(
+    term: Any,
+    x: np.ndarray,
+    table_cat_cols: set[int] | tuple[int, ...],
+    *,
+    d: int,
+    build_fn: Any,
+    apply_select_fn: Any,
+) -> list[Any] | None:
+    """Shared factor-``by`` expansion helper for spline and tensor smooths."""
+    is_fac = (
+        bool(term.by_factor)
+        if term.by_factor is not None
+        else _is_factor_column(x[:, term.by], table_is_cat=(term.by in set(table_cat_cols)))
+    )
+    if not is_fac:
+        return None
+    by_col = np.asarray(x[:, term.by]).ravel()
+    levels = _factor_levels(by_col)
+    X_base, S_base, Z_base, has_cons, extra_state = build_fn(x)
+    sel_extra = (
+        (term._sel_range[0], term._sel_range[0]) if has_cons else term._sel_range
+    )
+    sp_per_lvl = _split_factor_by_sp(
+        term._raw_sp, term._fx, len(levels), d, term.select, sel_extra
+    )
+    expanded: list[Any] = []
+    for lev, sp_lvl in zip(levels, sp_per_lvl):
+        t = copy.copy(term)
+        t.by_level = lev
+        t._by_is_factor = True
+        for k, v in extra_state.items():
+            setattr(t, k, v)
+        t._Z = Z_base.copy()
+        t._penalties = [P.copy() for P in S_base]
+        t._has_centering_cons = has_cons
+        t.sp = list(sp_lvl) if sp_lvl is not None else None
+        t._user_sp = list(sp_lvl) if sp_lvl is not None else None
+        apply_select_fn(t)
+        mask = _factor_by_mask(by_col, lev)
+        X_lvl = X_base * mask[:, None]
+        t.n_coefs = X_lvl.shape[1]
+        t._cached_cols = t._extract_cols(x)
+        t._cached_X = X_lvl
+        expanded.append(t)
+    return expanded
 
 
 def _apply_spline_select_and_sp(term: _WoodSplineTerm) -> None:
@@ -758,49 +808,26 @@ class _WoodSplineTerm(_WoodTerm):
         """Expand a factor-``by`` smooth into one term per unique level, matching R ``mgcv``."""
         if self.by is None or self.bs == "fs":
             return None
-        is_fac = (
-            bool(self.by_factor)
-            if self.by_factor is not None
-            else _is_factor_column(x[:, self.by], table_is_cat=(self.by in set(table_cat_cols)))
-        )
-        if not is_fac:
-            return None
-        by_col = np.asarray(x[:, self.by]).ravel()
-        levels = _factor_levels(by_col)
-        col = self._extract_smooth_input(x)
-        X_raw, S_list, meta = build_smooth_basis(
-            col, bs=self.bs, k=self.k, knots=self.knots, m=self.m
-        )
-        S_scaled, _ = rescale_penalty(X_raw, S_list)
-        if self.bs == "re" or not self.absorb_cons:
-            X_base, S_base, Z_base, has_cons = (
-                X_raw, S_scaled, np.eye(X_raw.shape[1]), False
+
+        def _build(x_in: np.ndarray):
+            col = self._extract_smooth_input(x_in)
+            X_raw, S_list, meta = build_smooth_basis(
+                col, bs=self.bs, k=self.k, knots=self.knots, m=self.m
             )
-        else:
+            S_scaled, _ = rescale_penalty(X_raw, S_list)
+            if self.bs == "re" or not self.absorb_cons:
+                return X_raw, S_scaled, np.eye(X_raw.shape[1]), False, {"_meta": meta}
             X_base, S_base, Z_base = absorb_sum_to_zero_constraint(X_raw, S_scaled)
-            has_cons = True
-        sp_per_lvl = _split_factor_by_sp(
-            self._raw_sp, self._fx, len(levels), 1, self.select, self._sel_range
+            return X_base, S_base, Z_base, True, {"_meta": meta}
+
+        return _expand_factor_by_terms(
+            self,
+            x,
+            table_cat_cols,
+            d=1,
+            build_fn=_build,
+            apply_select_fn=_apply_spline_select_and_sp,
         )
-        expanded: list[_WoodSplineTerm] = []
-        for lev, sp_lvl in zip(levels, sp_per_lvl):
-            t = copy.copy(self)
-            t.by_level = lev
-            t._by_is_factor = True
-            t._meta = meta
-            t._Z = Z_base.copy()
-            t._penalties = [P.copy() for P in S_base]
-            t._has_centering_cons = has_cons
-            t.sp = list(sp_lvl) if sp_lvl is not None else None
-            t._user_sp = list(sp_lvl) if sp_lvl is not None else None
-            _apply_spline_select_and_sp(t)
-            mask = _factor_by_mask(by_col, lev)
-            X_lvl = X_base * mask[:, None]
-            t.n_coefs = X_lvl.shape[1]
-            t._cached_cols = t._extract_cols(x)
-            t._cached_X = X_lvl
-            expanded.append(t)
-        return expanded
 
     def compile(
         self, x: np.ndarray, table_cat_cols: set[int] | tuple[int, ...] = ()
@@ -891,6 +918,8 @@ class _WoodTensorTerm(_WoodTerm):
             raise ValueError(
                 "Tensor product term requires at least 2 features."
             )
+        if len(set(self.features)) != self.d:
+            raise ValueError("Tensor product term requires distinct features.")
 
         self.k_per = _expand_per_axis(
             k, self.d, "k", lambda v: _require_int(v, "n_splines (k)")
@@ -1027,47 +1056,27 @@ class _WoodTensorTerm(_WoodTerm):
         """Expand a factor-``by`` tensor smooth into one term per unique level."""
         if self.by is None:
             return None
-        is_fac = (
-            bool(self.by_factor)
-            if self.by_factor is not None
-            else _is_factor_column(x[:, self.by], table_is_cat=(self.by in set(table_cat_cols)))
-        )
-        if not is_fac:
-            return None
-        by_col = np.asarray(x[:, self.by]).ravel()
-        levels = _factor_levels(by_col)
-        X_te, S_scaled, marg_meta, marg_Z, marg_Xp_inv = self._build_base(x)
-        if self.interaction or "re" in self.bs_per or not self.absorb_cons:
-            X_base, S_base, Z_base, has_cons = (
-                X_te, S_scaled, np.eye(X_te.shape[1]), False
-            )
-        else:
+
+        def _build(x_in: np.ndarray):
+            X_te, S_scaled, marg_meta, marg_Z, marg_Xp_inv = self._build_base(x_in)
+            extra = {
+                "_marginal_meta": list(marg_meta),
+                "_marginal_Z": list(marg_Z),
+                "_marginal_Xp_inv": list(marg_Xp_inv),
+            }
+            if self.interaction or "re" in self.bs_per or not self.absorb_cons:
+                return X_te, S_scaled, np.eye(X_te.shape[1]), False, extra
             X_base, S_base, Z_base = absorb_sum_to_zero_constraint(X_te, S_scaled)
-            has_cons = True
-        sp_per_lvl = _split_factor_by_sp(
-            self._raw_sp, self._fx, len(levels), self.d, self.select, self._sel_range
+            return X_base, S_base, Z_base, True, extra
+
+        return _expand_factor_by_terms(
+            self,
+            x,
+            table_cat_cols,
+            d=self.d,
+            build_fn=_build,
+            apply_select_fn=_apply_tensor_select_and_sp,
         )
-        expanded: list[_WoodTensorTerm] = []
-        for lev, sp_lvl in zip(levels, sp_per_lvl):
-            t = copy.copy(self)
-            t.by_level = lev
-            t._by_is_factor = True
-            t._marginal_meta = list(marg_meta)
-            t._marginal_Z = list(marg_Z)
-            t._marginal_Xp_inv = list(marg_Xp_inv)
-            t._Z = Z_base.copy()
-            t._penalties = [P.copy() for P in S_base]
-            t._has_centering_cons = has_cons
-            t.sp = list(sp_lvl) if sp_lvl is not None else None
-            t._user_sp = list(sp_lvl) if sp_lvl is not None else None
-            _apply_tensor_select_and_sp(t)
-            mask = _factor_by_mask(by_col, lev)
-            X_lvl = X_base * mask[:, None]
-            t.n_coefs = X_lvl.shape[1]
-            t._cached_cols = t._extract_cols(x)
-            t._cached_X = X_lvl
-            expanded.append(t)
-        return expanded
 
     def compile(self, x: np.ndarray) -> None:
         if self.by is not None and self._user_sp is None and (self._fx or self._raw_sp is not None):

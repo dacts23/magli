@@ -379,6 +379,37 @@ def _penalty_log_det_and_grad(
     return float(log_det_S), dlogS_overlap
 
 
+def _assemble_penalty(
+    pen_bounds: list[tuple[int, int]],
+    pen_sub: list[np.ndarray],
+    sp_vals: list[float],
+    p: int,
+    active: list[bool] | None = None,
+) -> np.ndarray:
+    """Assemble full penalty matrix ``S_total`` from active blocks and smoothing parameters."""
+    S_total = np.zeros((p, p), dtype=float)
+    flags = [True] * len(pen_bounds) if active is None else active
+    for is_act, (s0, s1), sub, l_val in zip(flags, pen_bounds, pen_sub, sp_vals):
+        if is_act and s1 > s0 and l_val > 0.0:
+            S_total[s0:s1, s0:s1] += l_val * sub
+    return S_total
+
+
+def _penalty_energy(
+    coef: np.ndarray,
+    pen: dict[str, Any],
+    sp_vals: list[float],
+) -> float:
+    """Evaluate ``coef' S_lambda coef`` via ``pen_sqrt`` factors to avoid cancellation at high sp."""
+    total = 0.0
+    for is_act, (s0, s1), sqrt_s, l_val in zip(
+        pen["active"], pen["pen_bounds"], pen["pen_sqrt"], sp_vals
+    ):
+        if is_act and s1 > s0 and l_val > 0.0 and sqrt_s.shape[0] > 0:
+            total += l_val * float(np.sum((sqrt_s @ coef[s0:s1]) ** 2))
+    return total
+
+
 def _reml_score_and_grad(
     Dp: float,
     log_det_H: float,
@@ -404,11 +435,10 @@ def _reml_score_and_grad(
 
     mp = pen["M_p"]
     if method == "ML":
-        scale_df = max(n_obs, 1.0)
         log_df = max(n_obs / gamma, 1.0)
     else:
-        scale_df = max(n_obs - gamma * mp, 1.0)
         log_df = max(n_obs / gamma - mp, 1.0)
+    scale_df = gamma * log_df
     if known_scale is None:
         scale_est = max(Dp / scale_df, np.finfo(float).tiny)
     else:
@@ -628,18 +658,13 @@ def _eval_wood_criterion(
     free_indices = pen["free_indices"]
     pen_bounds = pen["pen_bounds"]
     pen_sub = pen["pen_sub"]
-    pen_sqrt = pen["pen_sqrt"]
     active = pen["active"]
 
     current_sp = list(pen["sp_vals"])
     for i, idx in enumerate(free_indices):
         current_sp[idx] = float(np.exp(rho_vec[i]))
 
-    S_total = np.zeros((p, p), dtype=float)
-    for is_act, (s0, s1), sub, l_val in zip(active, pen_bounds, pen_sub, current_sp):
-        if is_act:
-            S_total[s0:s1, s0:s1] += l_val * sub
-
+    S_total = _assemble_penalty(pen_bounds, pen_sub, current_sp, p, active=active)
     H = RtR + S_total
     coef, log_det_H, c, lower, H_inv = _solve_penalized_system(
         H, Xty, eye_p, need_inv=(compute_details or (compute_grad and method != "ML"))
@@ -647,11 +672,7 @@ def _eval_wood_criterion(
 
     r_diff = qty - R @ coef
     rss = max(0.0, ss_orth + float(r_diff @ r_diff))
-    Dp = rss + sum(
-        l_val * float(np.sum((r_s @ coef[s0:s1]) ** 2))
-        for is_act, (s0, s1), r_s, l_val in zip(active, pen_bounds, pen_sqrt, current_sp)
-        if is_act
-    )
+    Dp = rss + _penalty_energy(coef, pen, current_sp)
 
     edf = 0.0
     if method in ("REML", "ML"):

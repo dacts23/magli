@@ -11,6 +11,9 @@ from scipy import optimize
 from .._linalg import _fit_summary_stats, _gcv_score, _qr_compress
 from .._validation import _normalize_wood_method, _validate_scale
 from ._criteria import (
+    _assemble_penalty,
+)
+from ._criteria import (
     _eval_wood_criterion as _eval_wood_criterion,
 )
 from ._criteria import (
@@ -24,9 +27,6 @@ from ._criteria import (
 )
 from ._criteria import (
     _solve_penalized_system as _solve_penalized_system,
-)
-from ._criteria import (
-    _weighted_qr as _weighted_qr,
 )
 from ._inference import (
     _assess_fit_degeneracy,
@@ -58,6 +58,8 @@ def _init_rho(
     def_sp = np.ones(n_pens)
     eps8 = np.finfo(float).eps ** 0.8
     for i, (s0, s1) in enumerate(pen_bounds):
+        if s1 <= s0:
+            continue
         sub = pen_sub[i]
         abs_S = np.abs(sub)
         ma_s = float(np.max(abs_S))
@@ -113,6 +115,7 @@ def _optimize_wood_rho(
     method: str,
     _eval: Any,
     y_energy: float = 0.0,
+    compute_final_details: bool = True,
 ) -> tuple[
     np.ndarray,
     float,
@@ -141,11 +144,20 @@ def _optimize_wood_rho(
     lo = np.array([b[0] for b in rho_bounds])
     hi = np.array([b[1] for b in rho_bounds])
     if method in ("REML", "ML", "P-REML", "P-ML"):
+        opt_scale = 1.0
+
         def _eval_opt(r: np.ndarray) -> Any:
             return _eval(r, compute_grad=True)
     else:
         _, _, _, _, init_scale_est, _ = _eval(rho_init, compute_details=True)
-        opt_scale = max(float(init_scale_est), 1e-12 * y_energy, np.finfo(float).tiny)
+        init_scale_safe = (
+            float(init_scale_est)
+            if (np.isfinite(init_scale_est) and float(init_scale_est) > 0.0)
+            else 0.0
+        )
+        opt_scale = max(init_scale_safe, 1e-12 * y_energy, np.finfo(float).tiny)
+        if not np.isfinite(opt_scale) or opt_scale <= 0.0:
+            opt_scale = 1.0
 
         def _eval_opt(r: np.ndarray) -> Any:
             score, grad = _eval(r, compute_grad=True)
@@ -183,7 +195,11 @@ def _optimize_wood_rho(
         candidates.extend([lo.copy(), hi.copy()])
         if np.any(hit_lo_descending):
             candidates.append(np.clip(opt.x, lo, hi))
-        r_grid = min(candidates, key=lambda r: _eval(r, compute_grad=False)[0])
+        def _cand_score(r: np.ndarray) -> float:
+            val = float(_eval(r, compute_grad=False)[0])
+            return val if np.isfinite(val) else float("inf")
+
+        r_grid = min(candidates, key=_cand_score)
         opt2 = optimize.minimize(
             _eval_opt,
             r_grid,
@@ -193,7 +209,7 @@ def _optimize_wood_rho(
             options={"ftol": 1e-14, "gtol": 1e-10},
         )
         n_starts += 1
-        if opt2.fun < opt.fun:
+        if np.isfinite(opt2.fun) and (not np.isfinite(opt.fun) or opt2.fun < opt.fun):
             opt = opt2
     for _ in range(4):
         outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
@@ -213,12 +229,15 @@ def _optimize_wood_rho(
             options={"ftol": 1e-14, "gtol": 1e-10},
         )
         n_starts += 1
-        if opt_new.fun < opt.fun:
+        if np.isfinite(opt_new.fun) and (not np.isfinite(opt.fun) or opt_new.fun < opt.fun):
             opt = opt_new
         else:
             break
     opt_x = opt.x.copy()
-    raw_grad = _eval(opt.x, compute_grad=True)[1]
+    if opt.jac is not None and np.all(np.isfinite(opt.jac)):
+        raw_grad = np.asarray(opt.jac, dtype=float) * opt_scale
+    else:
+        raw_grad = _eval(opt.x, compute_grad=True)[1]
     grad_norm = float(np.linalg.norm(raw_grad))
     at_lower_bound = bool(np.any(opt.x <= lo + 0.1))
     at_upper_bound = bool(np.any(opt.x >= hi - 0.1))
@@ -237,9 +256,17 @@ def _optimize_wood_rho(
     }
     outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-6)
     warn_outward = bool(np.any(outward_lo) or (not opt.success and at_lower_bound))
-    best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
-        opt.x, compute_details=True
-    )
+    if compute_final_details:
+        best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(
+            opt.x, compute_details=True
+        )
+    else:
+        best_score = float(opt.fun) * opt_scale
+        best_coef = np.empty(0, dtype=float)
+        best_H_inv = None
+        best_rss = float("nan")
+        best_scale = float("nan")
+        best_edf = float("nan")
     best_sp = list(sp_vals)
     for i, idx in enumerate(free_indices):
         best_sp[idx] = float(np.exp(opt.x[i]))
@@ -502,10 +529,7 @@ def fit_wood_engine(
     best_rss_out = best_rss * w_scale
     F_mat = H_inv_RtR
     edf1_per_coef = 2.0 * edf_per_coef - np.einsum("ij,ji->i", F_mat, F_mat)
-    S_final = np.zeros((p, p), dtype=float)
-    for (s0, s1), sub, l_val in zip(pen_bounds, pen_sub, best_sp):
-        if s1 > s0:
-            S_final[s0:s1, s0:s1] += l_val * sub
+    S_final = _assemble_penalty(pen_bounds, pen_sub, best_sp, p)
     S_unit = _build_unit_penalty(pen_bounds, pen_sub, best_sp, p)
 
     constant_response, zero_scale, is_saturated, zero_scale_floor = _assess_fit_degeneracy(

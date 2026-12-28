@@ -25,7 +25,6 @@ from scipy.sparse.linalg import ArpackError, eigsh
 from scipy.spatial.distance import cdist
 from scipy.special import gamma as sp_gamma
 
-from .._linalg import _khatri_rao
 from .._validation import _missing_mask, _require_int
 
 
@@ -530,8 +529,10 @@ def build_bs_basis(
 
 def _eta_1d(r: np.ndarray) -> np.ndarray:
     """Thin plate spline Green's function for d=1, m=2: eta(r) = (1/12) * |r|^3."""
+    r2 = r * r
+    r2 *= 1.0 / 12.0
     out = np.abs(r)
-    out *= r * r * (1.0 / 12.0)
+    out *= r2
     return out
 
 
@@ -703,6 +704,16 @@ def _eta_nd_matmul(
     return out
 
 
+def _tp_project(
+    E: np.ndarray, T: np.ndarray, k_val: int, M: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Compute top-k eigen-projection and orthogonalized null-space basis for thin plate splines."""
+    v_k, U_k = _top_k_eig(E, k_val)
+    Q = _wood_qt(T.T @ U_k)
+    UkZ = U_k @ Q[:, : k_val - M]
+    return v_k, U_k, Q, UkZ
+
+
 def _finalize_tp_basis(
     X: np.ndarray,
     v_k: np.ndarray,
@@ -768,7 +779,7 @@ def build_tp_basis(
 
         shift = np.mean(x_arr, axis=0)
         X_c = x_arr - shift[None, :]
-        max_knots = 2000
+        max_knots = max(2000, k_val)
         Xk: np.ndarray | None = None
         Xu: np.ndarray | None = None
         inv_idx: np.ndarray | None = None
@@ -799,9 +810,7 @@ def build_tp_basis(
         if Xk is not None:
             E = _eta_nd(cdist(Xk, Xk), d, m_eff)
             T_k = _eval_tp_poly(Xk, exps)
-            v_k, U_k = _top_k_eig(E, k_val)
-            Q = _wood_qt(T_k.T @ U_k)
-            UkZ = U_k @ Q[:, : k_val - M]
+            v_k, _, Q, UkZ = _tp_project(E, T_k, k_val, M)
             X_smooth = _eta_nd_matmul(X_c, Xk, UkZ, d, m_eff)
             X = np.column_stack([X_smooth, _eval_tp_poly(X_c, exps)])
             knot_coords = Xk
@@ -809,11 +818,9 @@ def build_tp_basis(
             assert Xu is not None and inv_idx is not None
             E = _eta_nd(cdist(Xu, Xu), d, m_eff)
             T = _eval_tp_poly(Xu, exps)
-            v_k, U_k = _top_k_eig(E, k_val)
-            Q = _wood_qt(T.T @ U_k)
+            v_k, U_k, Q, UkZ = _tp_project(E, T, k_val, M)
             X_u = (U_k * v_k[None, :]) @ Q
             X_u[:, k_val - M :] = T
-            UkZ = U_k @ Q[:, : k_val - M]
             X = X_u[inv_idx, :]
             knot_coords = Xu
 
@@ -862,25 +869,21 @@ def build_tp_basis(
             f"Covariate has only {nu} unique values, cannot support basis dimension k={k_val}."
         )
 
-    max_knots = 2000
+    max_knots = max(2000, k_val)
     if nu > max_knots:
         xk = _place_knots(xu, max_knots)
         E = _eta_1d(xk[:, None] - xk[None, :])
         T = np.column_stack([np.ones(len(xk)), xk])
-        v_k, U_k = _top_k_eig(E, k_val)
-        Q = _wood_qt(T.T @ U_k)
-        UkZ = U_k @ Q[:, : k_val - M]
+        v_k, _, Q, UkZ = _tp_project(E, T, k_val, M)
         X_smooth = _eta_1d_matmul(x_c, xk, UkZ)
         X = np.column_stack([X_smooth, np.ones(len(x_c)), x_c])
         knot_coords = xk
     else:
         E = _eta_1d(xu[:, None] - xu[None, :])
         T = np.column_stack([np.ones(nu), xu])
-        v_k, U_k = _top_k_eig(E, k_val)
-        Q = _wood_qt(T.T @ U_k)
+        v_k, U_k, Q, UkZ = _tp_project(E, T, k_val, M)
         X_u = (U_k * v_k[None, :]) @ Q
         X_u[:, k_val - M :] = T
-        UkZ = U_k @ Q[:, : k_val - M]
         X = X_u[inv_idx, :]
         knot_coords = xu
 
@@ -946,6 +949,9 @@ def predict_smooth_basis(x: np.ndarray, meta: dict[str, Any]) -> np.ndarray:
         shift = meta["shift"]
         X_smooth = _eta_1d_matmul(x - shift, meta["Xu"], meta["UkZ"])
         T_new = np.column_stack([np.ones(len(x)), x - shift])
+        invalid = ~np.isfinite(x)
+        if np.any(invalid):
+            T_new[invalid, :] = np.nan
         return np.column_stack([X_smooth, T_new]) / meta["col_rms"][None, :]
     if bs in ("cr", "cs"):
         return _eval_cr_basis(x, meta["xp"], meta["F"])
@@ -1002,14 +1008,13 @@ def build_smooth_basis(
             return build_tp_basis(
                 x_arr, k=k, m=m_val, shrink=(bs == "ts"), knots=knots
             )
-        if knots is not None:
-            raise ValueError(f"knots is not supported for bs='{bs}'.")
-        if m is not None and (isinstance(m, bool) or m != 2):
-            raise ValueError(
-                f"m must be 2 (or omitted) for bs='{bs}': this thin plate "
-                "implementation uses a fixed 2nd-order penalty."
-            )
-        return build_tp_basis(x_arr, k=10 if k is None else k, shrink=(bs == "ts"))
+        return build_tp_basis(
+            x_arr,
+            k=10 if k is None else k,
+            knots=knots,
+            m=m,  # type: ignore[arg-type]
+            shrink=(bs == "ts"),
+        )
     k = 10 if k is None else k
     if bs in ("cr", "cs", "cc"):
         if m is not None:
@@ -1031,7 +1036,7 @@ def build_smooth_basis(
         if m is not None:
             raise ValueError("m is not supported for bs='re'.")
         try:
-            xu, inv_idx = np.unique(x, return_inverse=True)
+            xu, inv_idx = np.unique(np.asarray(x).ravel(), return_inverse=True)
         except TypeError as exc:
             raise ValueError(
                 "Random effect basis bs='re' requires uniformly typed "
@@ -1092,11 +1097,18 @@ def _nat_param(
     tol = float(np.finfo(float).eps ** 0.8)
     n, p = X.shape
     Q, R = np.linalg.qr(X, mode="reduced")
-    if n >= p and R.shape[0] == p and np.all(np.abs(np.diag(R)) > tol * np.max(np.abs(np.diag(R)))):
-        R_inv = linalg.solve_triangular(R, np.eye(p), lower=False)
-    else:
-        warnings.warn("smooth model matrix not full rank", RuntimeWarning, stacklevel=3)
-        R_inv = np.linalg.pinv(R, rcond=tol)
+    max_diag = float(np.max(np.abs(np.diag(R)))) if R.size else 0.0
+    if (
+        n < p
+        or R.shape[0] < p
+        or max_diag <= 0.0
+        or np.any(np.abs(np.diag(R)) <= tol * max_diag)
+    ):
+        raise ValueError(
+            "smooth model matrix not full rank for bs='fs'; "
+            "reduce k or provide more distinct predictor values."
+        )
+    R_inv = linalg.solve_triangular(R, np.eye(p), lower=False)
     RSR = R_inv.T @ S @ R_inv
     RSR = 0.5 * (RSR + RSR.T)
     # driver="evr" matches R's eigen(..., symmetric=TRUE) orientation on the 2D null space.
@@ -1104,8 +1116,14 @@ def _nat_param(
     evals = evals[::-1]
     evecs = evecs[:, ::-1]
     max_ev = float(np.max(evals)) if len(evals) else 0.0
+    pos_rank = int(np.sum(evals > max_ev * tol)) if max_ev > 0.0 else 0
     if rank is None or rank < 1 or rank > S.shape[0]:
-        rank = int(np.sum(evals > max_ev * tol))
+        rank = pos_rank
+    elif rank > pos_rank:
+        raise ValueError(
+            "smooth model matrix not full rank for bs='fs'; "
+            "reduce k or provide more distinct predictor values."
+        )
     rank = min(max(int(rank), 0), p)
     null_exists = rank < p
     D = evals[:rank].copy()
@@ -1115,12 +1133,24 @@ def _nat_param(
         E = np.concatenate([np.sqrt(np.maximum(D, 0.0)), np.ones(p - rank)])
         P = P / E[None, :]
         X_nat = X_nat / E[None, :]
-        scale = 1.0 / float(np.sqrt(np.mean(X_nat[:, :rank] ** 2)))
+        ms = float(np.mean(X_nat[:, :rank] ** 2))
+        if ms <= 0.0:
+            raise ValueError(
+                "smooth model matrix not full rank for bs='fs'; "
+                "reduce k or provide more distinct predictor values."
+            )
+        scale = 1.0 / float(np.sqrt(ms))
         X_nat[:, :rank] *= scale
         P[:, :rank] *= scale
         D = np.full(rank, scale ** 2, dtype=float)
     if null_exists:
-        scalef = 1.0 / float(np.sqrt(np.mean(X_nat[:, rank:] ** 2)))
+        msf = float(np.mean(X_nat[:, rank:] ** 2))
+        if msf <= 0.0:
+            raise ValueError(
+                "smooth model matrix not full rank for bs='fs'; "
+                "reduce k or provide more distinct predictor values."
+            )
+        scalef = 1.0 / float(np.sqrt(msf))
         X_nat[:, rank:] *= scalef
         P[:, rank:] *= scalef
     return X_nat, D, P, rank
@@ -1139,7 +1169,7 @@ def build_fs_basis(
     if base_bs_l in ("re", "fs"):
         raise ValueError(f"bs='fs' cannot use base_bs='{base_bs}'.")
     try:
-        levels, inv_idx = np.unique(g_fac, return_inverse=True)
+        levels, inv_idx = np.unique(np.asarray(g_fac).ravel(), return_inverse=True)
     except TypeError as exc:
         raise ValueError(
             "Factor-smooth basis bs='fs' requires uniformly typed "
@@ -1161,8 +1191,11 @@ def build_fs_basis(
     X_nat, D, P, rank = _nat_param(X_raw, S_base[0], rank=base_rank)
     p = X_nat.shape[1]
     null_d = p - rank
-    G = np.eye(nf, dtype=float)[inv_idx]
-    X_fs = _khatri_rao([G, X_nat])
+    X_fs = np.zeros((X_nat.shape[0], nf * p), dtype=float)
+    for i in range(nf):
+        mask = inv_idx == i
+        if np.any(mask):
+            X_fs[mask, i * p : (i + 1) * p] = X_nat[mask]
 
     S_list: list[np.ndarray] = [
         np.diag(np.tile(np.concatenate([D, np.zeros(null_d)]), nf))
@@ -1208,7 +1241,7 @@ def predict_fs_basis(
     else:
         x_clean = np.asarray(x_arr, dtype=float)
     Xb = predict_smooth_basis(x_clean, meta["base_meta"]) @ meta["P"]
-    G = np.zeros((n, nf), dtype=float)
+    X_out = np.zeros((n, nf * p), dtype=float)
     if g_arr.dtype == object or levels.dtype == object or g_arr.dtype.kind != levels.dtype.kind:
         level_map = {lev: i for i, lev in enumerate(levels)}
         for row_idx in range(n):
@@ -1216,11 +1249,12 @@ def predict_fs_basis(
                 continue
             col_idx = level_map.get(g_arr[row_idx])
             if col_idx is not None:
-                G[row_idx, col_idx] = 1.0
+                X_out[row_idx, col_idx * p : (col_idx + 1) * p] = Xb[row_idx]
     else:
         for i, lev in enumerate(levels):
-            G[:, i] = (~miss) & (g_arr == lev)
-    X_out = _khatri_rao([G, Xb])
+            mask = (~miss) & (g_arr == lev)
+            if np.any(mask):
+                X_out[mask, i * p : (i + 1) * p] = Xb[mask]
     if np.any(miss):
         X_out[miss, :] = np.nan
     return X_out

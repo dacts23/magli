@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from numpy.typing import ArrayLike
 
-from .._linalg import _is_constant_response
+from .._linalg import _gcv_score, _is_constant_response
 from ..wood._tests import wood_test_stat
 from ._solver import solve_pirls_family
 from ._terms import _SplineTerm, _TensorTerm, _Term
@@ -189,7 +189,9 @@ def _fit_family(
     log_w_sum = float(np.sum(np.log(w[active]))) if weights is not None else 0.0
     scale_estimated = not model._fam.known_scale
     is_saturated = bool(n_obs <= edof + 1e-5 * max(1.0, float(n_obs)))
-    constant_response = _is_constant_response(y, weights)
+    constant_response = _is_constant_response(y, weights) and _is_constant_response(
+        offset_vec, weights
+    )
 
     if scale_estimated:
         if is_saturated:
@@ -200,12 +202,7 @@ def _fit_family(
             pearson_ss = float(np.sum(w[active] * (y[active] - mu[active]) ** 2 / V_act))
             scale_var = pearson_ss / max(float(n_obs) - edof, 1.0)
         scale_out = float(np.sqrt(scale_var)) if np.isfinite(scale_var) else float("nan")
-        denom_gcv = float(n_obs) - gamma * edof
-        crit_val = (
-            float(n_obs * deviance / denom_gcv**2)
-            if n_obs > 0 and denom_gcv > 0.0
-            else float("nan")
-        )
+        crit_val = _gcv_score(n_obs, deviance, edof, gamma)
         df2_test = max(float(n_obs) - edof, 1.0)
     else:
         scale_var = float(model._fam.default_scale)

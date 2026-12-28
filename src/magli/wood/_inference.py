@@ -39,9 +39,11 @@ def _assemble_vc_and_edf2(
     inv_perm = np.argsort(perm)
 
     H_c = (XtWX + S_total)[np.ix_(perm, perm)]
+    used_jitter = False
     try:
         Rc = np.linalg.cholesky(H_c).T
     except np.linalg.LinAlgError:
+        used_jitter = True
         max_d = float(np.max(np.diag(H_c))) if p > 0 else 0.0
         jitter = (max_d * 1e-12) if max_d > 0.0 else 1e-12
         Rc = np.linalg.cholesky(H_c + jitter * np.eye(p)).T
@@ -64,6 +66,16 @@ def _assemble_vc_and_edf2(
         Vb_corr += a @ a.T
     Vb_corr = Vb_corr[np.ix_(inv_perm, inv_perm)]
     Vc = Vp + J @ V_rho @ J.T + vc_scale * Vb_corr
+    if used_jitter and p > 0:
+        max_vp = float(np.max(np.abs(Vp)))
+        max_vc = float(np.max(np.abs(Vc)))
+        if max_vp > 0.0 and np.isfinite(max_vc) and max_vc > 1e6 * max_vp:
+            warnings.warn(
+                "Near-collinear outer Hessian required jitter; unconditional covariance "
+                "Vc is inflated relative to Vp.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
     edf2 = np.einsum("ij,ji->i", Vc, XtWX) / vc_scale
     return edf2, Vc
 
@@ -214,7 +226,12 @@ def _compute_term_tests(
             if df2 > 0.0:
                 stat = stat / rank if rank > 0.0 else 0.0
         except np.linalg.LinAlgError:
-            stat, pval, rank = 0.0, 1.0, float(q)
+            warnings.warn(
+                "Smooth term significance test failed due to singular matrix; returning NaN.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            stat, pval, rank = float("nan"), float("nan"), float(q)
         f_stat_per_term.append(stat)
         p_values_per_term.append(pval)
         ref_df_per_term.append(rank)
@@ -255,20 +272,29 @@ def _assess_fit_degeneracy(
     )
 
     if p > 0:
-        ev_H = linalg.eigvalsh(H_final, check_finite=False)
-        max_ev = float(ev_H[-1]) if ev_H.size else 0.0
-        rank_H = (
-            int(np.sum(ev_H > max(max_ev * 1e-12, np.finfo(float).tiny)))
-            if max_ev > 0.0
-            else 0
-        )
+        diag_H = np.diag(H_final)
+        nz = diag_H > np.finfo(float).tiny
+        if np.any(nz):
+            H_sub = H_final[np.ix_(nz, nz)]
+            d_scale = np.sqrt(diag_H[nz])
+            ev_H = linalg.eigvalsh(
+                H_sub / (d_scale[:, None] * d_scale[None, :]), check_finite=False
+            )
+            max_ev = float(ev_H[-1]) if ev_H.size else 0.0
+            rank_H = (
+                int(np.sum(ev_H > max(max_ev * 1e-12, np.finfo(float).tiny)))
+                if max_ev > 0.0
+                else 0
+            )
+        else:
+            rank_H = 0
     else:
         rank_H = 0
     if p == 0:
         condition_number = None
     elif compute_inference:
         col_norms = np.linalg.norm(R, axis=0)
-        if col_norms.size and np.all(col_norms > np.finfo(float).tiny):
+        if R.shape[0] >= p and col_norms.size and np.all(col_norms > np.finfo(float).tiny):
             svals = linalg.svdvals(R / col_norms[None, :])
             condition_number = (
                 float(svals[0] / svals[-1])
@@ -304,6 +330,151 @@ def _assess_fit_degeneracy(
     return constant_response, zero_scale, is_saturated, zero_scale_floor
 
 
+def _fd_hessian(
+    opt_x: np.ndarray,
+    _eval: Any,
+    step_scale: float,
+    eval_kwargs: dict[str, Any] | None = None,
+) -> np.ndarray:
+    """Compute symmetrized central finite-difference Hessian of criterion gradient."""
+    m = len(opt_x)
+    H_fd = np.zeros((m, m), dtype=float)
+    step = step_scale * np.maximum(1.0, np.abs(opt_x))
+    kw = {"compute_grad": True} if eval_kwargs is None else {"compute_grad": True, **eval_kwargs}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        for i in range(m):
+            xp = opt_x.copy()
+            xm = opt_x.copy()
+            xp[i] += step[i]
+            xm[i] -= step[i]
+            gp = _eval(xp, **kw)[1]
+            gm = _eval(xm, **kw)[1]
+            H_fd[:, i] = (gp - gm) / (2.0 * step[i])
+    return 0.5 * (H_fd + H_fd.T)
+
+
+def _vc_from_hess(
+    hess: np.ndarray,
+    m: int,
+    best_coef: np.ndarray,
+    J_inv: np.ndarray,
+    XtWX: np.ndarray,
+    S_final: np.ndarray,
+    best_sp: list[float],
+    pen: dict[str, Any],
+    Vp: np.ndarray,
+    scale_val: float,
+    edf1_per_coef: np.ndarray,
+    *,
+    use_sqrt_pen: bool = False,
+) -> tuple[np.ndarray, np.ndarray, bool]:
+    """Invert outer Hessian to compute (edf2, Vc, positive_definite)."""
+    d, U = np.linalg.eigh(hess)
+    pos = d > 0.0
+    V_rho = (U[:m, pos] / d[pos]) @ U[:m, pos].T
+    W_mat = U[:m] / np.sqrt(np.where(pos, d, 0.0) + 0.1)
+    J = np.zeros((len(best_coef), m), dtype=float)
+    for k, idx in enumerate(pen["free_indices"]):
+        s0, s1 = pen["pen_bounds"][idx]
+        if s1 <= s0:
+            continue
+        if use_sqrt_pen:
+            sqrt_s = pen["pen_sqrt"][idx]
+            if best_sp[idx] > 0.0 and sqrt_s.shape[0] > 0:
+                J[:, k] = -J_inv[:, s0:s1] @ (
+                    best_sp[idx] * (sqrt_s.T @ (sqrt_s @ best_coef[s0:s1]))
+                )
+        else:
+            u_k = best_sp[idx] * (pen["pen_sub"][idx] @ best_coef[s0:s1])
+            J[:, k] = -J_inv[:, s0:s1] @ u_k
+    edf2, Vc = _assemble_vc_and_edf2(
+        XtWX, S_final, J, V_rho, W_mat, best_sp, pen, Vp, scale_val
+    )
+    if np.all(np.isfinite(edf2)) and edf2.sum() > edf1_per_coef.sum():
+        edf2 = edf1_per_coef
+    return edf2, Vc, bool(np.all(d > 0.0))
+
+
+def _laplace_outer_inference(
+    opt_x: np.ndarray | None,
+    coef: np.ndarray,
+    H_inv: np.ndarray,
+    H_N_inv: np.ndarray,
+    XtWX: np.ndarray,
+    S_final: np.ndarray,
+    best_sp: list[float],
+    pen: dict[str, Any],
+    edf1_per_coef: np.ndarray,
+    _eval: Any,
+    optimizer_info: dict[str, Any],
+    scale_val: float = 1.0,
+    *,
+    phi_hat: float | None = None,
+    Dp_final: float | None = None,
+    y: np.ndarray | None = None,
+    w: np.ndarray | None = None,
+    family: Any | None = None,
+    gamma: float = 1.0,
+) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Compute edf2, Vc, and outer Hessian via central FD of the Laplace gradient.
+
+    When ``phi_hat`` is supplied (estimated scale), ``H_rho`` is differentiated at
+    fixed ``phi = phi_hat`` and augmented with the analytic ``(rho, log phi)``
+    cross-derivative and log-scale curvature matching ``mgcv:::gam.fit3``.
+    """
+    free = pen["free_indices"]
+    bounds = pen["pen_bounds"]
+    pen_sqrt = pen["pen_sqrt"]
+    m = len(free)
+
+    scale_block: tuple[np.ndarray, float] | None = None
+    if phi_hat is not None and Dp_final is not None and y is not None and w is not None and family is not None:
+        phi_safe = max(float(phi_hat), np.finfo(float).tiny)
+        _, ls1, ls2 = family.ls_sat_and_derivs(y, w, scale=phi_safe)
+        b_vec = np.zeros(m, dtype=float)
+        for k, idx in enumerate(free):
+            s0, s1 = bounds[idx]
+            sqrt_s = pen_sqrt[idx]
+            if s1 > s0 and best_sp[idx] > 0.0 and sqrt_s.shape[0] > 0:
+                s_b = sqrt_s @ coef[s0:s1]
+                b_vec[k] = -best_sp[idx] * float(np.sum(s_b**2)) / (2.0 * phi_safe * gamma)
+        c_val = float((Dp_final / (2.0 * phi_safe) - (phi_safe**2) * ls2 - phi_safe * ls1) / gamma)
+        scale_block = (b_vec, c_val)
+
+    if m == 0:
+        if scale_block is not None:
+            h_sc = np.array([[scale_block[1]]], dtype=float)
+            if np.all(np.isfinite(h_sc)):
+                optimizer_info["hess"] = h_sc
+                optimizer_info["hessian_positive_definite"] = bool(scale_block[1] > 0.0)
+        return None, None
+
+    if opt_x is None:
+        raise ValueError("opt_x is required when free smoothing parameters exist.")
+    eval_kwargs = {"phi_fixed": float(phi_hat)} if phi_hat is not None else None
+    hess_rho = _fd_hessian(opt_x, _eval, 1e-4, eval_kwargs=eval_kwargs)
+    if scale_block is not None:
+        b_vec, c_val = scale_block
+        hess = np.block([[hess_rho, b_vec[:, None]], [b_vec[None, :], np.array([[c_val]])]])
+    else:
+        hess = hess_rho
+    if not np.all(np.isfinite(hess)):
+        return None, None
+
+    optimizer_info["hess"] = hess.copy()
+    edf2, Vc, is_pd = _vc_from_hess(
+        hess, m, coef, H_N_inv, XtWX, S_final, best_sp, pen,
+        scale_val * H_inv, scale_val, edf1_per_coef, use_sqrt_pen=True,
+    )
+    optimizer_info["hessian_positive_definite"] = is_pd
+    if not np.all(np.isfinite(Vc)):
+        return None, None
+    if not np.all(np.isfinite(edf2)):
+        return None, Vc
+    return edf2, Vc
+
+
 def _compute_outer_inference(
     *,
     method: str,
@@ -331,22 +502,6 @@ def _compute_outer_inference(
     edf2_per_coef = None
     vc_cov = None
     hess_aug = None
-    def _fd_hessian(step_scale: float) -> np.ndarray:
-        assert opt_x is not None
-        m = len(free_indices)
-        H_fd = np.zeros((m, m), dtype=float)
-        step = step_scale * np.maximum(1.0, np.abs(opt_x))
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            for i in range(m):
-                xp = opt_x.copy()
-                xm = opt_x.copy()
-                xp[i] += step[i]
-                xm[i] -= step[i]
-                gp = _eval(xp, compute_grad=True)[1]
-                gm = _eval(xm, compute_grad=True)[1]
-                H_fd[:, i] = (gp - gm) / (2.0 * step[i])
-        return 0.5 * (H_fd + H_fd.T)
 
     if (
         method in ("REML", "ML")
@@ -388,24 +543,13 @@ def _compute_outer_inference(
     ):
         # Match mgcv for P-REML/P-ML: outer Hessian is (m, m) over log(sp) only.
         try:
-            m = len(free_indices)
-            H_rho = _fd_hessian(1e-4)
+            H_rho = _fd_hessian(opt_x, _eval, 1e-4)
             if not np.all(np.isfinite(H_rho)):
                 raise np.linalg.LinAlgError("Non-finite P-REML/P-ML Hessian.")
-            d, U = np.linalg.eigh(H_rho)
-            pos = d > 0.0
-            V_rho = (U[:, pos] / d[pos]) @ U[:, pos].T
-            W = U / np.sqrt(np.where(pos, d, 0.0) + 0.1)
-            J = np.zeros((len(best_coef), m), dtype=float)
-            for k, idx in enumerate(free_indices):
-                s0, s1 = pen["pen_bounds"][idx]
-                u_k = best_sp[idx] * (pen["pen_sub"][idx] @ best_coef[s0:s1])
-                J[:, k] = -best_H_inv[:, s0:s1] @ u_k
-            edf2_per_coef, vc_cov = _assemble_vc_and_edf2(
-                RtR, S_final, J, V_rho, W, best_sp, pen, Vp, scale_val
+            edf2_per_coef, vc_cov, _ = _vc_from_hess(
+                H_rho, len(free_indices), best_coef, best_H_inv, RtR, S_final,
+                best_sp, pen, Vp, scale_val, edf1_per_coef,
             )
-            if edf2_per_coef.sum() > edf1_per_coef.sum():
-                edf2_per_coef = edf1_per_coef
             hess_aug = H_rho
         except (linalg.LinAlgError, ValueError):
             edf2_per_coef = None
@@ -440,7 +584,7 @@ def _compute_outer_inference(
         and not zero_scale
         and method not in ("REML", "ML", "P-REML", "P-ML")
     ):
-        hess = _fd_hessian(1e-5)
+        hess = _fd_hessian(opt_x, _eval, 1e-5)
         if np.all(np.isfinite(hess)):
             optimizer_info["hessian_positive_definite"] = bool(
                 np.all(np.linalg.eigvalsh(hess) > 0.0)

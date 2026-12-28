@@ -18,32 +18,52 @@ from ._prediction import (
     partial_dependence_model,
     posterior_samples_model,
     predict_aligned,
-    predict_terms,
-    select_term_indices,
     simulate_model,
     simultaneous_intervals_model,
 )
 from ._summary import build_summary_dict as _build_summary_dict_fn
 from ._validation import (
-    _expand_per_axis as _expand_per_axis,
-)
-from ._validation import (
+    _check_univariate_x,
     _extract_table_columns,
     _replace_na_sentinels,
     _validate_scale,
 )
 from ._validation import (
-    _require_nonneg_float as _require_nonneg_float,
-)
-from ._validation import (
     _validate_weights as _validate_weights,
-)
-from ._validation import (
-    _validate_xyw as _validate_xyw,
 )
 from ._validation import (
     _validate_y as _validate_y,
 )
+
+
+def _normalize_predict_kwargs(
+    kwargs: dict[str, Any],
+    *,
+    se_with_mean: bool = False,
+    na_action: str = "pass",
+    iterms_type: int | None = None,
+    caller: str = "predict",
+) -> tuple[bool, str, int | None]:
+    """Normalize R-style predict aliases and validate unexpected keyword args."""
+    if "seWithMean" in kwargs:
+        se_with_mean = bool(kwargs.pop("seWithMean"))
+    if "na.action" in kwargs:
+        na_action = kwargs.pop("na.action")
+    if "iterms.type" in kwargs:
+        if iterms_type is not None:
+            raise ValueError(
+                "Specify only one of 'iterms_type' or 'iterms.type', not both."
+            )
+        iterms_type = kwargs.pop("iterms.type")
+    if iterms_type is not None and (
+        isinstance(iterms_type, bool) or iterms_type not in (1, 2)
+    ):
+        raise ValueError("iterms_type must be None, 1, or 2.")
+    if kwargs:
+        raise TypeError(
+            f"{caller}() got unexpected keyword argument(s): {', '.join(kwargs)}"
+        )
+    return se_with_mean, na_action, iterms_type
 
 
 class _GAMBase:
@@ -136,7 +156,7 @@ class _GAMBase:
                 f"Invalid parameter(s) {invalid} for estimator {type(self).__name__}. "
                 "Check the list of available parameters with get_params()."
             )
-        prev_dict = copy.deepcopy(self.__dict__)
+        prev_dict = dict(self.__dict__)
         merged = dict(init_params)
         merged.update(params)
         for a, b in (("n_splines", "k"), ("lam", "sp")):
@@ -282,17 +302,7 @@ class _GAMBase:
             if type == "response":
                 return y - mu
             if type == "working":
-                if self._training_x is not None:
-                    eta = np.asarray(
-                        self._predict_aligned(
-                            self._training_x,
-                            type="link",
-                            offset=self._training_explicit_offset,
-                        ),
-                        dtype=float,
-                    )
-                else:
-                    eta = family.link.link(family.clip_mu(mu))
+                eta = self._training_eta(mu=mu)
                 with np.errstate(divide="ignore", invalid="ignore"):
                     res = (y - mu) / family.link.dmu_deta(eta)
                 return np.where(w > 0.0, res, np.nan)
@@ -363,17 +373,7 @@ class _GAMBase:
                     and not family.is_gaussian_identity
                     and family.link.name != family.canonical_link
                 ):
-                    if self._training_x is not None:
-                        eta = np.asarray(
-                            self._predict_aligned(
-                                self._training_x,
-                                type="link",
-                                offset=self._training_explicit_offset,
-                            ),
-                            dtype=float,
-                        )
-                    else:
-                        eta = family.link.link(family.clip_mu(mu))
+                    eta = self._training_eta(X=X, mu=mu)
                     mu_c = family.clip_mu(mu)
                     v = (
                         family.link.dmu_deta(eta)
@@ -451,7 +451,7 @@ class _GAMBase:
                 )
             return cast(
                 np.ndarray,
-                self._predict_aligned(self._training_x, type="lpmatrix", **kwargs),
+                self.predict(self._training_x, type="lpmatrix", **kwargs),
             )
         return cast(np.ndarray, self.predict(x, type="lpmatrix", **kwargs))
 
@@ -658,9 +658,33 @@ class _GAMBase:
             **{name: copy.deepcopy(getattr(self, name)) for name in present},
         }
 
+    def _training_eta(
+        self, X: np.ndarray | None = None, mu: np.ndarray | None = None
+    ) -> np.ndarray:
+        """Compute training linear predictor using the stored training matrix."""
+        if self._training_x is not None:
+            X_mat = (
+                self._build_training_model_matrix()
+                if X is None
+                else np.asarray(X, dtype=float)
+            )
+            coef, _ = self._fitted_state()
+            off = self._evaluate_offset(
+                self._training_x, self._training_explicit_offset
+            )
+            return np.asarray(X_mat @ coef + off, dtype=float)
+        family = getattr(self, "_fam", None)
+        mu_arr = self.fitted() if mu is None else mu
+        if family is not None and not family.is_gaussian_identity:
+            return np.asarray(family.link.link(family.clip_mu(mu_arr)), dtype=float)
+        return np.asarray(mu_arr, dtype=float)
+
     def _restore_fit_state(self, state: dict[str, Any]) -> None:
         present = set(state["_present"])
         for name in self._FIT_STATE_ATTRS:
+            prop = getattr(type(self), name, None)
+            if isinstance(prop, property) and prop.fset is None:
+                continue
             if name in present:
                 setattr(self, name, state[name])
             elif hasattr(self, name):
@@ -864,36 +888,6 @@ class _GAMBase:
         feats = getattr(term, "features", [])
         return f"{kind}({','.join(self._col_name(f) for f in feats)}{by_str})"
 
-    def _select_term_indices(
-        self, selection: Any, labels: list[str], *, exclude: bool = False
-    ) -> list[int]:
-        return select_term_indices(selection, labels, exclude=exclude)
-
-    def _predict_terms(
-        self,
-        x_arr: np.ndarray,
-        type: str,
-        se_fit: bool,
-        labels_all: list[str],
-        excluded_idx: set[int],
-        terms: Any | None,
-        cov: np.ndarray | None,
-        se_with_mean: bool,
-        iterms_type: int | None,
-    ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
-        return predict_terms(
-            self,
-            x_arr,
-            type,
-            se_fit,
-            labels_all,
-            excluded_idx,
-            terms,
-            cov,
-            se_with_mean,
-            iterms_type,
-        )
-
     def predict(
         self,
         x: ArrayLike,
@@ -1013,24 +1007,13 @@ class _GAMBase:
         >>> ses.shape
         (2,)
         """
-        if "seWithMean" in kwargs:
-            se_with_mean = bool(kwargs.pop("seWithMean"))
-        if "na.action" in kwargs:
-            na_action = kwargs.pop("na.action")
-        if "iterms.type" in kwargs:
-            if iterms_type is not None:
-                raise ValueError(
-                    "Specify only one of 'iterms_type' or 'iterms.type', not both."
-                )
-            iterms_type = kwargs.pop("iterms.type")
-        if iterms_type is not None and (
-            isinstance(iterms_type, bool) or iterms_type not in (1, 2)
-        ):
-            raise ValueError("iterms_type must be None, 1, or 2.")
-        if kwargs:
-            raise TypeError(
-                f"predict() got unexpected keyword argument(s): {', '.join(kwargs)}"
-            )
+        se_with_mean, na_action, iterms_type = _normalize_predict_kwargs(
+            kwargs,
+            se_with_mean=se_with_mean,
+            na_action=na_action,
+            iterms_type=iterms_type,
+            caller="predict",
+        )
         self._check_fitted()
         x_arr = self._reshape_x(x)
         return self._predict_aligned(
@@ -1221,7 +1204,7 @@ class _GAMBase:
         >>> bool(ci[0, 0] < ci[0, 1])
         True
         """
-        return self._compute_intervals(x, width, prediction=False, offset=offset)
+        return compute_intervals(self, x, width, False, offset=offset)
 
     def prediction_intervals(
         self,
@@ -1277,16 +1260,7 @@ class _GAMBase:
         >>> bool((pi[0, 1] - pi[0, 0]) > (ci[0, 1] - ci[0, 0]))
         True
         """
-        return self._compute_intervals(x, width, prediction=True, offset=offset)
-
-    def _compute_intervals(
-        self,
-        x: ArrayLike,
-        width: float,
-        prediction: bool,
-        offset: ArrayLike | None = None,
-    ) -> np.ndarray:
-        return compute_intervals(self, x, width, prediction, offset=offset)
+        return compute_intervals(self, x, width, True, offset=offset)
 
     def posterior_samples(
         self,
@@ -1426,7 +1400,7 @@ class _GAMBase:
                 )
             scale_arg = None if scale_estimated else float(st["scale"])
             return float(family.loglik(y, mu, w, scale=scale_arg, trials=trials))
-        n = st["n_samples"]
+        n = self.nobs()
         rss = st["rss"]
         s = st["scale"]
         log_w = st.get("log_weights_sum", 0.0)
@@ -1434,7 +1408,7 @@ class _GAMBase:
             # mgcv known-scale Gaussian logLik/AIC uses dev1 = scale * sum(w)
             # (constant in residuals) rather than the residual deviance.
             w = (
-                np.ones(int(n), dtype=float)
+                np.ones(int(st["n_samples"]), dtype=float)
                 if self._training_weights is None
                 else np.asarray(self._training_weights, dtype=float)
             )
@@ -1506,8 +1480,8 @@ class _GAMBase:
         bic_score : float
             BIC score (lower values indicate a preferred model).
         """
-        _, st = self._fitted_state()
-        n = st["n_samples"]
+        self._check_fitted()
+        n = self.nobs()
         return float(-2.0 * self.loglikelihood() + np.log(n) * self._ll_df())
 
     def deviance_explained(self) -> float:
@@ -1667,3 +1641,67 @@ class _GAMBase:
         return compare_anova(
             self, *others, test=test, dispersion=dispersion, freq=freq
         )
+
+
+def _init_fixed_family_lingam(
+    cls_name: str,
+    expected_family: str,
+    accepted: tuple[str, ...],
+    family_pos: int,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """Validate and inject a fixed family for univariate LinGAM subclasses."""
+    if len(args) > family_pos:
+        if "family" in kwargs:
+            raise TypeError(
+                f"{cls_name}.__init__() got multiple values for argument 'family'"
+            )
+        if args[family_pos] not in accepted:
+            raise ValueError(f"{cls_name} requires family='{expected_family}'")
+        return args, kwargs
+    if "family" in kwargs and kwargs["family"] not in accepted:
+        raise ValueError(f"{cls_name} requires family='{expected_family}'")
+    return args, {**kwargs, "family": expected_family}
+
+
+class _UnivariateGuardMixin:
+    """Reject multi-column inputs on univariate LinGAM prediction/simulation methods."""
+
+    def predict(
+        self,
+        x: ArrayLike,
+        type: str = "response",
+        se_fit: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        _check_univariate_x(x)
+        return super().predict(x, type=type, se_fit=se_fit, **kwargs)  # type: ignore[misc]
+
+    def predict_proba(
+        self,
+        x: ArrayLike,
+        *,
+        offset: ArrayLike | None = None,
+        na_action: str = "pass",
+    ) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().predict_proba(x, offset=offset, na_action=na_action)  # type: ignore[misc]
+
+    def posterior_samples(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().posterior_samples(x, *args, **kwargs)  # type: ignore[misc]
+
+    def simultaneous_intervals(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().simultaneous_intervals(x, *args, **kwargs)  # type: ignore[misc]
+
+    def simulate(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
+        _check_univariate_x(x)
+        return super().simulate(x, *args, **kwargs)  # type: ignore[misc]
+
+    def partial_dependence(
+        self, term_idx: int, x: ArrayLike, se_fit: bool = False
+    ) -> Any:
+        _check_univariate_x(x)
+        return super().partial_dependence(term_idx, x, se_fit=se_fit)  # type: ignore[misc]

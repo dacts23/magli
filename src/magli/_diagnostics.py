@@ -11,7 +11,90 @@ from scipy import stats
 from scipy.linalg import solve_triangular
 from scipy.spatial import cKDTree
 
-from ._validation import _require_int, _validate_scale, _validate_weights, _validate_y
+from ._terms import _is_smooth_term
+from ._validation import (
+    _require_int,
+    _validate_scale,
+    _validate_weights,
+    _validate_xyw,
+    _validate_y,
+)
+
+
+def _diagnostic_residuals(
+    model: Any,
+    x: ArrayLike,
+    y: ArrayLike,
+    weights: ArrayLike | None = None,
+    offset: ArrayLike | None = None,
+    *,
+    validate_x: bool = False,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    np.ndarray | None,
+    np.ndarray | None,
+    np.ndarray,
+    np.ndarray,
+    np.ndarray,
+]:
+    """Validate (x, y, weights, offset) and compute linear predictor, fitted mean, and deviance residuals."""
+    family = getattr(model, "_fam", None)
+    allow_2col = family is not None and family.supports_2col_binomial
+    x_in = model._reshape_x(x)
+    if validate_x:
+        x_arr, y_arr, _ = _validate_xyw(x_in, y, allow_2col=allow_2col)
+    else:
+        x_arr = x_in
+        y_arr = _validate_y(y, allow_2col=allow_2col)
+        if len(x_arr) != len(y_arr):
+            raise ValueError(
+                f"x length ({len(x_arr)}) must match y length ({len(y_arr)})."
+            )
+    if family is not None and allow_2col and y_arr.ndim == 2:
+        if weights is not None:
+            w_in = _validate_weights(weights, len(y_arr))
+            y_arr, w_arr = family.normalize_y_weights(y_arr, w_in)
+        else:
+            y_arr, trials_w = family.normalize_y_weights(y_arr, None)
+            tr_w = getattr(model, "_training_weights", None)
+            tr_t = getattr(model, "_training_binom_trials", None)
+            if (
+                tr_w is not None
+                and tr_t is not None
+                and len(tr_w) == len(y_arr)
+                and len(tr_t) == len(y_arr)
+                and np.allclose(tr_t, trials_w)
+            ):
+                w_arr = np.asarray(tr_w, dtype=float)
+            else:
+                w_arr = trials_w
+        _, off_arr = model._resolve_weights_and_offset(len(y_arr), None, offset)
+    else:
+        w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
+        if family is not None and not family.is_gaussian_identity:
+            w_dom = np.ones_like(y_arr) if w_arr is None else w_arr
+            y_arr = family.validate_y(y_arr, w_dom)
+    if family is not None and not family.is_gaussian_identity:
+        lin_pred = np.asarray(
+            model._predict_aligned(x_arr, type="link", offset=off_arr), dtype=float
+        )
+        mu_fit = np.asarray(family.link.link_inv(lin_pred), dtype=float)
+        w_eff = np.ones_like(y_arr) if w_arr is None else w_arr
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rsd = np.where(
+                w_eff > 0.0,
+                np.sign(y_arr - mu_fit)
+                * np.sqrt(family.deviance_resids(y_arr, mu_fit, w_eff)),
+                0.0,
+            )
+    else:
+        mu_fit = np.asarray(model._predict_aligned(x_arr, offset=off_arr), dtype=float)
+        lin_pred = mu_fit
+        rsd = y_arr - mu_fit
+        if w_arr is not None:
+            rsd = np.sqrt(w_arr) * rsd
+    return x_arr, y_arr, w_arr, off_arr, lin_pred, mu_fit, rsd
 
 
 def _term_contribution_without_by(
@@ -119,44 +202,9 @@ def check_basis_dim(
     n_rep = _require_int(n_rep, "n_rep")
     if subsample < 1 or n_rep < 1:
         raise ValueError("subsample and n_rep must be >= 1.")
-    x_arr = model._reshape_x(x)
-    family = getattr(model, "_fam", None)
-    allow_2col = family is not None and family.supports_2col_binomial
-    y_arr = _validate_y(y, allow_2col=allow_2col)
-    if len(x_arr) != len(y_arr):
-        raise ValueError(f"x length ({len(x_arr)}) must match y length ({len(y_arr)}).")
-
-    if family is not None and allow_2col and y_arr.ndim == 2:
-        if weights is not None:
-            w_in = _validate_weights(weights, len(y_arr))
-            y_arr, w_arr = family.normalize_y_weights(y_arr, w_in)
-        else:
-            y_arr, trials_w = family.normalize_y_weights(y_arr, None)
-            tr_w = getattr(model, "_training_weights", None)
-            tr_t = getattr(model, "_training_binom_trials", None)
-            if (
-                tr_w is not None
-                and tr_t is not None
-                and len(tr_w) == len(y_arr)
-                and len(tr_t) == len(y_arr)
-                and np.allclose(tr_t, trials_w)
-            ):
-                w_arr = np.asarray(tr_w, dtype=float)
-            else:
-                w_arr = trials_w
-        _, off_arr = model._resolve_weights_and_offset(len(y_arr), None, offset)
-    else:
-        w_arr, off_arr = model._resolve_weights_and_offset(len(y_arr), weights, offset)
-    mu_fit = model._predict_aligned(x_arr, offset=off_arr)
-    if family is not None and not family.is_gaussian_identity:
-        w_eff = np.ones_like(y_arr) if w_arr is None else w_arr
-        rsd = np.sign(y_arr - mu_fit) * np.sqrt(
-            family.deviance_resids(y_arr, mu_fit, w_eff)
-        )
-    else:
-        rsd = y_arr - mu_fit
-        if w_arr is not None:
-            rsd = np.sqrt(w_arr) * rsd
+    x_arr, y_arr, w_arr, off_arr, _, _, rsd = _diagnostic_residuals(
+        model, x, y, weights=weights, offset=offset
+    )
     if not np.all(np.isfinite(rsd)):
         raise ValueError("Input data contains NaN or infinity.")
     rng = np.random.default_rng(seed)
@@ -183,8 +231,7 @@ def check_basis_dim(
 
     rows: list[dict[str, Any]] = []
     for i, t in enumerate(model._terms):
-        tname = type(t).__name__
-        if "SplineTerm" not in tname and "TensorTerm" not in tname:
+        if not _is_smooth_term(t):
             continue
         feats = (
             [t._fs_cont_idx]
@@ -207,6 +254,9 @@ def check_basis_dim(
                 cols = np.column_stack(
                     [np.asarray(x_sub[:, f], dtype=float) for f in feats]
                 )
+            except (ValueError, TypeError):
+                cols = None
+            if cols is not None:
                 if len(feats) == 1:
                     rsd_ord = rsd_sub[np.argsort(cols[:, 0], kind="mergesort")]
                     v_obs = float(np.mean(np.diff(rsd_ord) ** 2) / 2.0)
@@ -253,8 +303,6 @@ def check_basis_dim(
                 if np.isfinite(v_obs) and np.isfinite(ms_rsd) and ms_rsd > 0.0:
                     p_val = float(np.mean(ve < v_obs))
                     k_index = v_obs / ms_rsd
-            except (ValueError, TypeError):
-                pass
 
         rows.append(
             {
@@ -269,7 +317,10 @@ def check_basis_dim(
     stats = getattr(model, "statistics_", {}) or {}
     method = stats.get("method")
     if method is None:
-        method = "REML" if getattr(model, "_scale_is_var", False) else "GCV"
+        if getattr(model, "_scale_is_var", False):
+            method = "REML"
+        else:
+            method = "UBRE" if "UBRE" in stats else "GCV"
     opt = stats.get("optimizer") or {}
     diag_lines, rank = _format_optimizer_diag(
         stats, len(model.coef_), method, bool(getattr(model, "_scale_is_var", False))
@@ -380,10 +431,7 @@ def concurvity(model: Any, full: bool = True) -> Any:
         blocks.append(Xfull[:, -1:])
         coef_blocks.append(coef[-1:])
         col = 1
-    smooth_flags = []
-    for term in model._terms:
-        tname = term.__class__.__name__
-        smooth_flags.append("SplineTerm" in tname or "TensorTerm" in tname)
+    smooth_flags = [_is_smooth_term(term) for term in model._terms]
     for j, _term in enumerate(model._terms):
         if smooth_flags[j]:
             continue
@@ -447,15 +495,6 @@ def concurvity(model: Any, full: bool = True) -> Any:
     }
 
 
-def _single_model_anova_result(
-    model: Any, freq: bool = False, dispersion: float | None = None
-) -> dict[str, Any]:
-    """Structured mgcv-like single-model anova/summary tables."""
-    data = model.summary_dict(freq=freq, dispersion=dispersion)
-    data["res_df"] = data["residual_df"]
-    return data
-
-
 def compare_anova(
     model: Any,
     *others: Any,
@@ -463,14 +502,16 @@ def compare_anova(
     dispersion: float | None = None,
     freq: bool = False,
 ) -> dict[str, Any]:
-    """Compare nested Gaussian GAM fits via residual deviance and F/chi-square tests."""
+    """Compare nested GAM fits via residual deviance and F/chi-square tests."""
     model._check_fitted()
     if not others:
         if test is not None:
             import warnings
 
             warnings.warn("test argument ignored", UserWarning, stacklevel=2)
-        return _single_model_anova_result(model, freq=freq, dispersion=dispersion)
+        data = model.summary_dict(freq=freq, dispersion=dispersion)
+        data["res_df"] = data["residual_df"]
+        return data
 
     if test is not None and test not in ("F", "Chisq", "LRT"):
         raise ValueError(
@@ -481,6 +522,7 @@ def compare_anova(
 
     models: tuple[Any, ...] = (model, *others)
     n_samples_set = set()
+    family_keys: set[tuple[str, str]] = set()
     res_dfs: list[float] = []
     res_devs: list[float] = []
     responses = []
@@ -490,6 +532,10 @@ def compare_anova(
         st = m.statistics_
         n = int(st["n_samples"])
         n_samples_set.add(n)
+        fam_m = getattr(m, "_fam", None)
+        family_keys.add(
+            (fam_m.name, fam_m.link.name) if fam_m is not None else ("gaussian", "identity")
+        )
         edf1 = float(st.get("edof1", st["edof"]))
         dfc = float(st.get("edof_aic", st["edof"])) - float(st["edof"])
         res_dfs.append(float(n - edf1 - dfc))
@@ -502,6 +548,8 @@ def compare_anova(
             weights_list.append(np.asarray(w_m, dtype=float))
     if len(n_samples_set) != 1:
         raise ValueError("All models passed to anova() must be fitted on the same number of observations.")
+    if len(family_keys) != 1:
+        raise ValueError("All models passed to anova() must share the same family and link.")
     if all(y is not None for y in responses):
         y0 = np.asarray(responses[0], dtype=float)
         for y_other in responses[1:]:
@@ -546,18 +594,20 @@ def compare_anova(
         f_i = float("nan")
         chi_i = float("nan")
         p_i = float("nan")
-        if dev_i >= 0.0 and df_i > 0.0:
+        if df_i != 0.0 and dev_i * df_i >= 0.0:
+            abs_df = abs(df_i)
+            abs_dev = abs(dev_i)
             if test_eff == "F":
                 disp_i = dispersion if dispersion is not None else default_disp
                 if disp_i > 0.0 and disp_df > 0.0:
-                    f_i = float((dev_i / df_i) / disp_i)
+                    f_i = float((abs_dev / abs_df) / disp_i)
                     if f_i >= 0.0:
-                        p_i = float(stats.f.sf(f_i, df_i, disp_df))
+                        p_i = float(stats.f.sf(f_i, abs_df, disp_df))
                     else:
                         f_i = float("nan")
             elif chi_scale > 0.0:
-                chi_i = float(dev_i / chi_scale)
-                p_i = float(stats.chi2.sf(chi_i, df_i))
+                chi_i = float(abs_dev / chi_scale)
+                p_i = float(stats.chi2.sf(chi_i, abs_df))
         dfs.append(df_i)
         devs.append(dev_i)
         f_stats.append(f_i)

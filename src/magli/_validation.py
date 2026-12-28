@@ -179,6 +179,8 @@ def _is_missing_scalar(v: Any) -> bool:
 def _missing_mask(values: np.ndarray) -> np.ndarray:
     """Boolean mask for None/NA/NaN/inf values in numeric or object arrays."""
     arr = np.asarray(values)
+    if arr.dtype.kind in ("i", "u", "b", "U", "S"):
+        return np.zeros(arr.shape, dtype=bool)
     if arr.dtype.kind in ("f", "c"):
         return ~np.isfinite(arr)
     return np.array([_is_missing_scalar(v) for v in arr], dtype=bool)
@@ -189,7 +191,7 @@ def _is_factor_column(col: np.ndarray, *, table_is_cat: bool = False) -> bool:
     if table_is_cat:
         return True
     arr = np.asarray(col)
-    if arr.dtype.kind in ("b", "U", "S"):
+    if arr.dtype.kind in ("b", "U", "S", "T"):
         return True
     if arr.dtype == object:
         for v in arr:
@@ -208,12 +210,24 @@ def _detect_table_cat_cols(x: Any, col_names: list[Any] | None = None) -> set[in
         return set()
     names = col_names if col_names is not None else list(x.columns)
     dtypes = x.dtypes
+    has_iloc = hasattr(dtypes, "iloc")
     cats: set[int] = set()
     for idx, name in enumerate(names):
-        if name in dtypes:
+        if has_iloc and col_names is None:
+            dt = dtypes.iloc[idx]
+        elif name in dtypes:
             dt = dtypes[name]
-            if hasattr(dt, "categories") or getattr(dt, "kind", None) in ("b", "U", "S"):
-                cats.add(idx)
+            if hasattr(dt, "iloc"):
+                dt = dt.iloc[0]
+        else:
+            continue
+        if (
+            hasattr(dt, "categories")
+            or getattr(dt, "kind", None) in ("b", "U", "S", "T")
+            or getattr(dt, "name", "") in ("string", "str", "boolean")
+            or type(dt).__name__ in ("StringDtype", "BooleanDtype")
+        ):
+            cats.add(idx)
     return cats
 
 
@@ -246,12 +260,11 @@ def _validate_scale(scale: Any) -> float | None:
     """Validate optional known residual variance scale."""
     if scale is None:
         return None
-    if isinstance(scale, bool):
+    if isinstance(
+        scale, (bool, np.bool_, complex, np.complexfloating)
+    ) or not isinstance(scale, (int, float, np.number)):
         raise ValueError("scale must be finite and positive when supplied.")
-    try:
-        scale_val = float(scale)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("scale must be finite and positive when supplied.") from exc
+    scale_val = float(scale)
     if not np.isfinite(scale_val) or scale_val <= 0.0:
         raise ValueError("scale must be finite and positive when supplied.")
     return scale_val
@@ -397,6 +410,12 @@ def _validate_xyw(
     else:
         for col_idx in range(x_arr.shape[1]):
             col = x_arr[:, col_idx]
+            if col.dtype.kind in ("U", "S", "T"):
+                continue
+            if col.dtype.kind in ("M", "m"):
+                if np.any(np.isnat(col)):
+                    raise ValueError("Input data contains NaN or infinity.")
+                continue
             try:
                 col_float = np.asarray(col, dtype=float)
             except (ValueError, TypeError):

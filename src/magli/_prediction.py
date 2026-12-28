@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
 
+from ._terms import _is_smooth_term
 from ._validation import (
     _extract_table_columns,
     _missing_mask,
@@ -46,7 +47,14 @@ def select_term_indices(
     """Resolve term labels or 0-based indices from a terms/exclude selection."""
     if selection is None:
         return []
-    items = list(selection) if isinstance(selection, (list, tuple, set)) else [selection]
+    items = (
+        list(selection)
+        if (
+            isinstance(selection, (list, tuple, set))
+            or (isinstance(selection, np.ndarray) and selection.ndim > 0)
+        )
+        else [selection]
+    )
     chosen: list[int] = []
     invalid = not exclude and not items
     for item in items:
@@ -94,8 +102,7 @@ def predict_terms(
     param_idx: list[int] = []
     smooth_idx: list[int] = []
     for j, term in enumerate(model._terms):
-        tname = term.__class__.__name__
-        if "SplineTerm" in tname or "TensorTerm" in tname:
+        if _is_smooth_term(term):
             smooth_idx.append(j)
         else:
             param_idx.append(j)
@@ -123,16 +130,21 @@ def predict_terms(
             for j in order
         )
     ):
-        X_train = model._build_training_model_matrix()
-        cmX = (
-            np.mean(X_train, axis=0)
-            if X_train.shape[0] > 0
-            else np.zeros(len(coef), dtype=float)
-        )
+        st_cache = model.statistics_
+        cmX_base = st_cache.get("_cmX") if isinstance(st_cache, dict) else None
+        if cmX_base is None:
+            X_train = model._build_training_model_matrix()
+            cmX_base = (
+                np.mean(X_train, axis=0)
+                if X_train.shape[0] > 0
+                else np.zeros(len(coef), dtype=float)
+            )
+            if isinstance(st_cache, dict):
+                st_cache["_cmX"] = cmX_base
+        cmX = np.array(cmX_base, dtype=float, copy=True)
         if iterms_type == 2:
             for j_s, t_s in enumerate(model._terms):
-                tn_s = t_s.__class__.__name__
-                if "SplineTerm" in tn_s or "TensorTerm" in tn_s:
+                if _is_smooth_term(t_s):
                     s0_s, s1_s = model._coef_slices[j_s]
                     cmX[s0_s:s1_s] = 0.0
     for col, j in enumerate(order):
@@ -215,15 +227,7 @@ def predict_aligned(
             f"Unknown predict type '{type}'. Choose 'response', 'link', "
             "'terms', 'iterms', or 'lpmatrix'."
         )
-    na_key = "pass" if na_action is None else str(na_action).lower()
-    if na_key not in ("pass", "omit", "exclude"):
-        raise ValueError("na_action must be 'pass', 'omit', or 'exclude'.")
-    row_missing, offset_arr = _row_missing_mask(model, x_arr, offset)
-    if na_key in ("omit", "exclude") and np.any(row_missing):
-        keep = ~row_missing
-        x_arr = x_arr[keep]
-        if offset_arr is not None:
-            offset_arr = offset_arr[keep]
+    x_arr, offset_arr, _, _ = _filter_na_rows(model, x_arr, offset, na_action)
     n = len(x_arr)
 
     labels_all = [model._term_label(t) for t in model._terms]
@@ -235,7 +239,7 @@ def predict_aligned(
             warnings.warn(
                 "Smoothness uncertainty corrected covariance not available",
                 UserWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
         else:
             cov = vc
@@ -399,6 +403,48 @@ def partial_dependence_aligned(
     return contrib
 
 
+def _validate_width(width: Any) -> float:
+    """Validate confidence/prediction interval width in (0, 1)."""
+    if isinstance(width, (bool, np.bool_, complex, np.complexfloating)) or not isinstance(
+        width, (int, float, np.number)
+    ):
+        raise ValueError("width must be strictly between 0 and 1.")
+    width_f = float(width)
+    if not (0.0 < width_f < 1.0):
+        raise ValueError("width must be strictly between 0 and 1.")
+    return width_f
+
+
+def _link_inv_bounds(
+    family: Any, lo_eta: np.ndarray, hi_eta: np.ndarray
+) -> np.ndarray:
+    """Map link-scale [lo, hi] intervals to response scale, handling non-monotonic/pole links."""
+    lo = np.asarray(lo_eta, dtype=float)
+    hi = np.asarray(hi_eta, dtype=float)
+    raw = np.asarray(family.link.link_inv(np.column_stack([lo, hi])), dtype=float)
+    out = np.sort(raw, axis=1)
+    link_name = family.link.name
+    if link_name == "sqrt":
+        cross = (lo < 0.0) & (hi > 0.0)
+        if np.any(cross):
+            out[cross, 0] = 0.0
+            out[cross, 1] = np.maximum(raw[cross, 0], raw[cross, 1])
+    elif link_name == "inverse":
+        cross = (lo <= 0.0) & (hi >= 0.0) & (lo < hi)
+        if family._base_family in ("gamma", "inverse_gaussian"):
+            nonpos = hi <= 0.0
+            if np.any(nonpos):
+                out[nonpos, :] = np.nan
+            pos_cross = cross & (hi > 0.0)
+            if np.any(pos_cross):
+                out[pos_cross, 0] = 1.0 / hi[pos_cross]
+                out[pos_cross, 1] = np.inf
+        elif np.any(cross):
+            out[cross, 0] = -np.inf
+            out[cross, 1] = np.inf
+    return out
+
+
 def compute_intervals(
     model: Any,
     x: ArrayLike,
@@ -408,8 +454,7 @@ def compute_intervals(
 ) -> np.ndarray:
     """Compute pointwise confidence or prediction intervals."""
     _, st = model._fitted_state()
-    if not (0.0 < width < 1.0):
-        raise ValueError("width must be strictly between 0 and 1.")
+    width_f = _validate_width(width)
     family = getattr(model, "_fam", None)
     if family is not None and not family.is_gaussian_identity:
         if prediction:
@@ -417,24 +462,21 @@ def compute_intervals(
                 "prediction intervals are not defined for non-Gaussian families"
             )
         lp, se_fit = model.predict(x, type="link", se_fit=True, offset=offset)
-        alpha = (1.0 - width) / 2.0
+        alpha = (1.0 - width_f) / 2.0
         use_t = (not model._scale_is_var) and bool(st.get("scale_estimated", True))
         if use_t:
             df = max(float(st["n_samples"]) - float(st["edof"]), 1.0)
             q = stats.t(df=df).ppf(1.0 - alpha)
         else:
             q = stats.norm.ppf(1.0 - alpha)
-        bounds = family.link.link_inv(
-            np.column_stack([lp - q * se_fit, lp + q * se_fit])
-        )
-        return np.sort(bounds, axis=1)
+        return _link_inv_bounds(family, lp - q * se_fit, lp + q * se_fit)
     lp, se_fit = model.predict(x, se_fit=True, offset=offset)
     var = se_fit**2
     if prediction:
         s = st["scale"]
         var = var + (s if model._scale_is_var else s**2)
 
-    alpha = (1.0 - width) / 2.0
+    alpha = (1.0 - width_f) / 2.0
     df = max(st["n_samples"] - st["edof"], 1.0)
     # mgcv confidence bands (and known-scale prediction intervals) use normal quantiles
     use_norm = model._scale_is_var and (
@@ -507,18 +549,16 @@ def _validate_trials(
     return arr_int[keep] if keep is not None else arr_int
 
 
-def _eval_lpmatrix_and_eta(
+def _filter_na_rows(
     model: Any,
-    x: ArrayLike,
+    x_arr: np.ndarray,
     offset: ArrayLike | None,
     na_action: str,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, int]:
-    """Build model matrix and link-scale linear predictor once for simulation/bands."""
-    coef, _ = model._fitted_state()
+) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None, int]:
+    """Validate na_action and filter missing rows from covariates and offset."""
     na_key = "pass" if na_action is None else str(na_action).lower()
     if na_key not in ("pass", "omit", "exclude"):
         raise ValueError("na_action must be 'pass', 'omit', or 'exclude'.")
-    x_arr = model._reshape_x(x)
     n_orig = len(x_arr)
     row_missing, offset_arr = _row_missing_mask(model, x_arr, offset)
     keep: np.ndarray | None = None
@@ -527,6 +567,20 @@ def _eval_lpmatrix_and_eta(
         x_arr = x_arr[keep]
         if offset_arr is not None:
             offset_arr = offset_arr[keep]
+    return x_arr, offset_arr, keep, n_orig
+
+
+def _eval_lpmatrix_and_eta(
+    model: Any,
+    x: ArrayLike,
+    offset: ArrayLike | None,
+    na_action: str,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, int]:
+    """Build model matrix and link-scale linear predictor once for simulation/bands."""
+    coef, _ = model._fitted_state()
+    x_arr, offset_arr, keep, n_orig = _filter_na_rows(
+        model, model._reshape_x(x), offset, na_action
+    )
     X = np.asarray(model._build_model_matrix(x_arr), dtype=float)
     formula_offset = (
         model._evaluate_offset(x_arr, allow_nan=True)
@@ -609,13 +663,7 @@ def simultaneous_intervals_model(
 ) -> np.ndarray:
     """Compute Wood (2017) max-t simultaneous confidence bands."""
     model._check_fitted()
-    if isinstance(width, (bool, np.bool_, complex, np.complexfloating)) or not isinstance(
-        width, (int, float, np.number)
-    ):
-        raise ValueError("width must be strictly between 0 and 1.")
-    width_f = float(width)
-    if not (0.0 < width_f < 1.0):
-        raise ValueError("width must be strictly between 0 and 1.")
+    width_f = _validate_width(width)
     n_draws_int = _require_int(n_draws, "n_draws")
     if n_draws_int < 1:
         raise ValueError("n_draws must be >= 1.")
@@ -632,17 +680,22 @@ def simultaneous_intervals_model(
     if np.any(valid):
         rng = np.random.default_rng(seed)
         deltas = _draw_centered_mvnorm(cov, n_draws_int, rng)
-        delta_eta = deltas @ X[valid].T
-        max_t = np.max(np.abs(delta_eta) / se_eta[valid][None, :], axis=1)
+        valid_idx = np.flatnonzero(valid)
+        max_t = np.zeros(n_draws_int, dtype=float)
+        for start in range(0, len(valid_idx), 2048):
+            idx = valid_idx[start : start + 2048]
+            block = np.abs(deltas @ X[idx].T) / se_eta[idx][None, :]
+            np.maximum(max_t, np.max(block, axis=1), out=max_t)
         c_crit = float(np.quantile(max_t, width_f))
     else:
         c_crit = 0.0
 
-    bounds = np.column_stack([eta_hat - c_crit * se_eta, eta_hat + c_crit * se_eta])
+    lo_eta = eta_hat - c_crit * se_eta
+    hi_eta = eta_hat + c_crit * se_eta
     family = getattr(model, "_fam", None)
     if type == "response" and family is not None and not family.is_gaussian_identity:
-        bounds = np.sort(np.asarray(family.link.link_inv(bounds), dtype=float), axis=1)
-    return bounds
+        return _link_inv_bounds(family, lo_eta, hi_eta)
+    return np.column_stack([lo_eta, hi_eta])
 
 
 def simulate_model(

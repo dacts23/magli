@@ -7,6 +7,7 @@ from typing import Any
 import numpy as np
 from scipy import stats
 
+from ._terms import _is_smooth_term
 from ._validation import _validate_scale
 
 
@@ -91,6 +92,15 @@ def _term_rows(
                     "p_value": float("nan"),
                 }
             V = cov_scaled[start:end, start:end]
+            if not (np.all(np.isfinite(V)) and np.all(np.isfinite(b_vec))):
+                return {
+                    "name": name,
+                    "df": float(len(b_vec)),
+                    "f": float("nan"),
+                    "chi_sq": float("nan"),
+                    "stat": float("nan"),
+                    "p_value": float("nan"),
+                }
             if len(b_vec) == 1:
                 var_b = float(V[0, 0])
                 if var_b > 0.0:
@@ -186,7 +196,7 @@ def _term_rows(
             col = model._col_name(t.feature)
             p_rows.append(_param_row(f"l({col})", start))
             p_terms_rows.append(_param_term_row(f"l({col})", i, start, end))
-        elif "SplineTerm" in tname or "TensorTerm" in tname:
+        elif _is_smooth_term(t):
             label = model._term_label(t)
             f_val = float(st["f_stat_per_term"][i])
             ref_val = float(st["ref_df_per_term"][i])
@@ -276,8 +286,7 @@ def _recompute_smooth_tests_for_dispersion(
         stats_all, pvals_all, refs_all = [], [], []
         fallback_ranks = st.get("_term_rank", st["ref_df_per_term"])
         for i, t in enumerate(model._terms):
-            tname = type(t).__name__
-            if "SplineTerm" not in tname and "TensorTerm" not in tname:
+            if not _is_smooth_term(t):
                 stats_all.append(float("nan"))
                 pvals_all.append(float("nan"))
                 refs_all.append(float("nan"))
@@ -285,8 +294,13 @@ def _recompute_smooth_tests_for_dispersion(
             start, end = model._coef_slices[i]
             X_t = term_R[i] if term_R is not None else R_arr[:, start:end]
             rank_in = float(st["ref_df_per_term"][i])
-            if rank_in <= 0.0:
+            if not np.isfinite(rank_in) or rank_in <= 0.0:
                 rank_in = float(fallback_ranks[i])
+            if not np.isfinite(rank_in) or rank_in <= 0.0:
+                stats_all.append(float("nan"))
+                pvals_all.append(float("nan"))
+                refs_all.append(float("nan"))
+                continue
             stat_s, p_s, rank_s = wood_test_stat(
                 np.asarray(model.coef_[start:end], dtype=float),
                 X_t,

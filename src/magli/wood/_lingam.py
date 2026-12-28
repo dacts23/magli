@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import copy
-from typing import Any
 
 import numpy as np
 from numpy.typing import ArrayLike
 
+from .._base import _init_fixed_family_lingam, _UnivariateGuardMixin
 from .._plotting import plot_gamcore_decomposition, plot_lingam_decomposition
 from .._validation import (
     _check_univariate_x,
@@ -24,7 +24,7 @@ from ._gam import GAMCore, _finalize_gridsearch_best
 from ._terms import _default_spline_m_1d, _WoodSplineTerm
 
 
-class LinGAM(GAMCore):
+class LinGAM(_UnivariateGuardMixin, GAMCore):
     r"""Single-term Penalized GAM using Simon Wood's (2011) penalized regression splines.
 
     Fits univariate smooth models :math:`y = \beta_0 + f(x) + \epsilon` with automated
@@ -190,6 +190,7 @@ class LinGAM(GAMCore):
         self._term._user_sp = (
             list(self._term.sp) if self._term.sp is not None else None
         )
+        self._term._penalty_user_sp = None
         self._term_configs[0]["kwargs"]["sp"] = new_val
         if hasattr(self, "_init_params"):
             key = "sp" if self._init_params.get("sp") is not None else "lam"
@@ -278,66 +279,10 @@ class LinGAM(GAMCore):
             Fitted model instance.
         """
         _check_univariate_x(x)
-        w_in = _resolve_weights_arg(weights, sample_weight)
-        fit_cols = list(x.columns) if hasattr(x, "columns") else None
-        x_arr, y_arr, w_arr = _validate_xyw(
-            x, y, w_in, allow_2col=self._fam.supports_2col_binomial
-        )
-        trials = (
-            np.sum(y_arr, axis=1)
-            if (self._fam.supports_2col_binomial and y_arr.ndim == 2)
-            else None
-        )
-        y_arr, w_arr = self._fam.normalize_y_weights(y_arr, w_arr)
-        state = self._snapshot_fit_state()
-        try:
-            self._compile(x_arr)
-            self._set_feature_names_in(fit_cols)
-            self._training_binom_trials = trials
-            self._fit_compiled(x_arr, y_arr, w_arr, offset=offset)
-            self._set_knots_attrs(x_arr)
-        except Exception:
-            self._restore_fit_state(state)
-            raise
+        super().fit(x, y, weights=weights, offset=offset, sample_weight=sample_weight)
+        if self._training_x is not None:
+            self._set_knots_attrs(self._training_x)
         return self
-
-    def predict(
-        self,
-        x: ArrayLike,
-        type: str = "response",
-        se_fit: bool = False,
-        **kwargs,
-    ):
-        _check_univariate_x(x)
-        return super().predict(x, type=type, se_fit=se_fit, **kwargs)
-
-    def predict_proba(
-        self,
-        x: ArrayLike,
-        *,
-        offset: ArrayLike | None = None,
-        na_action: str = "pass",
-    ) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().predict_proba(x, offset=offset, na_action=na_action)
-
-    def posterior_samples(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().posterior_samples(x, *args, **kwargs)
-
-    def simultaneous_intervals(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().simultaneous_intervals(x, *args, **kwargs)
-
-    def simulate(self, x: ArrayLike, *args: Any, **kwargs: Any) -> np.ndarray:
-        _check_univariate_x(x)
-        return super().simulate(x, *args, **kwargs)
-
-    def partial_dependence(
-        self, term_idx: int, x: ArrayLike, se_fit: bool = False
-    ):
-        _check_univariate_x(x)
-        return super().partial_dependence(term_idx, x, se_fit=se_fit)
 
     def gridsearch(  # type: ignore[override]  # univariate LinGAM narrows GAMCore signature
         self,
@@ -396,6 +341,10 @@ class LinGAM(GAMCore):
         offset_vec = self._evaluate_offset(x_arr, offset)
         x_compile = x_arr
         if self.bs == "re":
+            if n_splines is not None:
+                raise ValueError(
+                    "n_splines/k gridsearch is not supported for bs='re'."
+                )
             if lam is None:
                 prev_gamma = self.gamma
                 self.gamma = gamma
@@ -465,8 +414,12 @@ class LinGAM(GAMCore):
                     cand_stats = cand.statistics_
                     if cand_stats is None:
                         raise RuntimeError("Fitted candidate is missing statistics.")
-                    if best_cand is None or cand_stats[crit_key] < best_score:
-                        best_score = cand_stats[crit_key]
+                    cand_score = cand_stats[crit_key]
+                    if best_cand is None or (
+                        np.isfinite(cand_score)
+                        and (not np.isfinite(best_score) or cand_score < best_score)
+                    ):
+                        best_score = cand_score
                         best_cand = cand
                 except (ValueError, np.linalg.LinAlgError) as exc:
                     last_err = exc
@@ -527,6 +480,7 @@ def _clone_lam_candidate(
     cand.__dict__.update(cand_base.__dict__)
     cand._init_params = dict(cand_base._init_params)
     cand._terms = [copy.copy(cand_base._terms[0])]
+    cand._base_terms = list(cand._terms)
     cand._term_configs = [
         {
             **cand_base._term_configs[0],
@@ -542,9 +496,9 @@ class LogisticGAM(LinGAM):
     """Univariate Wood GAM with a binomial response and logit link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] != "binomial":
-            raise ValueError("LogisticGAM requires family='binomial'")
-        kwargs["family"] = "binomial"
+        args, kwargs = _init_fixed_family_lingam(
+            "LogisticGAM", "binomial", ("binomial",), 11, args, kwargs
+        )
         super().__init__(*args, **kwargs)
 
 
@@ -552,9 +506,9 @@ class PoissonGAM(LinGAM):
     """Univariate Wood GAM with a Poisson response and log link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] != "poisson":
-            raise ValueError("PoissonGAM requires family='poisson'")
-        kwargs["family"] = "poisson"
+        args, kwargs = _init_fixed_family_lingam(
+            "PoissonGAM", "poisson", ("poisson",), 11, args, kwargs
+        )
         super().__init__(*args, **kwargs)
 
 
@@ -562,9 +516,9 @@ class GammaGAM(LinGAM):
     """Univariate Wood GAM with a Gamma response and default log link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] != "gamma":
-            raise ValueError("GammaGAM requires family='gamma'")
-        kwargs["family"] = "gamma"
+        args, kwargs = _init_fixed_family_lingam(
+            "GammaGAM", "gamma", ("gamma",), 11, args, kwargs
+        )
         super().__init__(*args, **kwargs)
 
 
@@ -572,7 +526,12 @@ class InvGaussGAM(LinGAM):
     """Univariate Wood GAM with an inverse Gaussian response and default 1/mu^2 link."""
 
     def __init__(self, *args, **kwargs) -> None:
-        if "family" in kwargs and kwargs["family"] not in ("inverse_gaussian", "inv_gauss"):
-            raise ValueError("InvGaussGAM requires family='inverse_gaussian'")
-        kwargs["family"] = "inverse_gaussian"
+        args, kwargs = _init_fixed_family_lingam(
+            "InvGaussGAM",
+            "inverse_gaussian",
+            ("inverse_gaussian", "inv_gauss"),
+            11,
+            args,
+            kwargs,
+        )
         super().__init__(*args, **kwargs)

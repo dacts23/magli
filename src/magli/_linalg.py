@@ -40,8 +40,10 @@ def _qr_compress(
     """Compress weighted (X_w, y_w) to (R, Q^T y_w, orthogonal residual SS)."""
     n, p = X_w.shape
     if n > p:
-        R_aug = linalg.qr(np.column_stack([X_w, y_w]), mode="r", check_finite=False)[0]
-        return R_aug[:p, :p], R_aug[:p, p], float(R_aug[p, p] ** 2)
+        A = np.column_stack([X_w, y_w])
+        R_aug = linalg.qr(A, mode="r", overwrite_a=True, check_finite=False)[0]
+        R_top = R_aug[: p + 1, : p + 1].copy()
+        return R_top[:p, :p], R_top[:p, p], float(R_top[p, p] ** 2)
     Q, R = np.linalg.qr(X_w)
     qty = Q.T @ y_w
     r_orth = y_w - Q @ qty

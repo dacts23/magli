@@ -492,13 +492,20 @@ class Family:
         base = self._base_family
         if base == "binomial":
             if self.link.name == "logit":
-                abs_eta = np.abs(eta)
+                eta_safe = np.where(active, eta, 0.0)
+                if np.any(~np.isfinite(eta_safe)):
+                    return float("inf")
+                abs_eta = np.abs(eta_safe)
                 # Overflow-free exact logit deviance avoids clipping plateaus past |eta| ~ 27.6.
                 log1p_term = np.log1p(np.exp(-abs_eta))
                 unit = (
                     xlogy(y, y)
                     + xlogy(1.0 - y, 1.0 - y)
-                    + np.where(eta >= 0.0, log1p_term + (1.0 - y) * eta, log1p_term - y * eta)
+                    + np.where(
+                        eta_safe >= 0.0,
+                        log1p_term + (1.0 - y) * eta_safe,
+                        log1p_term - y * eta_safe,
+                    )
                 )
                 return float(np.sum(np.maximum(2.0 * w * unit, 0.0)))
             if self.link.name == "probit":
@@ -526,9 +533,9 @@ class Family:
                 return float(np.sum(np.maximum(2.0 * w * unit, 0.0)))
         if base == "poisson":
             if self.link.name == "log":
-                if np.any(eta[active] > 700.0):
-                    return float("inf")
                 eta_safe = np.where(active, eta, 0.0)
+                if np.any(~np.isfinite(eta_safe)) or np.any(eta_safe > 700.0):
+                    return float("inf")
                 unit = xlogy(y, y) - y * eta_safe - (y - np.exp(eta_safe))
                 return float(np.sum(np.maximum(2.0 * w * unit, 0.0)))
             # sqrt and identity links require strictly positive linear predictor on active rows.
@@ -566,6 +573,8 @@ class Family:
         if base == "gaussian":
             if self.link.name == "identity":
                 eta_safe = np.where(active, eta, 0.0)
+                if np.any(~np.isfinite(eta_safe)):
+                    return float("inf")
                 return float(np.sum(w * (y - eta_safe) ** 2))
             if self.link.name == "log":
                 if np.any(~np.isfinite(eta[active])) or np.any(eta[active] > 350.0):
@@ -732,6 +741,8 @@ class Family:
         eta_init: np.ndarray,
     ) -> np.ndarray:
         """Compute domain-safe constant-intercept starting coefficients for PIRLS."""
+        if X.shape[1] == 0:
+            return np.zeros(0, dtype=float)
         eta0 = self.fallback_const_eta(y, w, off, active, eta_init)
         if np.all(X[:, -1] == 1.0):
             coef = np.zeros(X.shape[1], dtype=float)
@@ -863,7 +874,8 @@ class Family:
                 _, sc = self.fisher_score_weights(y, mu, eta, w, active)
                 return float(np.sum(sc[active]))
 
-            lo = float(np.max(-off[active])) + 1e-12
+            base_lo = float(np.max(-off[active]))
+            lo = base_lo + max(1e-12, 1e-10 * abs(base_lo))
             if p_score(lo) <= 0.0:
                 return self.deviance_from_eta(y, lo + off, w)
             hi = lo + 1.0

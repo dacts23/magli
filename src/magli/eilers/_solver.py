@@ -5,11 +5,34 @@ from __future__ import annotations
 import warnings
 
 import numpy as np
-from scipy.linalg import block_diag, cho_factor, cho_solve, solve_triangular
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
 
 from .._families import Family
 from .._linalg import _qr_compress
+from ._penalty import shape_constraint_penalty
 from ._terms import _SplineTerm, _Term
+
+
+def _penalty_sqrt(P: np.ndarray) -> np.ndarray:
+    """Compute symmetric eigendecomposition square root E of (P + sqrt(eps) I)."""
+    eps = np.finfo(float).eps
+    # Eigendecompose symmetric P instead of Cholesky so huge lam cannot fail on tiny negative roundoff.
+    P_sym = 0.5 * (P + P.T)
+    eigvals, eigvecs = np.linalg.eigh(P_sym)
+    # shortcut: fixed sqrt(eps) ridge matches pygam parity, biases unscaled predictors with ||x||^2 <= 1e-8; scale per column if dropping strict pygam parity.
+    return np.sqrt(np.maximum(eigvals, 0.0) + np.sqrt(eps))[:, None] * eigvecs.T
+
+
+def _pirls_factors_from_sqrt(
+    R: np.ndarray,
+    E: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute (U1, Vt_d @ U1.T, Vt_d @ Vt_d.T) from QR factor R and penalty sqrt E."""
+    min_nm = R.shape[0]
+    U, d, Vt = np.linalg.svd(np.vstack([R, E]), full_matrices=False)
+    U1 = U[:min_nm, :]
+    Vt_d = Vt.T / d
+    return U1, Vt_d @ U1.T, Vt_d @ Vt_d.T
 
 
 def _pirls_factors(
@@ -17,17 +40,10 @@ def _pirls_factors(
     P: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Compute (U1, Vt_d @ U1.T, Vt_d @ Vt_d.T) for precomputed QR factor R and penalty P."""
-    eps = np.finfo(float).eps
-    # Eigendecompose symmetric P instead of Cholesky so huge lam cannot fail on tiny negative roundoff.
-    P_sym = 0.5 * (P + P.T)
-    eigvals, eigvecs = np.linalg.eigh(P_sym)
-    # shortcut: fixed sqrt(eps) ridge matches pygam parity, biases unscaled predictors with ||x||^2 <= 1e-8; scale per column if dropping strict pygam parity.
-    E = np.sqrt(np.maximum(eigvals, 0.0) + np.sqrt(eps))[:, None] * eigvecs.T
-    min_nm = R.shape[0]
-    U, d, Vt = np.linalg.svd(np.vstack([R, E]), full_matrices=False)
-    U1 = U[:min_nm, :]
-    Vt_d = Vt.T / d
-    return U1, Vt_d @ U1.T, Vt_d @ Vt_d.T
+    return _pirls_factors_from_sqrt(R, _penalty_sqrt(P))
+
+
+_DEFAULT_PIRLS_FACTORS = _pirls_factors
 
 
 def solve_pirls(
@@ -88,26 +104,27 @@ def _solve_constrained(
     P: np.ndarray,
     terms: list[_Term],
     coef_slices: list[tuple[int, int]],
-    fit_intercept: bool,
     max_iter: int = 100,
     tol: float = 1e-4,
     weight_scale: float = 1.0,
+    coef_init: np.ndarray | None = None,
+    rhs: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     m = R.shape[1]
-    coef = _init_constrained_coef(m)
+    coef = (
+        _init_constrained_coef(m)
+        if coef_init is None
+        else np.asarray(coef_init, dtype=float).copy()
+    )
     for _ in range(max_iter):
-        blocks = [
-            t.build_constraint_penalty(coef[s:e], weight_scale=weight_scale)
-            if isinstance(t, _SplineTerm)
-            else np.zeros((t.n_coefs, t.n_coefs))
-            for t, (s, e) in zip(terms, coef_slices)
-        ]
-        if fit_intercept:
-            blocks.append(np.zeros((1, 1)))
-        C = blocks[0] if len(blocks) == 1 else block_diag(*blocks)
-        P_eff = P + C
+        P_eff = P.copy()
+        for t, (s, e) in zip(terms, coef_slices):
+            if isinstance(t, _SplineTerm) and t.has_shape_constraint:
+                P_eff[s:e, s:e] += t.build_constraint_penalty(
+                    coef[s:e], weight_scale=weight_scale
+                )
         U1, B_q, V_inv = _pirls_factors(R, P_eff)
-        coef_new = B_q @ qty
+        coef_new = (V_inv @ rhs) if rhs is not None else (B_q @ qty)
         if _constrained_converged(coef, coef_new, tol):
             return coef_new, U1, B_q, V_inv
         coef = coef_new
@@ -150,7 +167,7 @@ def _solve_constrained_grid(
         return coef, _chol_edf(c_chol, lower, R)
     except np.linalg.LinAlgError:
         coef_fb, U1_fb, _, _ = _solve_constrained(
-            R, qty, P, terms, coef_slices, fit_intercept,
+            R, qty, P, terms, coef_slices,
             max_iter=max_iter, tol=tol, weight_scale=weight_scale,
         )
         return coef_fb, float(np.sum(U1_fb**2))
@@ -180,13 +197,32 @@ def solve_pirls_family(
         else np.broadcast_to(np.asarray(offset, dtype=float), y.shape)
     )
     eps = np.finfo(float).eps
+    constrained_terms = [
+        (t, s, e)
+        for t, (s, e) in zip(terms, coef_slices)
+        if isinstance(t, _SplineTerm) and t.has_shape_constraint
+    ]
+    constrained = bool(constrained_terms)
+    E_const = _penalty_sqrt(P) if not constrained else None
 
-    def evaluate(beta):
+    def _hinge_energy(beta: np.ndarray, weight_scale: float) -> float:
+        total = 0.0
+        lam_con = 1e9 * weight_scale
+        for t, s, e in constrained_terms:
+            b = beta[s:e]
+            assert t.constraint is not None
+            C = shape_constraint_penalty(b, t.constraint, lam_con=lam_con, l2_con=0.0)
+            total += float(b @ C @ b)
+        return 0.5 * total
+
+    def evaluate(beta: np.ndarray, weight_scale: float | None = None):
         eta_raw = X @ beta + off
         eta_eval = family.link.clip_eta(eta_raw)
         mu_new = family.link.link_inv(eta_raw)
         dev_new = family.deviance_from_eta(y, eta_raw, w)
         objective = 0.5 * dev_new + 0.5 * float(beta @ P @ beta)
+        if constrained and weight_scale is not None:
+            objective += _hinge_energy(beta, weight_scale)
         return eta_eval, mu_new, dev_new, objective
 
     active = w > 0.0
@@ -203,10 +239,6 @@ def solve_pirls_family(
         coef = family.fallback_init_coef(X, y, w, off, active, eta_init)
         eta, mu, deviance, objective = evaluate(coef)
 
-    constrained = any(
-        isinstance(term, _SplineTerm) and term.has_shape_constraint for term in terms
-    )
-
     def _factor_at(cur_eta: np.ndarray, cur_mu: np.ndarray, cur_coef: np.ndarray):
         ww, score = family.fisher_score_weights(y, cur_mu, cur_eta, w, active)
         sqrt_w = np.sqrt(ww)
@@ -219,40 +251,55 @@ def solve_pirls_family(
             where=sqrt_w[active] > 0.0,
         )
         R_cur, qty_cur, _ = _qr_compress(X_act * sqrt_w[active, None], y_w)
+        # Avoid dividing score by sqrt(eps) when active rows hit the working-weight floor.
+        rhs_cur = (
+            X_act.T @ (ww[active] * eta_no_off + score[active])
+            if np.any(ww[active] <= eps * 10.0)
+            else None
+        )
+        w_scale: float | None = None
         if constrained:
-            weight_scale = float(np.mean(ww[ww > 0.0]))
+            ww_pos = ww[ww > 0.0]
+            w_scale = float(np.mean(ww_pos)) if ww_pos.size else 1.0
             coef_cur, U1_cur, B_q_cur, V_inv_cur = _solve_constrained(
                 R_cur,
                 qty_cur,
                 P,
                 terms,
                 coef_slices,
-                fit_intercept,
-                weight_scale=weight_scale,
+                weight_scale=w_scale,
+                coef_init=cur_coef,
+                rhs=rhs_cur,
             )
         else:
-            U1_cur, B_q_cur, V_inv_cur = _pirls_factors(R_cur, P)
-            # Avoid dividing score by sqrt(eps) when active rows hit the working-weight floor.
-            if np.any(ww[active] <= eps * 10.0):
-                rhs = X_act.T @ (ww[active] * eta_no_off + score[active])
-                coef_cur = V_inv_cur @ rhs
+            if _pirls_factors is _DEFAULT_PIRLS_FACTORS and E_const is not None:
+                U1_cur, B_q_cur, V_inv_cur = _pirls_factors_from_sqrt(R_cur, E_const)
             else:
-                coef_cur = B_q_cur @ qty_cur
-        return ww, R_cur, U1_cur, B_q_cur, V_inv_cur, coef_cur
+                U1_cur, B_q_cur, V_inv_cur = _pirls_factors(R_cur, P)
+            coef_cur = (V_inv_cur @ rhs_cur) if rhs_cur is not None else (B_q_cur @ qty_cur)
+        return ww, R_cur, U1_cur, B_q_cur, V_inv_cur, coef_cur, w_scale
 
     converged = False
     n_iter = 0
     for _ in range(max_iter):
         n_iter += 1
-        _, _, _, _, _, coef_new = _factor_at(eta, mu, coef)
+        _, _, _, _, _, coef_new, w_scale = _factor_at(eta, mu, coef)
 
-        previous_objective = objective
+        if constrained and w_scale is not None:
+            previous_objective = objective + _hinge_energy(coef, w_scale)
+        else:
+            previous_objective = objective
         stalled = False
+        trial_coef = coef
+        trial_eta, trial_mu = eta, mu
+        trial_deviance, trial_objective = deviance, objective
         if np.all(np.isfinite(coef_new)):
             for halving in range(26):
                 step = 0.5**halving
                 trial_coef = coef + step * (coef_new - coef)
-                trial_eta, trial_mu, trial_deviance, trial_objective = evaluate(trial_coef)
+                trial_eta, trial_mu, trial_deviance, trial_objective = evaluate(
+                    trial_coef, weight_scale=w_scale
+                )
                 if np.isfinite(trial_objective) and trial_objective <= previous_objective:
                     break
             else:
@@ -261,19 +308,34 @@ def solve_pirls_family(
             stalled = True
 
         if stalled:
+            if np.all(np.isfinite(coef_new)):
+                step_norm = float(np.linalg.norm(coef_new - coef))
+                coef_norm = max(float(np.linalg.norm(coef)), 1.0)
+                if step_norm <= np.sqrt(tol) * coef_norm or (
+                    np.isfinite(trial_objective)
+                    and abs(trial_objective - previous_objective)
+                    <= tol * max(abs(previous_objective), eps)
+                ):
+                    converged = True
             break
 
         coef = trial_coef
         eta, mu = trial_eta, trial_mu
-        deviance, objective = trial_deviance, trial_objective
-        if np.isfinite(previous_objective) and abs(previous_objective - objective) < tol * max(
+        deviance = trial_deviance
+        # Keep stored objective unconstrained so the next iteration adds the new hinge energy cleanly.
+        objective = (
+            trial_objective - _hinge_energy(coef, w_scale)
+            if (constrained and w_scale is not None)
+            else trial_objective
+        )
+        if np.isfinite(previous_objective) and abs(previous_objective - trial_objective) < tol * max(
             abs(previous_objective), eps
         ):
             converged = True
             break
 
     # Recompute factors at the final (eta, mu) so returned weights, covariance, and edf match coef.
-    working_weights, R, U1, B_q, V_inv, _ = _factor_at(eta, mu, coef)
+    working_weights, R, U1, B_q, V_inv, _, _ = _factor_at(eta, mu, coef)
 
     if not converged:
         warnings.warn(
