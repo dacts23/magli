@@ -119,6 +119,8 @@ def predict_terms(
     terms_se = np.zeros((n, len(order)), dtype=float) if se_fit else None
     intercept_idx = len(coef) - 1 if model.fit_intercept else None
     cmX: np.ndarray | None = None
+    cov_cmX: np.ndarray | None = None
+    cmX_cov_cmX = 0.0
     if (
         type == "iterms"
         and se_fit
@@ -147,6 +149,8 @@ def predict_terms(
                 if _is_smooth_term(t_s):
                     s0_s, s1_s = model._coef_slices[j_s]
                     cmX[s0_s:s1_s] = 0.0
+        cov_cmX = cov @ cmX
+        cmX_cov_cmX = float(cmX @ cov_cmX)
     for col, j in enumerate(order):
         term = model._terms[j]
         B_j = term.build_columns(x_arr)
@@ -167,14 +171,18 @@ def predict_terms(
             elif (
                 type == "iterms"
                 and cmX is not None
+                and cov_cmX is not None
                 and cov is not None
                 and getattr(term, "_has_centering_cons", False)
             ):
-                X1 = np.broadcast_to(cmX, (n, len(coef))).copy()
-                X1[:, start:end] = B_j
-                terms_se[:, col] = np.sqrt(
-                    np.maximum(np.sum((X1 @ cov) * X1, axis=1), 0.0)
+                D = B_j - cmX[start:end]
+                cov_jj = cov[start:end, start:end]
+                var_j = (
+                    cmX_cov_cmX
+                    + 2.0 * (D @ cov_cmX[start:end])
+                    + np.sum((D @ cov_jj) * D, axis=1)
                 )
+                terms_se[:, col] = np.sqrt(np.maximum(var_j, 0.0))
             else:
                 cov_j = (
                     cov[start:end, start:end]
@@ -335,7 +343,7 @@ def partial_dependence_model(
         if sub is not None:
             n_cols = max(req_cols) + 1
             out_dtype = (
-                object if sub.dtype.kind not in ("i", "u", "f", "b") else sub.dtype
+                object if sub.dtype.kind not in ("i", "u", "f") else sub.dtype
             )
             x_full = np.zeros((sub.shape[0], n_cols), dtype=out_dtype)
             for pos, col_idx in enumerate(req_cols):
@@ -442,6 +450,11 @@ def _link_inv_bounds(
         elif np.any(cross):
             out[cross, 0] = -np.inf
             out[cross, 1] = np.inf
+    elif link_name == "inv_squared":
+        pos_cross = (lo <= 0.0) & (hi > 0.0)
+        if np.any(pos_cross):
+            out[pos_cross, 0] = hi[pos_cross] ** -0.5
+            out[pos_cross, 1] = np.inf
     return out
 
 

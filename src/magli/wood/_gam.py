@@ -494,6 +494,8 @@ class GAMCore(_GAMBase):
             )
             best_model._training_binom_trials = trials
             self.gamma = gamma
+            if hasattr(self, "_init_params"):
+                self._init_params["gamma"] = gamma
             self._adopt_fit(best_model)
             self._set_feature_names_in(fit_cols)
             return self
@@ -524,7 +526,7 @@ class GAMCore(_GAMBase):
                     built = instantiate_wood_terms(
                         [cfg],
                         select=self.select,
-                        fit_intercept=True,
+                        fit_intercept=self.fit_intercept,
                         spline_order=self.spline_order,
                     )[0]
                     term_cache[cache_key] = (

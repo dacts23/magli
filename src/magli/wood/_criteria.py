@@ -473,6 +473,17 @@ def _reml_score_and_grad(
     return score, scale_est, grad
 
 
+def _pearson_phi_floor(
+    raw_ss: float, Dp: float, denom_p: float, w_max: float = 1.0
+) -> tuple[float, bool]:
+    """Return Pearson scale ``phi`` with ``1e-150`` floor fallback matching P-REML/P-ML."""
+    phi_floor = max(1e-150, w_max / 1e150)
+    raw_phi = raw_ss / denom_p
+    if raw_phi <= phi_floor:
+        return max(Dp / denom_p, phi_floor), True
+    return raw_phi, False
+
+
 def _preml_score_and_grad(
     Dp: float,
     rss: float,
@@ -488,6 +499,8 @@ def _preml_score_and_grad(
     compute_grad: bool,
     method: str = "P-REML",
     H_logdet_inv: np.ndarray | None = None,
+    c: np.ndarray | None = None,
+    lower: bool = False,
 ) -> tuple[float, float, np.ndarray | None]:
     """Evaluate Pearson-scale P-REML or P-ML objective and optional gradient wrt log-sp."""
     free_indices = pen["free_indices"]
@@ -501,10 +514,7 @@ def _preml_score_and_grad(
     reml_ind = 1.0 if method == "P-REML" else 0.0
     # mgcv:::gam.fit3 divides Pearson SS by (n_obs - M_p) for both P-REML and P-ML.
     denom_p = max(float(n_obs - mp), 1.0)
-    raw_phi = rss / denom_p
-    phi_floor = 1e-150
-    is_floored = raw_phi <= phi_floor
-    phi = max(Dp / denom_p, phi_floor) if is_floored else raw_phi
+    phi, is_floored = _pearson_phi_floor(rss, Dp, denom_p)
     log_df = max(float(n_obs) - reml_ind * float(mp), 1.0)
 
     log_det_S, dlogS_overlap = _penalty_log_det_and_grad(pen, current_sp, compute_grad)
@@ -517,9 +527,16 @@ def _preml_score_and_grad(
         - 0.5 * log_w_sum
     )
     grad = np.zeros(len(free_indices), dtype=float) if compute_grad else None
-    if compute_grad and H_inv is not None and grad is not None:
-        H_trace = H_inv if H_logdet_inv is None else H_logdet_inv
-        res_grad_vec = H_inv @ (RtR @ coef - Xty) if not is_floored else None
+    H_trace = H_inv if H_logdet_inv is None else H_logdet_inv
+    if compute_grad and H_trace is not None and grad is not None:
+        if is_floored:
+            res_grad_vec = None
+        elif H_inv is not None:
+            res_grad_vec = H_inv @ (RtR @ coef - Xty)
+        elif c is not None:
+            res_grad_vec = linalg.cho_solve((c, lower), RtR @ coef - Xty, check_finite=False)
+        else:
+            res_grad_vec = None
         dscore_dphi = (0.5 * log_df / phi - 0.5 * Dp / (phi**2)) if not is_floored else 0.0
         for k_i, idx in enumerate(free_indices):
             s0, s1 = pen_bounds[idx]
@@ -667,7 +684,7 @@ def _eval_wood_criterion(
     S_total = _assemble_penalty(pen_bounds, pen_sub, current_sp, p, active=active)
     H = RtR + S_total
     coef, log_det_H, c, lower, H_inv = _solve_penalized_system(
-        H, Xty, eye_p, need_inv=(compute_details or (compute_grad and method != "ML"))
+        H, Xty, eye_p, need_inv=(compute_details or (compute_grad and method not in ("ML", "P-ML")))
     )
 
     r_diff = qty - R @ coef
@@ -698,6 +715,7 @@ def _eval_wood_criterion(
         score, scale_est, grad = _preml_score_and_grad(
             Dp, rss, log_det_H_eff, n_obs, log_w_sum, current_sp, coef, RtR, Xty,
             H_inv, pen, compute_grad, method=method, H_logdet_inv=H_logdet_inv,
+            c=c, lower=lower,
         )
     else:
         score, scale_est, edf, H_inv, grad = _gcv_score_and_grad(

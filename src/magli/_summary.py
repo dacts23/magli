@@ -188,6 +188,7 @@ def _term_rows(
                 lvl_str = (
                     f"{level:g}"
                     if isinstance(level, (int, float, np.number))
+                    and not isinstance(level, (bool, np.bool_))
                     else str(level)
                 )
                 p_rows.append(_param_row(f"f({col}){lvl_str}", start + j))
@@ -313,8 +314,7 @@ def _recompute_smooth_tests_for_dispersion(
             refs_all.append(float(rank_s))
     new_s_rows = []
     for i, t in enumerate(model._terms):
-        tname = type(t).__name__
-        if "SplineTerm" not in tname and "TensorTerm" not in tname:
+        if not _is_smooth_term(t):
             continue
         label = model._term_label(t)
         new_s_rows.append(
@@ -504,8 +504,7 @@ def build_summary_dict(
         param_indices.append(len(model.coef_) - 1)
     for i, t in enumerate(model._terms):
         start, end = model._coef_slices[i]
-        tname = type(t).__name__
-        if "SplineTerm" in tname or "TensorTerm" in tname:
+        if _is_smooth_term(t):
             smooth_indices.extend(range(start, end))
         else:
             param_indices.extend(range(start, end))

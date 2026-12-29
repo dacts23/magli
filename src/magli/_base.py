@@ -167,6 +167,9 @@ class _GAMBase:
                     merged[a] = None
         try:
             self.__init__(**merged)  # type: ignore[misc]
+            for attr in ("feature_names_in_", "n_features_in_"):
+                if hasattr(self, attr):
+                    delattr(self, attr)
         except Exception:
             self.__dict__.clear()
             self.__dict__.update(prev_dict)
@@ -1705,3 +1708,11 @@ class _UnivariateGuardMixin:
     ) -> Any:
         _check_univariate_x(x)
         return super().partial_dependence(term_idx, x, se_fit=se_fit)  # type: ignore[misc]
+
+    def check(self, x: ArrayLike, *args: Any, **kwargs: Any) -> Any:
+        _check_univariate_x(x)
+        return super().check(x, *args, **kwargs)  # type: ignore[misc]
+
+    def plot_diagnostics(self, x: ArrayLike, *args: Any, **kwargs: Any) -> Any:
+        _check_univariate_x(x)
+        return super().plot_diagnostics(x, *args, **kwargs)  # type: ignore[misc]

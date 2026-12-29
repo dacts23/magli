@@ -163,7 +163,6 @@ def _fit_family(
         model._fam,
         model._terms,
         model._coef_slices,
-        model.fit_intercept,
     )
     coef = result["coef"]
     mu = result["mu"]

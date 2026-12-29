@@ -218,7 +218,7 @@ class LinGAM(_UnivariateGuardMixin, GAMCore):
             f", constraint='{self.constraint}'" if self.constraint else ""
         )
         return (
-            f"LinGAM(k={self.n_splines}, bs='{self.bs}', {sp_str}, "
+            f"{type(self).__name__}(k={self.n_splines}, bs='{self.bs}', {sp_str}, "
             f"method='{self.method}'{cons_str}) [{status}]"
         )
 
@@ -430,6 +430,13 @@ class LinGAM(_UnivariateGuardMixin, GAMCore):
             best_cand._training_binom_trials = trials
             self.gamma = gamma
             self._adopt_fit(best_cand)
+            if hasattr(self, "_init_params"):
+                self._init_params["gamma"] = gamma
+                k_key = "k" if self._init_params.get("k") is not None else "n_splines"
+                self._init_params[k_key] = self.n_splines
+                if lam is not None:
+                    sp_key = "sp" if self._init_params.get("sp") is not None else "lam"
+                    self._init_params[sp_key] = self.lam
             self._set_feature_names_in(fit_cols)
             self._set_knots_attrs(x_compile)
             return self

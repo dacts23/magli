@@ -1,6 +1,23 @@
 Changelog
 =========
 
+Version 2.12.2
+--------------
+*Released 2026-12-28*
+
+* **Eilers Backend Fixes**:
+  - Eliminated catastrophic cancellation in constrained PIRLS hinge energy (``_hinge_energy``), unified ``clip_pirls_eta()`` with consistent ``eta``/``mu`` on log links, replaced inner ``O(m^3)`` Cholesky solves with ``O(m^2)`` ``_pirls_solve_from_sqrt()``, reused a single SVD across inner active-set iterations in ``_solve_constrained()``, tightened convergence checks with coefficient step norms, and removed unused ``fit_intercept`` parameters from ``_solve_constrained_grid()`` and ``solve_pirls_family()``.
+  - Enabled parallel ``n_jobs != 1`` execution in ``eilers.GAMCore.gridsearch()`` when ``n_k == 1`` with deterministic smallest-``l_idx`` tie-breaking, synchronized ``_init_params`` after ``eilers.LinGAM.gridsearch()``, and used ``type(self).__name__`` in ``eilers.LinGAM.__repr__()``.
+* **Wood Backend Fixes**:
+  - Guarded non-finite knots/extrapolation in ``_place_knots()`` and ``_spline_design()``, accelerated even-dimensional ``bs='tp'``/``bs='ts'`` bases with ``sqeuclidean`` distances (``_eta_nd_from_sqdist``), vectorized ``bs='fs'`` scatter, skipped ``XP`` reparameterization for ``bs='cp'`` (matching R ``mgcv``), and simplified ``_factor_by_mask()`` to share ``_match_levels()``.
+  - Added ``_pearson_phi_floor()`` and Gaussian ``P-ML`` ``cho_solve`` gradient in ``_criteria.py``; guarded ``opt_jac is None`` and used ``raw_grad / opt_scale`` for ``outward_lo`` in ``_optimizer.py``; unified ``clip_pirls_eta()``, upfront ``coef_init0`` fallback, ``zero_scale`` covariance/SE zeroing, and FD Hessian warm-starting in ``_pirls.py``.
+  - Preserved ``fit_intercept`` in ``_build_gridsearch_candidate_terms()``, synced ``_init_params["gamma"]`` and ``wood.LinGAM.gridsearch()`` ``_init_params``, and used ``type(self).__name__`` in ``wood.LinGAM.__repr__()``.
+* **Shared Core, Diagnostics, Prediction, CI & Dashboard Fixes**:
+  - Added shared ``clip_pirls_eta()`` and widened log-link offset clamping in ``_families.py``; preserved ``bool`` columns in ``_extract_table_columns()``, separated ``bool`` from ``int`` in shared ``_match_levels()``, formatted boolean factor levels as ``False``/``True`` in ``_summary.py``, and kept ``bool`` dtype in ``partial_dependence_model()``.
+  - Fixed ``inv_squared`` zero-crossing interval bounds and ``O(n p_j^2)`` ``iterms`` SE computation in ``_prediction.py``; filtered self-neighbors on tied 2D+ grids in ``check_basis_dim()`` and used truncated-SVD ``_concurvity_measures()`` bounded in ``[0, 1]`` in ``_diagnostics.py``; preferred term features over offset/unused columns and disambiguated factor-``by`` ``bs='re'`` titles in ``_plotting.py``; cleared ``feature_names_in_``/``n_features_in_`` in ``_GAMBase.set_params()`` and added ``check()``/``plot_diagnostics()`` to ``_UnivariateGuardMixin``.
+  - Scoped ``.github/workflows/pages.yml`` to least-privilege top-level ``contents: read`` (``pages: write``/``id-token: write`` on ``deploy`` job only); fixed ``docs/_extra/dashboard/plots.mjs`` (``n·RSS`` GCV criterion and ``autoX: optimum.lam`` log-axis guard) and ``docs/_extra/dashboard/app.mjs`` (``#toggle-complete`` syncing ``#checks-solved-count`` in both directions).
+  - Added R ``mgcv 1.9.4`` numerical parity tests covering audit fixes and ``v2.12.0``/``v2.12.1`` features in ``tests/test_audit_fixes_vs_r.py``, plus expanded regression tests in ``tests/test_audit_fixes.py`` and ``tests/dashboard_app.test.mjs``.
+
 Version 2.12.1
 --------------
 *Released 2026-12-28*

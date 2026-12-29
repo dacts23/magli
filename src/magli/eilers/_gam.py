@@ -488,7 +488,7 @@ class GAMCore(_GAMBase):
                 if has_shape:
                     coef, edf = _solve_constrained_grid(
                         R, RtR, Rt_qty, qty, P_buf, terms_k, slices_k,
-                        self.fit_intercept, B_buf, weight_scale=w_scale,
+                        B_buf, weight_scale=w_scale,
                     )
                 else:
                     np.add(RtR, P_buf, out=B_buf)

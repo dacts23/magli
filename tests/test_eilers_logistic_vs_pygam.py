@@ -34,7 +34,6 @@ def _solve(X, y, weights, P, terms, coef_slices, **kwargs):
         resolve_family("binomial"),
         terms,
         coef_slices,
-        True,
         **kwargs,
     )
 

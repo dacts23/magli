@@ -96,7 +96,7 @@ def _extract_table_columns(
         col_arrays = [np.asarray(x[n]) for n in names]
         if col_arrays and len(col_arrays[0]) == 0:
             return np.empty((0, len(col_arrays)), dtype=float)
-        if any(a.dtype.kind not in ("i", "u", "f", "b") for a in col_arrays):
+        if any(a.dtype.kind not in ("i", "u", "f") for a in col_arrays):
             out = np.empty((len(col_arrays[0]), len(col_arrays)), dtype=object)
             for j, a in enumerate(col_arrays):
                 out[:, j] = a
@@ -112,7 +112,8 @@ def _extract_table_columns(
         _check_unique_keys(list(x.index), names)
         vals = [x[n] for n in names]
         if any(
-            not isinstance(v, (int, float, bool, np.number, np.bool_))
+            isinstance(v, (bool, np.bool_))
+            or not isinstance(v, (int, float, np.number))
             or _is_na_sentinel(v)
             for v in vals
         ):

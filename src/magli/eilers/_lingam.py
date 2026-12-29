@@ -182,7 +182,7 @@ class LinGAM(_UnivariateGuardMixin, GAMCore):
         status = "fitted" if self.is_fitted else "unfitted"
         cons = f", constraint='{self.constraint}'" if self.constraint else ""
         return (
-            f"LinGAM(n_splines={self.n_splines}, lam={self.lam:.4g}, "
+            f"{type(self).__name__}(n_splines={self.n_splines}, lam={self.lam:.4g}, "
             f"spline_order={self.spline_order}{cons}) [{status}]"
         )
 
@@ -275,6 +275,11 @@ class LinGAM(_UnivariateGuardMixin, GAMCore):
             offset=offset,
             sample_weight=sample_weight,
         )
+        if hasattr(self, "_init_params"):
+            k_key = "k" if self._init_params.get("k") is not None else "n_splines"
+            self._init_params[k_key] = self.n_splines
+            sp_key = "sp" if self._init_params.get("sp") is not None else "lam"
+            self._init_params[sp_key] = self.lam
         return self
 
     def plot_decomposition(  # type: ignore[override]  # univariate LinGAM narrows GAMCore signature

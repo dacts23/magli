@@ -491,20 +491,39 @@ def run_eilers_gridsearch(
     n_jobs, workers = _resolve_n_jobs(n_jobs)
     n_k = len(all_k_combos)
 
-    def _eval_k_combo(k_idx: int) -> tuple[float, int, int, list[_Term]]:
-        terms_k = _instantiate_k_combo_terms(
-            model._term_configs, all_k_combos[k_idx], model.spline_order, x_compile
+    def _eval_k_combo(
+        k_idx: int,
+        lam_items: list[int] | None = None,
+        terms_pre: list[_Term] | None = None,
+        X_pre: np.ndarray | None = None,
+        bases_pre: tuple[list[tuple[list[np.ndarray], tuple[int, int]]], int] | None = None,
+    ) -> tuple[float, int, int, list[_Term]]:
+        terms_k = (
+            _instantiate_k_combo_terms(
+                model._term_configs, all_k_combos[k_idx], model.spline_order, x_compile
+            )
+            if terms_pre is None
+            else terms_pre
         )
-        X_k, _ = model._hstack_weighted_terms(
-            terms_k, x, weights, model.fit_intercept, weighted=False
+        X_k = (
+            model._hstack_weighted_terms(
+                terms_k, x, weights, model.fit_intercept, weighted=False
+            )[0]
+            if X_pre is None
+            else X_pre
         )
-        bases_list, m = _precompute_penalty_bases(terms_k, model.fit_intercept)
+        bases_list, m = (
+            _precompute_penalty_bases(terms_k, model.fit_intercept)
+            if bases_pre is None
+            else bases_pre
+        )
         slices_k = [b[1] for b in bases_list]
         P_buf = np.zeros((m, m))
         beta_init: np.ndarray | None = None
         best_crit = np.inf
-        best_l_idx = lam_order[0]
-        for l_idx in lam_order:
+        items = lam_order if lam_items is None else lam_items
+        best_l_idx = items[0]
+        for l_idx in items:
             _assemble_penalty_from_bases(bases_list, lam_combos[l_idx], m, out=P_buf)
             result = solve_pirls_family(
                 X_k,
@@ -515,7 +534,6 @@ def run_eilers_gridsearch(
                 model._fam,
                 terms_k,
                 slices_k,
-                model.fit_intercept,
                 beta_init=beta_init,
             )
             beta_init = result["coef"]
@@ -533,7 +551,7 @@ def run_eilers_gridsearch(
                     if denom > 0.0
                     else float("inf")
                 )
-            if crit < best_crit:
+            if crit < best_crit or (crit == best_crit and l_idx < best_l_idx):
                 best_crit = crit
                 best_l_idx = l_idx
         return best_crit, k_idx, best_l_idx, terms_k
@@ -541,6 +559,27 @@ def run_eilers_gridsearch(
     if n_jobs != 1 and n_k > 1:
         with ThreadPoolExecutor(max_workers=min(workers, n_k)) as ex:
             k_results = list(ex.map(_eval_k_combo, range(n_k)))
+    elif n_jobs != 1 and len(lam_combos) > 1:
+        terms_0 = _instantiate_k_combo_terms(
+            model._term_configs, all_k_combos[0], model.spline_order, x_compile
+        )
+        X_0, _ = model._hstack_weighted_terms(
+            terms_0, x, weights, model.fit_intercept, weighted=False
+        )
+        bases_0 = _precompute_penalty_bases(terms_0, model.fit_intercept)
+        n_chunks = min(workers, len(lam_order))
+        # Contiguous plain-int chunks keep descending lambda order inside each thread for warm starts.
+        q, r = divmod(len(lam_order), n_chunks)
+        chunks: list[list[int]] = []
+        pos = 0
+        for ci in range(n_chunks):
+            step = q + (1 if ci < r else 0)
+            chunks.append(lam_order[pos : pos + step])
+            pos += step
+        with ThreadPoolExecutor(max_workers=len(chunks)) as ex:
+            k_results = list(
+                ex.map(lambda ch: _eval_k_combo(0, ch, terms_0, X_0, bases_0), chunks)
+            )
     else:
         k_results = [_eval_k_combo(i) for i in range(n_k)]
 

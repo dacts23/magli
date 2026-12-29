@@ -341,3 +341,140 @@ test("copy-code click handler captures button before await", async () => {
   assert.equal(await runWith(() => Promise.resolve()), "Copied");
   assert.equal(await runWith(() => Promise.reject(new Error("denied"))), "Select code above");
 });
+
+test("fitExplorer shows n·RSS for gcv, hides it for score, and plots auto λ* at optimum.lam", () => {
+  const makeElement = (initialValue = "") => {
+    const listeners = {};
+    return {
+      value: initialValue,
+      innerHTML: "",
+      addEventListener(type, fn) {
+        (listeners[type] ||= []).push(fn);
+      },
+      trigger(type) {
+        for (const fn of listeners[type] || []) fn();
+      },
+    };
+  };
+  const runFit = (criterion, criterionLabel) => {
+    const elements = {
+      "#fit-index": makeElement("0"),
+      "#fit-index-output": makeElement(""),
+      "#jump-auto": makeElement(""),
+      "#fit-metrics": makeElement(""),
+      ".fit-slot": makeElement(""),
+      ".score-slot": makeElement(""),
+    };
+    const container = {
+      innerHTML: "",
+      querySelector(selector) {
+        return elements[selector] || null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    const data = {
+      dataset: { x: [0, 0.5, 1], y: [0, 1, 0] },
+      states: {
+        optimum: { lam: 2.0, gcv: 0.25, score: 1.5, k: 8 },
+        diagnostics: { grid: [0, 0.5, 1] },
+        fits: [
+          { lam: 0.1, edf: 5.0, gcv: 0.5, score: 2.0, rss: 0.4, k: 8, prediction: [0, 0.8, 0] },
+          { lam: 1.0, edf: 3.0, gcv: 0.3, score: 1.6, rss: 0.5, k: 8, prediction: [0, 0.9, 0] },
+          { lam: 10.0, edf: 2.0, gcv: 0.4, score: 1.8, rss: 0.7, k: 8, prediction: [0, 0.5, 0] },
+        ],
+      },
+    };
+    mountVisual(container, { kind: "fit-explorer", stateKey: "fits", criterion, criterionLabel, filterK: true }, data);
+    return elements;
+  };
+  const gcvEl = runFit("gcv", "GCV");
+  assert.ok(gcvEl["#fit-metrics"].innerHTML.includes("n·RSS"));
+  const scoreEl = runFit("score", "REML");
+  assert.ok(!scoreEl["#fit-metrics"].innerHTML.includes("n·RSS"));
+  const lineMatch = scoreEl[".score-slot"].innerHTML.match(/<line x1="([\d.]+)" y1="48" x2="([\d.]+)"[^>]*stroke="var\(--success\)"/);
+  assert.ok(lineMatch, "Missing auto λ* dashed vertical line");
+  const expectedX = 48 + ((Math.log10(2.0) - (-1)) / 2) * (620 - 96);
+  assert.ok(Math.abs(Number(lineMatch[1]) - expectedX) < 0.5);
+
+  // When optimum.lam <= 0 on a log-scaled x-axis, fall back to autoIndex without NaN/Infinity
+  const zeroOptEl = (() => {
+    const elements = {
+      "#fit-index": makeElement("0"),
+      "#fit-index-output": makeElement(""),
+      "#jump-auto": makeElement(""),
+      "#fit-metrics": makeElement(""),
+      ".fit-slot": makeElement(""),
+      ".score-slot": makeElement(""),
+    };
+    const container = {
+      innerHTML: "",
+      querySelector(selector) {
+        return elements[selector] || null;
+      },
+      querySelectorAll() {
+        return [];
+      },
+    };
+    const data = {
+      dataset: { x: [0, 0.5, 1], y: [0, 1, 0] },
+      states: {
+        optimum: { lam: 0.0, gcv: 0.25, score: 1.5, k: 8 },
+        diagnostics: { grid: [0, 0.5, 1] },
+        fits: [
+          { lam: 0.1, edf: 5.0, gcv: 0.5, score: 2.0, rss: 0.4, k: 8, prediction: [0, 0.8, 0] },
+          { lam: 1.0, edf: 3.0, gcv: 0.3, score: 1.6, rss: 0.5, k: 8, prediction: [0, 0.9, 0] },
+          { lam: 10.0, edf: 2.0, gcv: 0.4, score: 1.8, rss: 0.7, k: 8, prediction: [0, 0.5, 0] },
+        ],
+      },
+    };
+    mountVisual(container, { kind: "fit-explorer", stateKey: "fits", criterion: "gcv", criterionLabel: "GCV", filterK: true }, data);
+    return elements[".score-slot"].innerHTML;
+  })();
+  assert.ok(!zeroOptEl.includes("NaN") && !zeroOptEl.includes("Infinity"));
+  const fallbackMatch = zeroOptEl.match(/<line x1="([\d.]+)" y1="48" x2="([\d.]+)"[^>]*stroke="var\(--success\)"/);
+  assert.ok(fallbackMatch && Math.abs(Number(fallbackMatch[1]) - (48 + 0.5 * (620 - 96))) < 0.5);
+});
+
+test("toggle-complete click listener updates checks-solved-count in both directions", async () => {
+  const { readFileSync } = await import("node:fs");
+  const source = readFileSync(
+    new URL("../docs/_extra/dashboard/app.mjs", import.meta.url),
+    "utf8",
+  );
+  const match = source.match(
+    /getElementById\("toggle-complete"\)\?\.addEventListener\("click",\s*(\(\)\s*=>\s*\{[\s\S]*?\n\s*\})\);/,
+  );
+  assert.ok(match, "Could not locate toggle-complete click listener in app.mjs");
+  let completed = [];
+  const solvedPill = { textContent: "0 of 3 solved" };
+  const solvedChecks = new Set();
+  const lesson = { id: "intro", checks: [{}, {}, {}] };
+  const fn = new Function(
+    "validDoneIds",
+    "lessons",
+    "browserProgress",
+    "guide",
+    "lesson",
+    "solvedChecks",
+    "document",
+    "setLessonCompleted",
+    `return (${match[1]});`,
+  )(
+    (_l, ids) => ids,
+    [lesson],
+    () => ({ completed: { foundations: completed } }),
+    "foundations",
+    lesson,
+    solvedChecks,
+    { getElementById: (id) => (id === "checks-solved-count" ? solvedPill : null) },
+    (mark) => { completed = mark ? [lesson.id] : []; },
+  );
+  fn();
+  assert.equal(solvedPill.textContent, "3 of 3 solved");
+  assert.equal(solvedChecks.size, 3);
+  fn();
+  assert.equal(solvedPill.textContent, "0 of 3 solved");
+  assert.equal(solvedChecks.size, 0);
+});

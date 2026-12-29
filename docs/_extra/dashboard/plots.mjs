@@ -471,12 +471,15 @@ function basisModel(container, data, isEilers = false) {
   draw();
 }
 
-function curveSvg({ x, y, selectedIndex = 0, autoIndex = -1, xLabel = "λ", yLabel = "score", logX = true }) {
+function curveSvg({ x, y, selectedIndex = 0, autoIndex = -1, autoX = null, xLabel = "λ", yLabel = "score", logX = true }) {
   const width = 620;
   const height = 260;
   const padding = 48;
   const transformed = logX ? x.map(Math.log10) : [...x];
-  const xDomain = extent(transformed);
+  const autoPos = autoX !== null && Number.isFinite(autoX) && (!logX || autoX > 0)
+    ? (logX ? Math.log10(autoX) : autoX)
+    : (autoIndex >= 0 && autoIndex < transformed.length ? transformed[autoIndex] : null);
+  const xDomain = extent(autoPos !== null ? [...transformed, autoPos] : transformed);
   const yDomain = extent(y);
   const points = transformed.map((value, index) => ({ x: value, y: y[index] }));
   const sx = (value) => padding + ((value - xDomain[0]) / (xDomain[1] - xDomain[0])) * (width - 2 * padding);
@@ -484,9 +487,9 @@ function curveSvg({ x, y, selectedIndex = 0, autoIndex = -1, xLabel = "λ", yLab
 
   const ticks = svgGridLines(xDomain, yDomain, width, height, padding);
 
-  const autoLine = autoIndex >= 0 && autoIndex < points.length
-    ? `<line x1="${sx(points[autoIndex].x)}" y1="${padding}" x2="${sx(points[autoIndex].x)}" y2="${height - padding}" stroke="var(--success)" stroke-width="2" stroke-dasharray="5 4"/>
-       <text x="${Math.min(width - padding - 26, Math.max(padding + 26, sx(points[autoIndex].x)))}" y="${padding - 6}" text-anchor="middle" style="fill:var(--success);font-weight:700">auto λ*</text>`
+  const autoLine = autoPos !== null
+    ? `<line x1="${sx(autoPos)}" y1="${padding}" x2="${sx(autoPos)}" y2="${height - padding}" stroke="var(--success)" stroke-width="2" stroke-dasharray="5 4"/>
+       <text x="${Math.min(width - padding - 26, Math.max(padding + 26, sx(autoPos)))}" y="${padding - 6}" text-anchor="middle" style="fill:var(--success);font-weight:700">auto λ*</text>`
     : "";
 
   return `<svg class="plot" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(yLabel)} across ${escapeHtml(xLabel)}">
@@ -581,13 +584,14 @@ function fitExplorer(container, data, visual, onUpdate = null) {
       y: states.map((item) => item[visual.criterion]),
       selectedIndex: index,
       autoIndex,
+      autoX: optimum.lam,
       yLabel: visual.criterionLabel,
     });
     container.querySelectorAll("[data-curve-index]").forEach((dot) => dot.addEventListener("click", () => {
       slider.value = Number(dot.dataset.curveIndex);
       draw();
     }));
-    const extraMetrics = visual.criterion === "score"
+    const extraMetrics = visual.criterion === "gcv"
       ? `${metric("n·RSS", (data.dataset.x.length * state.rss).toFixed(2))}`
       : "";
     container.querySelector("#fit-metrics").innerHTML = `${metric("λ", state.lam.toExponential(2))}${metric("EDF", state.edf.toFixed(3))}${metric(visual.criterionLabel, state[visual.criterion].toFixed(4))}${metric("RSS", state.rss.toFixed(4))}${extraMetrics}${metric("auto λ*", optimum.lam.toExponential(2))}${metric("auto score", optimum[visual.criterion].toFixed(4))}`;

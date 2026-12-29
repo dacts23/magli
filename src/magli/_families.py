@@ -594,6 +594,14 @@ class Family:
     def deviance(self, y, mu, weights) -> float:
         return float(np.sum(self.deviance_resids(y, mu, weights)))
 
+    def clip_pirls_eta(self, eta) -> np.ndarray:
+        """Clip linear predictor to PIRLS-safe bounds, widened for log links."""
+        eta_arr = np.asarray(eta, dtype=float)
+        if self.link.name == "log":
+            log_hi = 230.0 if self._base_family == "inverse_gaussian" else 350.0
+            return np.clip(eta_arr, -700.0, log_hi)
+        return self.link.clip_eta(eta_arr)
+
     def weights_and_derivs(
         self,
         y: np.ndarray,
@@ -606,8 +614,14 @@ class Family:
         eps = np.finfo(float).eps
         dmu = self.link.dmu_deta(eta)
         d2mu = self.link.d2mu_deta2(eta)
-        off_cap = (active & (np.abs(eta) < 50.0)) if self.link.has_exp_eta_cap else active
         base = self._base_family
+        if self.link.name == "log":
+            log_hi = 230.0 if base == "inverse_gaussian" else 350.0
+            off_cap = active & (eta > -700.0) & (eta < log_hi)
+        elif self.link.has_exp_eta_cap:
+            off_cap = active & (np.abs(eta) < 50.0)
+        else:
+            off_cap = active
 
         if self.link.name == self.canonical_link:
             q_c = self.canonical_q

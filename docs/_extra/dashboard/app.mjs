@@ -380,10 +380,13 @@ function bindLesson(guide, lessons, lesson, data) {
 
   document.getElementById("toggle-complete")?.addEventListener("click", () => {
     const done = validDoneIds(lessons, browserProgress().completed[guide]).includes(lesson.id);
+    const solvedPill = document.getElementById("checks-solved-count");
     if (done) {
       solvedChecks.clear();
-      const solvedPill = document.getElementById("checks-solved-count");
       if (solvedPill) solvedPill.textContent = `0 of ${lesson.checks.length} solved`;
+    } else {
+      lesson.checks.forEach((_, idx) => solvedChecks.add(idx));
+      if (solvedPill) solvedPill.textContent = `${lesson.checks.length} of ${lesson.checks.length} solved`;
     }
     setLessonCompleted(!done);
   });

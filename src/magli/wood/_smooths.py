@@ -25,6 +25,7 @@ from scipy.sparse.linalg import ArpackError, eigsh
 from scipy.spatial.distance import cdist
 from scipy.special import gamma as sp_gamma
 
+from .._terms import _match_levels
 from .._validation import _missing_mask, _require_int
 
 
@@ -46,6 +47,8 @@ def _prepare_knots_array(knots: np.ndarray | None) -> np.ndarray | None:
 
 def _place_knots(x: np.ndarray, nk: int) -> np.ndarray:
     """R's place.knots: evenly spaced knot placement throughout unique x."""
+    if not np.all(np.isfinite(x)):
+        raise ValueError("Input data contains NaN or infinity.")
     xu = np.sort(np.unique(x))
     if nk > len(xu):
         raise ValueError("More knots than unique data values is not allowed.")
@@ -287,7 +290,8 @@ def _spline_design(
     out = sp(x, nu=deriv)
     if deriv == 0 and extrapolate_linear and k_deg >= 1 and len(knots) > 2 * k_deg:
         lo, hi = knots[k_deg], knots[-k_deg - 1]
-        m_lo, m_hi = x < lo, x > hi
+        fin = np.isfinite(x)
+        m_lo, m_hi = fin & (x < lo), fin & (x > hi)
         if np.any(m_lo) or np.any(m_hi):
             dsp = sp.derivative(1)
             if np.any(m_lo):
@@ -673,6 +677,28 @@ def _eta_nd(r: np.ndarray, d: int, m: int) -> np.ndarray:
     return np.asarray(c * (r ** (2 * m - d)), dtype=float)
 
 
+def _eta_nd_from_sqdist(r2: np.ndarray, d: int, m: int) -> np.ndarray:
+    """Evaluate even-dimension thin-plate radial kernel directly from squared distances."""
+    half_d = d // 2
+    c = ((-1.0) ** (m + 1 + half_d)) / (
+        (2.0 ** (2 * m - 1))
+        * (np.pi**half_d)
+        * math.factorial(m - 1)
+        * math.factorial(m - half_d)
+    )
+    p_pow = m - half_d
+    nz = r2 > 0.0
+    safe = np.where(nz, r2, 1.0)
+    out = np.log(safe)
+    out *= 0.5 * c
+    if p_pow == 1:
+        out *= r2
+    else:
+        out *= r2**p_pow
+    out[~nz] = 0.0
+    return out
+
+
 def _eta_nd_matmul(
     X_c: np.ndarray,
     knots: np.ndarray,
@@ -687,11 +713,18 @@ def _eta_nd_matmul(
     if n == 0:
         return np.empty((0, q), dtype=float)
     valid = np.all(np.isfinite(X_c), axis=1)
+    even_d = d % 2 == 0
+
+    def _chunk_mul(X_sub: np.ndarray) -> np.ndarray:
+        if even_d:
+            return _eta_nd_from_sqdist(cdist(X_sub, knots, metric="sqeuclidean"), d, m) @ UkZ
+        return _eta_nd(cdist(X_sub, knots), d, m) @ UkZ
+
     if np.all(valid):
         out = np.empty((n, q), dtype=float)
         for start in range(0, n, chunk):
             end = min(start + chunk, n)
-            out[start:end] = _eta_nd(cdist(X_c[start:end], knots), d, m) @ UkZ
+            out[start:end] = _chunk_mul(X_c[start:end])
         return out
     out = np.full((n, q), np.nan, dtype=float)
     X_v = X_c[valid]
@@ -699,7 +732,7 @@ def _eta_nd_matmul(
         res_v = np.empty((len(X_v), q), dtype=float)
         for start in range(0, len(X_v), chunk):
             end = min(start + chunk, len(X_v))
-            res_v[start:end] = _eta_nd(cdist(X_v[start:end], knots), d, m) @ UkZ
+            res_v[start:end] = _chunk_mul(X_v[start:end])
         out[valid] = res_v
     return out
 
@@ -910,20 +943,20 @@ def predict_smooth_basis(x: np.ndarray, meta: dict[str, Any]) -> np.ndarray:
     bs = meta["bs"]
     if bs == "re":
         x_re = np.asarray(x).ravel()
-        missing = _missing_mask(x_re)
-        B = np.full((len(x_re), len(meta["levels"])), np.nan, dtype=float)
-        valid = ~missing
-        if np.any(valid):
-            B_val = (x_re[valid, None] == meta["levels"][None, :]).astype(float)
-            unseen = ~np.any(B_val > 0.0, axis=1)
-            if np.any(unseen):
-                vals = ", ".join(sorted({repr(v) for v in x_re[valid][unseen]}))
-                warnings.warn(
-                    f"Unseen level(s) {vals} for random effect; using zero contribution.",
-                    UserWarning,
-                    stacklevel=2,
-                )
-            B[valid, :] = B_val
+        missing, matched, idx = _match_levels(x_re, meta["levels"])
+        B = np.zeros((len(x_re), len(meta["levels"])), dtype=float)
+        if np.any(missing):
+            B[missing, :] = np.nan
+        unseen = (~missing) & (~matched)
+        if np.any(unseen):
+            vals = ", ".join(sorted({repr(v) for v in x_re[unseen]}))
+            warnings.warn(
+                f"Unseen level(s) {vals} for random effect; using zero contribution.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if np.any(matched):
+            B[matched, idx[matched]] = 1.0
         return B
     if bs in ("tp", "ts") and int(meta.get("d", 1)) > 1:
         d = int(meta["d"])
@@ -1192,10 +1225,10 @@ def build_fs_basis(
     p = X_nat.shape[1]
     null_d = p - rank
     X_fs = np.zeros((X_nat.shape[0], nf * p), dtype=float)
-    for i in range(nf):
-        mask = inv_idx == i
-        if np.any(mask):
-            X_fs[mask, i * p : (i + 1) * p] = X_nat[mask]
+    if X_nat.shape[0] > 0:
+        rows = np.arange(X_nat.shape[0])[:, None]
+        cols = inv_idx[:, None] * p + np.arange(p)[None, :]
+        X_fs[rows, cols] = X_nat
 
     S_list: list[np.ndarray] = [
         np.diag(np.tile(np.concatenate([D, np.zeros(null_d)]), nf))
@@ -1242,19 +1275,12 @@ def predict_fs_basis(
         x_clean = np.asarray(x_arr, dtype=float)
     Xb = predict_smooth_basis(x_clean, meta["base_meta"]) @ meta["P"]
     X_out = np.zeros((n, nf * p), dtype=float)
-    if g_arr.dtype == object or levels.dtype == object or g_arr.dtype.kind != levels.dtype.kind:
-        level_map = {lev: i for i, lev in enumerate(levels)}
-        for row_idx in range(n):
-            if miss[row_idx]:
-                continue
-            col_idx = level_map.get(g_arr[row_idx])
-            if col_idx is not None:
-                X_out[row_idx, col_idx * p : (col_idx + 1) * p] = Xb[row_idx]
-    else:
-        for i, lev in enumerate(levels):
-            mask = (~miss) & (g_arr == lev)
-            if np.any(mask):
-                X_out[mask, i * p : (i + 1) * p] = Xb[mask]
+    _, matched, idx = _match_levels(g_arr, levels)
+    matched &= ~miss
+    if np.any(matched):
+        rows = np.flatnonzero(matched)
+        cols = idx[rows, None] * p + np.arange(p)[None, :]
+        X_out[rows[:, None], cols] = Xb[rows]
     if np.any(miss):
         X_out[miss, :] = np.nan
     return X_out

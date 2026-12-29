@@ -9,6 +9,50 @@ import numpy as np
 from ._validation import _missing_mask, _require_nonneg_float
 
 
+def _match_levels(
+    col: np.ndarray, levels: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Match values in ``col`` against sorted unique ``levels``, keeping bool separate from int."""
+    arr = np.asarray(col).ravel()
+    missing = _missing_mask(arr)
+    matched = np.zeros(len(arr), dtype=bool)
+    idx = np.zeros(len(arr), dtype=int)
+    valid_rows = np.flatnonzero(~missing)
+    if valid_rows.size == 0 or levels.size == 0:
+        return missing, matched, idx
+    valid_vals = arr[valid_rows]
+    # Homogeneous non-object dtypes with matching kind use O(n log L) searchsorted;
+    # kind 'b' only matches 'b', never 'i'/'u'/'f'.
+    if (
+        valid_vals.dtype != object
+        and levels.dtype != object
+        and valid_vals.dtype.kind == levels.dtype.kind
+    ):
+        pos = np.searchsorted(levels, valid_vals)
+        in_bounds = pos < len(levels)
+        safe_pos = np.where(in_bounds, pos, 0)
+        ok = in_bounds & (levels[safe_pos] == valid_vals)
+        matched[valid_rows] = ok
+        idx[valid_rows[ok]] = safe_pos[ok]
+        return missing, matched, idx
+    # Distinct non-object bool vs non-bool kinds cannot share any level.
+    if (
+        valid_vals.dtype != object
+        and levels.dtype != object
+        and (valid_vals.dtype.kind == "b") != (levels.dtype.kind == "b")
+    ):
+        return missing, matched, idx
+    level_map: dict[tuple[bool, Any], int] = {
+        (isinstance(lv, (bool, np.bool_)), lv): j for j, lv in enumerate(levels)
+    }
+    for row_i, v in zip(valid_rows, valid_vals):
+        j = level_map.get((isinstance(v, (bool, np.bool_)), v))
+        if j is not None:
+            matched[row_i] = True
+            idx[row_i] = j
+    return missing, matched, idx
+
+
 class _Term:
     """Base class for all GAM terms."""
 
@@ -75,49 +119,19 @@ class _FactorTerm(_Term):
         levels = self._levels
         assert levels is not None
         col = np.asarray(x[:, self.feature]).ravel()
-        missing = _missing_mask(col)
+        missing, matched, idx = _match_levels(col, levels)
+        unseen = (~missing) & (~matched)
+        if np.any(unseen):
+            vals = ", ".join(sorted({repr(v) for v in col[unseen]}))
+            raise ValueError(
+                f"Unseen level(s) {vals} for factor feature {self.feature}; "
+                f"training levels: {list(levels)}"
+            )
         B = np.zeros((len(col), len(levels)), dtype=float)
         if np.any(missing):
             B[missing, :] = np.nan
-        valid_rows = np.flatnonzero(~missing)
-        if valid_rows.size:
-            valid_vals = col[valid_rows]
-            # Homogeneous non-object dtypes with matching kind use O(n log L) searchsorted.
-            if (
-                valid_vals.dtype != object
-                and levels.dtype != object
-                and valid_vals.dtype.kind == levels.dtype.kind
-            ):
-                pos = np.searchsorted(levels, valid_vals)
-                in_bounds = pos < len(levels)
-                safe_pos = np.where(in_bounds, pos, 0)
-                matched = in_bounds & (levels[safe_pos] == valid_vals)
-                if not np.all(matched):
-                    vals = ", ".join(sorted({repr(v) for v in valid_vals[~matched]}))
-                    raise ValueError(
-                        f"Unseen level(s) {vals} for factor feature {self.feature}; "
-                        f"training levels: {list(levels)}"
-                    )
-                B[valid_rows, safe_pos] = 1.0
-            else:
-                level_map: dict[tuple[bool, Any], int] = {
-                    (isinstance(lv, (bool, np.bool_)), lv): j for j, lv in enumerate(levels)
-                }
-                idx = np.empty(valid_rows.size, dtype=int)
-                unseen_vals: set[str] = set()
-                for i, v in enumerate(valid_vals):
-                    key = (isinstance(v, (bool, np.bool_)), v)
-                    j = level_map.get(key)
-                    if j is None:
-                        unseen_vals.add(repr(v))
-                    else:
-                        idx[i] = j
-                if unseen_vals:
-                    raise ValueError(
-                        f"Unseen level(s) {', '.join(sorted(unseen_vals))} for factor feature "
-                        f"{self.feature}; training levels: {list(levels)}"
-                    )
-                B[valid_rows, idx] = 1.0
+        if np.any(matched):
+            B[matched, idx[matched]] = 1.0
         return B[:, 1:] if (self.coding == "dummy" and not self.full_levels) else B
 
     def build_penalty(self, lam: float | None = None) -> np.ndarray:

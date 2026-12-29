@@ -14,6 +14,7 @@ from .._validation import _normalize_wood_method, _validate_scale
 from ._criteria import (
     _assemble_penalty,
     _ml_range_logdet_and_inv,
+    _pearson_phi_floor,
     _penalty_energy,
     _penalty_log_det_and_grad,
     _setup_penalties,
@@ -69,13 +70,9 @@ def _pirls_wood(
 
     def _evaluate(beta: np.ndarray) -> tuple[np.ndarray, np.ndarray, float, float]:
         eta_raw = X @ beta + off
-        if is_log_link:
-            # Keep eta and mu consistent past |eta|=50 so Newton steps match the gradient.
-            eta_eval = np.clip(eta_raw, -700.0, 350.0)
-            mu_new = family.link.link_inv(eta_eval)
-        else:
-            eta_eval = family.link.clip_eta(eta_raw)
-            mu_new = family.link.link_inv(eta_raw)
+        eta_eval = family.clip_pirls_eta(eta_raw)
+        # Keep eta and mu consistent past |eta|=50 for log links so Newton steps match the gradient.
+        mu_new = family.link.link_inv(eta_eval if is_log_link else eta_raw)
         dev_new = family.deviance_from_eta(y_arr, eta_raw, w_arr)
         pen_e = (
             _penalty_energy(beta, pen, sp_vals)
@@ -109,7 +106,7 @@ def _pirls_wood(
         coef = np.asarray(coef_init, dtype=float).copy()
     elif np.any(active) and p > 0:
         mu_init = family.init_mu(y_arr, w_arr)
-        eta_init = family.link.clip_eta(family.link.link(mu_init))
+        eta_init = family.clip_pirls_eta(family.link.link(mu_init))
         coef = np.linalg.lstsq(X[active], (eta_init - off)[active], rcond=None)[0]
     else:
         coef = np.zeros(p, dtype=float)
@@ -117,7 +114,7 @@ def _pirls_wood(
     if not np.isfinite(objective) and np.any(active) and p > 0:
         # Domain-restricted links (sqrt/identity/inverse) can overshoot on lstsq init.
         mu_init = family.init_mu(y_arr, w_arr)
-        eta_init = family.link.clip_eta(family.link.link(mu_init))
+        eta_init = family.clip_pirls_eta(family.link.link(mu_init))
         coef = family.fallback_init_coef(X, y_arr, w_arr, off, active, eta_init)
         eta, mu, deviance, objective = _evaluate(coef)
 
@@ -472,10 +469,7 @@ def _laplace_reml_score_and_grad(
         pearson_ss = float(np.sum(w_p[active] * (y_p[active] - mu_c[active]) ** 2 / V_c[active]))
         denom_p = max(float(n_obs - pen["M_p"]), 1.0)
         w_max = float(np.max(w_p[active])) if np.any(active) else 1.0
-        phi_floor = max(1e-150, w_max / 1e150)
-        raw_phi = pearson_ss / denom_p
-        is_floored = raw_phi <= phi_floor
-        phi = max(Dp / denom_p, phi_floor) if is_floored else raw_phi
+        phi, is_floored = _pearson_phi_floor(pearson_ss, Dp, denom_p, w_max=w_max)
         ls0, ls1, _ = family.ls_sat_and_derivs(y_p, w_p, scale=phi)
         score = (
             0.5 * Dp / phi
@@ -805,10 +799,12 @@ def fit_wood_family_engine(
 
     if np.any(active) and p > 0:
         mu_init0 = family.init_mu(y_arr, w)
-        eta_init0 = family.link.clip_eta(family.link.link(mu_init0))
+        eta_init0 = family.clip_pirls_eta(family.link.link(mu_init0))
         coef_init0: np.ndarray | None = np.linalg.lstsq(
             X[active], (eta_init0 - off)[active], rcond=None
         )[0]
+        if not np.isfinite(family.deviance_from_eta(y_arr, X @ coef_init0 + off, w)):
+            coef_init0 = family.fallback_init_coef(X, y_arr, w, off, active, eta_init0)
     else:
         coef_init0 = np.zeros(p, dtype=float)
 
@@ -818,6 +814,7 @@ def fit_wood_family_engine(
         compute_details: bool = False,
         compute_grad: bool = False,
         phi_fixed_override: float | None = None,
+        coef_init_override: np.ndarray | None = None,
     ) -> Any:
         return _eval_wood_family_criterion(
             rho_vec,
@@ -835,7 +832,7 @@ def fit_wood_family_engine(
             ls_sat=ls_sat if phi_fixed_override is None else None,
             phi_fixed=phi_fixed if phi_fixed_override is None else phi_fixed_override,
             n_gcv=n,
-            coef_init=coef_init0,
+            coef_init=coef_init0 if coef_init_override is None else coef_init_override,
         )
 
     best_sp, opt_x, opt_updates, opt_message, warn_outward = _resolve_family_sp(
@@ -902,6 +899,11 @@ def fit_wood_family_engine(
         Vp = np.full_like(Vp, np.nan)
         Ve = np.full_like(Ve, np.nan)
         se = np.full_like(se, np.nan)
+    elif zero_scale and scale_estimated:
+        scale_val = 0.0
+        Vp = np.zeros_like(Vp)
+        Ve = np.zeros_like(Ve)
+        se = np.zeros_like(se)
 
     Dp_final = deviance + _penalty_energy(coef, pen, best_sp)
     reml_scale: float | None = None
@@ -912,10 +914,8 @@ def fit_wood_family_engine(
             )
         elif method in ("P-REML", "P-ML"):
             w_max = float(np.max(w[active])) if np.any(active) else 1.0
-            phi_floor = max(1e-150, w_max / 1e150)
             denom_p = max(float(n_obs - pen["M_p"]), 1.0)
-            raw_p = pearson_ss / denom_p
-            reml_scale = max(Dp_final / denom_p, phi_floor) if raw_p <= phi_floor else raw_p
+            reml_scale, _ = _pearson_phi_floor(pearson_ss, Dp_final, denom_p, w_max=w_max)
 
     edf2_per_coef: np.ndarray | None = None
     vc_cov: np.ndarray | None = None
@@ -940,7 +940,12 @@ def fit_wood_family_engine(
             def _eval_fixed_phi(
                 rho_v: np.ndarray, *, compute_grad: bool = False, phi_fixed: float | None = None
             ) -> Any:
-                return _eval(rho_v, compute_grad=compute_grad, phi_fixed_override=phi_fixed)
+                return _eval(
+                    rho_v,
+                    compute_grad=compute_grad,
+                    phi_fixed_override=phi_fixed,
+                    coef_init_override=coef,
+                )
 
             is_p_meth = method in ("P-REML", "P-ML")
             edf2_per_coef, vc_cov = _laplace_outer_inference(

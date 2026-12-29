@@ -285,7 +285,7 @@ def plot_gamcore_decomposition(
     ]
     first_feat = next(
         (f for f in term_feats if is_numeric[f]),
-        next((j for j, num in enumerate(is_numeric) if num), term_feats[0] if term_feats else 0),
+        term_feats[0] if term_feats else next((j for j, num in enumerate(is_numeric) if num), 0),
     )
     if is_numeric[first_feat]:
         grid = feat_grids[first_feat]
@@ -376,8 +376,11 @@ def plot_gamcore_decomposition(
             feat_lbl = model._col_name(term.feature)
             _plot_category_bars(ax, model, i, x_arr, medians, term.feature, by_idx, by_val=by_val)
             if getattr(term, "bs", None) == "re":
-                by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
-                title = f"s({feat_lbl}{by_str}, bs='re')"
+                if getattr(term, "_by_is_factor", False):
+                    title = f"{model._term_label(term)} [re]"
+                else:
+                    by_str = f", by={model._col_name(by_idx)}" if by_idx is not None else ""
+                    title = f"s({feat_lbl}{by_str}, bs='re')"
             elif model._scale_is_var:
                 title = f"f({feat_lbl})"
             else:

@@ -455,3 +455,281 @@ def test_misc_validation_and_edge_cases():
     mg = wood.GammaGAM(k=6).fit(x, y_pos)
     with pytest.raises(ValueError):
         mg.plot_diagnostics(x, np.zeros_like(y_pos))
+
+
+def test_eilers_convex_concave_and_extreme_log_links_converge():
+    """Eilers shape-constrained non-Gaussian and |eta| > 50 log-link fits converge cleanly."""
+    rng = np.random.default_rng(123)
+    x = np.linspace(0.0, 1.0, 60)
+
+    # Convex binomial (previously stalled from _hinge_energy catastrophic cancellation)
+    y_bin = rng.binomial(1, 0.2 + 0.6 * x).astype(float)
+    with warnings.catch_warnings(record=True) as w_bin:
+        warnings.simplefilter("always")
+        m_bin = eilers.LinGAM(n_splines=8, lam=1.0, family="binomial", constraint="convex").fit(x, y_bin)
+    assert not any(issubclass(w.category, RuntimeWarning) for w in w_bin)
+    assert np.all(np.diff(m_bin.coef_[:8], n=2) >= -1e-5)
+
+    # Multi-term constrained Poisson and Gamma
+    X2 = rng.uniform(0.0, 1.0, (80, 2))
+    y_p = rng.poisson(np.exp(1.0 + 0.5 * X2[:, 0] + 0.5 * np.sin(2.0 * np.pi * X2[:, 1]))).astype(float)
+    with warnings.catch_warnings(record=True) as w_p:
+        warnings.simplefilter("always")
+        m_p = eilers.GAMCore(
+            "s(0, n_splines=7, lam=1.0, constraint='mono_inc') + s(1, n_splines=7, lam=1.0, constraint='concave')",
+            family="poisson",
+        ).fit(X2, y_p)
+    assert not any(issubclass(w.category, RuntimeWarning) for w in w_p)
+    assert np.all(np.diff(m_p.coef_[:7], n=1) >= -1e-4)
+    assert np.all(np.diff(m_p.coef_[7:14], n=2) <= 1e-4)
+
+    # Log links with |eta| = 60 (positive, negative, and large offset)
+    x50 = np.linspace(0.0, 1.0, 50)
+    true_eta = 60.0 + 0.5 * np.sin(2.0 * np.pi * x50)
+    y_hi = np.exp(true_eta) * rng.gamma(100.0, 0.01, size=50)
+    y_lo = np.exp(-60.0 + 0.5 * np.sin(2.0 * np.pi * x50)) * rng.gamma(100.0, 0.01, size=50)
+    with warnings.catch_warnings(record=True) as w_g:
+        warnings.simplefilter("always")
+        m_hi = eilers.GammaGAM(n_splines=8, lam=1.0).fit(x50, y_hi)
+        m_lo = eilers.GammaGAM(n_splines=8, lam=1.0).fit(x50, y_lo)
+        m_off = eilers.GammaGAM(n_splines=8, lam=1.0).fit(x50, np.exp(-60.0) * y_hi, offset=np.full(50, -60.0))
+    assert not any(issubclass(w.category, RuntimeWarning) for w in w_g)
+    assert np.allclose(m_hi.predict(x50, type="link"), m_off.predict(x50, type="link"), atol=1e-6)
+    assert np.max(np.abs(m_lo.predict(x50, type="link") - (-60.0 + 0.5 * np.sin(2.0 * np.pi * x50)))) < 0.25
+    assert np.max(np.abs(m_hi.predict(x50, type="link") - true_eta)) < 0.25
+    # Inverse Gaussian(log) at eta=60 hits Eilers' fixed pygam sqrt(eps) ridge (ww ~ e^-60 < 1.5e-8);
+    # with matching lam it still tracks the true curve accurately without overflow.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        m_ig = eilers.InvGaussGAM(n_splines=8, lam=1e-26, link="log").fit(x50, y_hi)
+        m_gl = eilers.GAMCore("s(0, n_splines=8, lam=1e50)", family="gaussian", link="log").fit(x50, y_hi)
+    assert np.max(np.abs(m_ig.predict(x50, type="link") - true_eta)) < 0.25
+    assert np.max(np.abs(m_gl.predict(x50, type="link") - true_eta)) < 0.25
+
+    # Non-Gaussian gridsearch with fixed n_splines (n_k == 1) and n_jobs=2 matches n_jobs=1
+    y_b = rng.binomial(1, expit(1.5 * np.sin(2.0 * np.pi * x50))).astype(float)
+    lams = np.logspace(-2, 2, 12)
+    m_s1 = eilers.LogisticGAM(n_splines=8).gridsearch(x50, y_b, lam=lams, n_jobs=1)
+    m_s2 = eilers.LogisticGAM(n_splines=8).gridsearch(x50, y_b, lam=lams, n_jobs=2)
+    assert np.isclose(m_s1.lam, m_s2.lam)
+    assert np.allclose(m_s1.coef_, m_s2.coef_, atol=1e-10)
+
+    # Subclass __repr__ uses actual class name
+    assert repr(eilers.LogisticGAM()).startswith("LogisticGAM(")
+    assert repr(eilers.GammaGAM()).startswith("GammaGAM(")
+
+
+def test_bool_dataframe_and_cross_dtype_level_matching():
+    """DataFrame bool columns stay bool across fit/partial_dependence/summary and separate from int."""
+    from magli.wood._smooths import predict_fs_basis
+
+    rng = np.random.default_rng(0)
+    x = np.linspace(0.0, 1.0, 60)
+    flag = x > 0.5
+    y = np.sin(2.0 * np.pi * x) + flag.astype(float) + rng.normal(0.0, 0.1, 60)
+
+    pd = pytest.importorskip("pandas")
+    df = pd.DataFrame({"x": x, "flag": flag})
+    m = wood.GAMCore("s(x) + f(flag)").fit(df, y)
+    assert [r["name"] for r in m.summary_dict()["p_table"]] == ["(Intercept)", "f(flag)True"]
+    pd_val = m.partial_dependence(1, df)
+    assert pd_val.shape == (60,) and np.allclose(pd_val, m.predict(df, type="terms")[:, 0])
+    assert np.isfinite(m.predict(df.iloc[0])).all()
+
+    m_by = wood.GAMCore("s(x, by=flag)").fit(df, y)
+    assert [r["term"] for r in m_by.summary_dict()["s_table"]] == ["s(x):flagFalse", "s(x):flagTrue"]
+    assert np.isfinite(m_by.predict(df.iloc[0])).all()
+
+    # Cross-dtype bool vs int remain unseen
+    X_bool = np.empty((40, 2), dtype=object)
+    X_bool[:, 0] = np.linspace(0.0, 1.0, 40)
+    X_bool[:, 1] = np.array([False, True] * 20, dtype=bool)
+    m_re = wood.GAMCore("s(1, bs='re')").fit(X_bool, y[:40])
+    with warnings.catch_warnings(record=True) as caught_re:
+        warnings.simplefilter("always")
+        re_pred = m_re.predict(np.column_stack([X_bool[:2, 0], np.array([0, 1], dtype=int)]))
+    assert any("Unseen level" in str(w.message) for w in caught_re)
+    assert np.allclose(re_pred, m_re.intercept_)
+
+    _, _, meta_fs = build_fs_basis(np.linspace(0.0, 1.0, 40), np.array([False, True] * 20), k=5, base_bs="cr")
+    B_fs_int = predict_fs_basis(np.array([0.2, 0.8]), np.array([0, 1], dtype=int), meta_fs)
+    assert np.all(B_fs_int == 0.0)
+
+
+def test_inv_squared_intervals_concurvity_check_and_cp_tensors():
+    """inv_squared CI crossing 0, rank-deficient concurvity, tied-grid check, and cp tensors."""
+    rng = np.random.default_rng(7)
+    x = np.linspace(0.0, 1.0, 40)
+    y_ig = rng.wald(2.0 + 3.0 * x, 2.0)
+    m_ig = wood.GAMCore("s(0, k=6, bs='cr')", family="inverse_gaussian", link="inv_squared").fit(x, y_ig)
+    ci_ig = m_ig.confidence_intervals(x, width=0.9999)
+    si_ig = m_ig.simultaneous_intervals(x, width=0.9999, n_draws=500, seed=0)
+    for bounds in (ci_ig, si_ig):
+        assert not np.any(np.isnan(bounds[:, 1]))
+        assert np.any(np.isinf(bounds[:, 1]))
+        assert np.all(bounds[:, 0] > 0.0)
+
+    # Concurvity bounded in [0, 1] for n < p and invariant to duplicated unrelated smooth
+    X2 = rng.uniform(0.0, 1.0, (80, 2))
+    y2 = np.sin(2.0 * np.pi * X2[:, 0]) + rng.normal(0.0, 0.1, 80)
+    m_small = eilers.GAMCore("s(0, n_splines=12) + s(1, n_splines=12)").fit(X2[:12], y2[:12])
+    c_small = m_small.concurvity(full=True)
+    assert np.all((c_small >= 0.0) & (c_small <= 1.0))
+
+    m_h = wood.GAMCore("s(0, k=8) + s(1, k=8)").fit(X2, y2)
+    m_dup = wood.GAMCore("s(0, k=8) + s(1, k=8) + s(2, k=8)").fit(np.column_stack([X2, X2[:, 0]]), y2)
+    c_h = m_h.concurvity(full=True)[:, 2]
+    c_d = m_dup.concurvity(full=True)[:, 2]
+    assert np.allclose(c_d[[0, 2]], c_h[[0, 2]], atol=1e-10)
+    assert np.isclose(c_d[1], c_h[1], atol=1e-2)
+
+    # Tied 2D grid check() excludes self-neighbors
+    g = np.linspace(0.0, 1.0, 5)
+    gx, gy = np.meshgrid(g, g)
+    Xg = np.repeat(np.column_stack([gx.ravel(), gy.ravel()]), 4, axis=0)
+    yg = rng.normal(0.0, 1.0, len(Xg))
+    mg = wood.GAMCore("te(0, 1, k=4)").fit(Xg, yg)
+    assert mg.check(Xg, yg, seed=0)["k_index"][0] > 0.85
+
+    # te/ti(..., bs='cp') skips singular XP without warning
+    with warnings.catch_warnings(record=True) as w_cp:
+        warnings.simplefilter("always")
+        wood.GAMCore("te(0, 1, bs='cp', k=5)").fit(X2, y2)
+        wood.GAMCore("s(0, bs='cp', k=5) + s(1, bs='cp', k=5) + ti(0, 1, bs='cp', k=5)").fit(X2, y2)
+    assert not any("reparameterization skipped" in str(w.message) for w in w_cp)
+
+
+def test_wood_zero_scale_sklearn_params_basis_nan_guards_and_plots():
+    """Cover constant quasi/gamma zero scale, get_params/set_params, basis NaN/inf, LinGAM guards, plots."""
+    rng = np.random.default_rng(11)
+    x = np.linspace(0.0, 1.0, 40)
+    y = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 40)
+
+    mq = wood.GAMCore("s(0, k=6, bs='cr')", family="quasipoisson").fit(x, np.zeros(40))
+    assert mq.scale_ == 0.0 and np.all(mq.statistics_["se"] == 0.0)
+    mg = wood.GAMCore("s(0, k=6, bs='cr')", family="gamma").fit(x, np.full(40, 2.0))
+    assert mg.scale_ == 0.0 and np.all(mg.statistics_["se"] == 0.0)
+
+    # Wood gridsearch syncs _init_params; set_params clears feature_names_in_/n_features_in_
+    ml = wood.LinGAM(k=8, gamma=1.0).gridsearch(x, y, n_splines=[6, 10], lam=[0.1, 1.0], gamma=1.4)
+    p = ml.get_params()
+    assert p["k"] == ml.k and p["lam"] == ml.lam and p["gamma"] == 1.4
+
+    pd = pytest.importorskip("pandas")
+    mc = wood.GAMCore("s(a, k=6)").fit(pd.DataFrame({"a": x}), y)
+    assert hasattr(mc, "feature_names_in_") and hasattr(mc, "n_features_in_")
+    mc.set_params(method="GCV.Cp")
+    assert not hasattr(mc, "feature_names_in_") and not hasattr(mc, "n_features_in_")
+
+    # Direct build_smooth_basis(bs='cc') rejects NaN/Inf; ps/bs return all-NaN on +/-inf
+    x_nan = x.copy()
+    x_nan[5] = np.nan
+    with pytest.raises(ValueError, match="NaN or infinity"):
+        build_smooth_basis(x_nan, bs="cc", k=6)
+    for bs_name in ("ps", "bs"):
+        _, _, meta = build_smooth_basis(x, bs=bs_name, k=6)
+        B_inf = predict_smooth_basis(np.array([0.5, np.inf, -np.inf]), meta)
+        assert np.all(np.isfinite(B_inf[0])) and np.all(np.isnan(B_inf[1:]))
+
+    # LinGAM check/plot_diagnostics reject 2-column inputs on both backends
+    X2 = np.column_stack([x, x])
+    for cls in (wood.LinGAM, eilers.LinGAM):
+        m = cls(k=6).fit(x, y)
+        with pytest.raises(ValueError, match="single-column"):
+            m.check(X2, y)
+        with pytest.raises(ValueError, match="single-column"):
+            m.plot_diagnostics(X2, y)
+
+    # plot_gamcore_decomposition handles categorical + offset and factor-by bs='re'
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    g = np.tile(["a", "b", "c"], 14)[:40]
+    Xg = np.column_stack([g, x])
+    mf = wood.GAMCore("f(0) + offset(1)").fit(Xg, y)
+    fig1, _ = mf.plot_decomposition(Xg, y)
+    assert fig1.axes[0].get_xlabel() != "x[1]"
+    plt.close(fig1)
+
+    mre = wood.GAMCore("s(0, bs='re', by=f(1))").fit(np.column_stack([g, np.tile(["u", "v"], 20)]), y)
+    fig2, axes2 = mre.plot_decomposition(np.column_stack([g, np.tile(["u", "v"], 20)]), y)
+    titles = [ax.get_title() for ax in axes2[1:]]
+    assert len(set(titles)) == len(titles)
+    plt.close(fig2)
+
+    # Wood P-ML fast cho_solve gradient matches FD
+    from magli.wood._criteria import _eval_wood_criterion, _setup_penalties, _weighted_qr
+
+    Xb, Sb, _ = build_smooth_basis(x, bs="cr", k=8)
+    Xb = np.column_stack([Xb, np.ones(len(x))])
+    Sb = [np.pad(S, ((0, 1), (0, 1))) for S in Sb]
+    R, qty, ss_orth = _weighted_qr(Xb, y, None)
+    pen = _setup_penalties(Sb, None, Xb.shape[1])
+    eye_p = np.eye(Xb.shape[1])
+    r0 = np.array([0.5])
+    _, g_an = _eval_wood_criterion(r0, R, R.T @ R, R.T @ qty, qty, ss_orth, len(x), 0.0, "P-ML", 1.0, pen, eye_p, compute_grad=True)
+    eps = 1e-6
+    sp = _eval_wood_criterion(r0 + eps, R, R.T @ R, R.T @ qty, qty, ss_orth, len(x), 0.0, "P-ML", 1.0, pen, eye_p)[0]
+    sm = _eval_wood_criterion(r0 - eps, R, R.T @ R, R.T @ qty, qty, ss_orth, len(x), 0.0, "P-ML", 1.0, pen, eye_p)[0]
+    assert np.isclose(g_an[0], (sp - sm) / (2.0 * eps), rtol=1e-5, atol=1e-7)
+
+
+def test_review_fixes_tiebreak_lingam_params_repr_and_single_svd():
+    """Cover non-Gaussian n_jobs tie-break, eilers get_params sync, wood repr, and single-SVD _solve_constrained."""
+    import magli.eilers._solver as sol
+
+    rng = np.random.default_rng(0)
+    x = np.linspace(0.0, 1.0, 50)
+    # Exact tie on zero column 1 picks smallest l_idx deterministically across n_jobs
+    X_tie = np.column_stack([x, np.zeros(50)])
+    y_bin = rng.binomial(1, 0.2 + 0.6 * x).astype(float)
+    y_g = np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.1, 50)
+    lam_grid = np.array([[1.0, 0.1], [1.0, 10.0], [1.0, 100.0], [1.0, 1000.0]])
+    m1 = eilers.GAMCore("s(0, n_splines=6) + l(1)", family="binomial").gridsearch(
+        X_tie, y_bin, lam=lam_grid, search_terms="all", n_jobs=1
+    )
+    m2 = eilers.GAMCore("s(0, n_splines=6) + l(1)", family="binomial").gridsearch(
+        X_tie, y_bin, lam=lam_grid, search_terms="all", n_jobs=2
+    )
+    assert [t.lam for t in m1._terms] == [1.0, 0.1]
+    assert [t.lam for t in m2._terms] == [1.0, 0.1]
+
+    # eilers.LinGAM.gridsearch syncs _init_params
+    me_gs = eilers.LinGAM(n_splines=8, lam=0.6).gridsearch(x, y_g, n_splines=[6, 12], lam=[0.1, 1.0])
+    gp = me_gs.get_params()
+    assert gp["n_splines"] == me_gs.n_splines and gp["lam"] == me_gs.lam
+
+    # wood subclass __repr__ uses actual subclass name
+    assert repr(wood.LogisticGAM()).startswith("LogisticGAM(")
+    assert repr(wood.GammaGAM()).startswith("GammaGAM(")
+
+    # _solve_constrained reuses final iteration factors without an extra _pirls_factors call
+    orig = sol._pirls_factors
+    calls = [0]
+
+    def _counting(R: np.ndarray, P: np.ndarray):
+        calls[0] += 1
+        return orig(R, P)
+
+    sol._pirls_factors = _counting
+    try:
+        m_c = eilers.LinGAM(n_splines=8, lam=1.0, constraint="mono_inc").fit(x, y_g)
+    finally:
+        sol._pirls_factors = orig
+    assert m_c.is_fitted and calls[0] >= 1
+    # Verify exact parity between default fast path and monkeypatched path
+    m_d = eilers.LinGAM(n_splines=8, lam=1.0, constraint="mono_inc").fit(x, y_g)
+    assert np.allclose(m_d.coef_, m_c.coef_, atol=1e-12)
+    assert np.allclose(m_d.vcov(), m_c.vcov(), atol=1e-12)
+    # Specifically assert no extra trailing call after loop break in _solve_constrained
+    R_t, qty_t = np.eye(6), np.linspace(0.0, 1.0, 6)
+    calls[0] = 0
+    sol._pirls_factors = _counting
+    try:
+        # max_iter=1 should call _pirls_factors exactly once even with need_factors=True
+        sol._solve_constrained(R_t, qty_t, np.eye(6), [], [], max_iter=1, need_factors=True)
+    finally:
+        sol._pirls_factors = orig
+    assert calls[0] == 1

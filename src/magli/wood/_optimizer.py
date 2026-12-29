@@ -171,17 +171,22 @@ def _optimize_wood_rho(
         bounds=rho_bounds,
         options={"ftol": 1e-14, "gtol": 1e-10},
     )
+    opt_jac = (
+        np.asarray(opt.jac, dtype=float)
+        if opt.jac is not None
+        else np.full_like(opt.x, np.nan)
+    )
     n_starts = 1
-    hit_lo_descending = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
+    hit_lo_descending = (opt.x <= lo + 0.1) & (opt_jac > 1e-8)
     at_lo = opt.x <= lo + 0.1
     at_hi = opt.x >= hi - 0.1
-    stuck_interior = (~at_lo) & (~at_hi) & (np.abs(opt.jac) > 1e-6)
+    stuck_interior = (~at_lo) & (~at_hi) & (np.abs(opt_jac) > 1e-6)
     # Skip restart when REML/ML cleanly converges to the upper bound (noise/linear smooths).
     needs_restart = (
         not opt.success
         or np.any(at_lo)
         or (method not in ("REML", "ML", "P-REML", "P-ML") and np.any(opt.x >= hi - 5.0))
-        or np.any((opt.x >= hi - 5.0) & (opt.jac > 1e-8))
+        or np.any((opt.x >= hi - 5.0) & (opt_jac > 1e-8))
         or np.any(stuck_interior)
     )
     if needs_restart:
@@ -211,8 +216,13 @@ def _optimize_wood_rho(
         n_starts += 1
         if np.isfinite(opt2.fun) and (not np.isfinite(opt.fun) or opt2.fun < opt.fun):
             opt = opt2
+            opt_jac = (
+                np.asarray(opt.jac, dtype=float)
+                if opt.jac is not None
+                else np.full_like(opt.x, np.nan)
+            )
     for _ in range(4):
-        outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-8)
+        outward_lo = (opt.x <= lo + 0.1) & (opt_jac > 1e-8)
         if not np.any(outward_lo):
             break
         new_lo = np.where(outward_lo, np.maximum(-150.0, lo - 30.0), lo)
@@ -231,6 +241,11 @@ def _optimize_wood_rho(
         n_starts += 1
         if np.isfinite(opt_new.fun) and (not np.isfinite(opt.fun) or opt_new.fun < opt.fun):
             opt = opt_new
+            opt_jac = (
+                np.asarray(opt.jac, dtype=float)
+                if opt.jac is not None
+                else np.full_like(opt.x, np.nan)
+            )
         else:
             break
     opt_x = opt.x.copy()
@@ -254,7 +269,7 @@ def _optimize_wood_rho(
         "grad": np.asarray(raw_grad, dtype=float).copy(),
         "hess": None,
     }
-    outward_lo = (opt.x <= lo + 0.1) & (opt.jac > 1e-6)
+    outward_lo = (opt.x <= lo + 0.1) & (raw_grad / opt_scale > 1e-6)
     warn_outward = bool(np.any(outward_lo) or (not opt.success and at_lower_bound))
     if compute_final_details:
         best_score, best_coef, best_H_inv, best_rss, best_scale, best_edf = _eval(

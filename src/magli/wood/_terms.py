@@ -11,12 +11,11 @@ import numpy as np
 from scipy import linalg
 
 from .._linalg import _khatri_rao, _kron_blocks
-from .._terms import _FactorTerm, _LinearTerm
+from .._terms import _FactorTerm, _LinearTerm, _match_levels
 from .._terms import _Term as _WoodTerm
 from .._validation import (
     _expand_per_axis,
     _is_factor_column,
-    _missing_mask,
     _pop_alias,
     _require_bool,
     _require_int,
@@ -49,22 +48,9 @@ def _factor_levels(col: np.ndarray) -> np.ndarray:
 def _factor_by_mask(by_col: np.ndarray, level: Any) -> np.ndarray:
     """Return 1.0 where ``by_col == level``, 0.0 for other/unseen levels, NaN where missing."""
     arr = np.asarray(by_col).ravel()
-    miss = _missing_mask(arr)
-    out = np.zeros(len(arr), dtype=float)
-    lev_kind = np.asarray(level).dtype.kind
-    if not (
-        (arr.dtype.kind in ("U", "S", "T") and lev_kind not in ("U", "S", "T"))
-        or (lev_kind in ("U", "S", "T") and arr.dtype.kind not in ("U", "S", "T", "O"))
-    ):
-        eq = np.asarray(arr == level, dtype=bool)
-        if arr.dtype == object and isinstance(level, (bool, int, np.bool_, np.integer)):
-            lev_is_bool = isinstance(level, (bool, np.bool_))
-            cand = np.flatnonzero((~miss) & eq)
-            for idx in cand:
-                if isinstance(arr[idx], (bool, np.bool_)) == lev_is_bool:
-                    out[idx] = 1.0
-        else:
-            out[(~miss) & eq] = 1.0
+    lev_arr = np.array([level])
+    miss, matched, _ = _match_levels(arr, lev_arr)
+    out = matched.astype(float)
     if np.any(miss):
         out[miss] = np.nan
     return out
@@ -1013,7 +999,7 @@ class _WoodTensorTerm(_WoodTerm):
                 else:
                     Xi, Si, Zi = absorb_sum_to_zero_constraint(Xi, Si)
                 marg_Z.append(Zi)
-            if self.bs_per[i] not in ("cr", "cs", "cc", "re"):  # cr/cs/cc set noterp=TRUE in mgcv; re is unordered factor
+            if self.bs_per[i] not in ("cr", "cs", "cc", "cp", "re"):  # cr/cs/cc/cp set noterp=TRUE in mgcv; re is unordered factor
                 x_p = np.linspace(float(col.min()), float(col.max()), Xi.shape[1])
                 X_p = predict_smooth_basis(x_p, meta_i)
                 if Zi is not None:

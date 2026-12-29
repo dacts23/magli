@@ -8,7 +8,6 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy import stats
-from scipy.linalg import solve_triangular
 from scipy.spatial import cKDTree
 
 from ._terms import _is_smooth_term
@@ -294,7 +293,10 @@ def check_basis_dim(
                     if np.all(coords == 0.0):
                         coords = norm_cols
                     nn = min(3, nr - 1)
-                    ni = cKDTree(coords).query(coords, k=nn + 1)[1][:, 1:]
+                    raw_ni = cKDTree(coords).query(coords, k=nn + 1)[1]
+                    not_self = raw_ni != np.arange(nr)[:, None]
+                    keep = not_self & (np.cumsum(not_self, axis=1) <= nn)
+                    ni = raw_ni[keep].reshape(nr, nn)
                     v_obs = float(np.mean((rsd_sub[:, None] - rsd_sub[ni]) ** 2) / 2.0)
                     ve = np.empty(n_rep, dtype=float)
                     for r_i in range(n_rep):
@@ -378,30 +380,34 @@ class _ConcurvityResult(np.ndarray):
 def _concurvity_measures(
     Xi: np.ndarray, Xj: np.ndarray, beta: np.ndarray
 ) -> tuple[float, float, float]:
-    _, R2 = np.linalg.qr(np.column_stack([Xi, Xj]), mode="reduced")
-    r = Xi.shape[1]
-    R_rest = R2[:, r:]
-    if R_rest.shape[1] == 0:
+    if Xj.shape[1] == 0:
         return 0.0, float("nan"), float("nan")
-    Rt = np.linalg.qr(R_rest, mode="reduced")[1]
-    try:
-        A = solve_triangular(
-            Rt.T, R_rest[:r, :].T, lower=True, check_finite=False
-        )
-        sv = np.linalg.svd(A, compute_uv=False)
-        worst = float(sv[0] ** 2) if sv.size else 0.0
-    except (ValueError, np.linalg.LinAlgError):
-        worst = float("nan")
+    eps = np.finfo(float).eps
+    if Xi.shape[1] > 0:
+        Ui, si, _ = np.linalg.svd(Xi, full_matrices=False)
+        tol_i = max(Xi.shape) * eps * (float(si[0]) if si.size else 0.0)
+        Qi = Ui[:, si > tol_i]
+    else:
+        Qi = np.zeros((Xi.shape[0], 0), dtype=float)
+    Uj, sj, _ = np.linalg.svd(Xj, full_matrices=False)
+    tol_j = max(Xj.shape) * eps * (float(sj[0]) if sj.size else 0.0)
+    Qj = Uj[:, sj > tol_j]
+    if Qi.shape[1] == 0 or Qj.shape[1] == 0:
+        worst = 0.0
+    else:
+        sv = np.linalg.svd(Qi.T @ Qj, compute_uv=False)
+        worst = float(min(1.0, sv[0] ** 2)) if sv.size else 0.0
+    P_Xj = Qi.T @ Xj if Qi.shape[1] > 0 else np.zeros((0, Xj.shape[1]), dtype=float)
     with np.errstate(divide="ignore", invalid="ignore"):
-        denom_obs = float(np.sum((Rt @ beta) ** 2))
+        denom_obs = float(np.sum((Xj @ beta) ** 2))
         observed = (
-            float(np.sum((R_rest[:r, :] @ beta) ** 2) / denom_obs)
+            float(min(1.0, np.sum((P_Xj @ beta) ** 2) / denom_obs))
             if denom_obs > 0.0
             else float("nan")
         )
-        denom_est = float(np.sum(R_rest**2))
+        denom_est = float(np.sum(Xj**2))
         estimate = (
-            float(np.sum(R_rest[:r, :] ** 2) / denom_est)
+            float(min(1.0, np.sum(P_Xj**2) / denom_est))
             if denom_est > 0.0
             else float("nan")
         )
