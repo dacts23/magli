@@ -487,8 +487,6 @@ class _GAMBase:
             n = len(self._training_y)
         return float(n - self.edf_)
 
-    df_residuals = df_residual
-
     def influence(self) -> np.ndarray:
         """Return hat-matrix diagonal (leverage) values at the training data."""
         _, st = self._fitted_state()
@@ -1556,7 +1554,8 @@ class _GAMBase:
             if getattr(t, "constraint", None)
         ]
         c_info = f"  constraints: {', '.join(constrained)}" if constrained else ""
-        return f"GAM Fit  (GCV={s['GCV']:.3f}, EDF={s['edof']:.1f}, n={s['n_samples']}){c_info}"
+        crit_lbl = "UBRE" if "UBRE" in s else "GCV"
+        return f"GAM Fit  ({crit_lbl}={s[crit_lbl]:.3f}, EDF={s['edof']:.1f}, n={s['n_samples']}){c_info}"
 
     def plot_diagnostics(
         self,

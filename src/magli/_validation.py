@@ -257,18 +257,28 @@ def _normalize_wood_method(method: Any) -> str:
     )
 
 
+def _require_pos_float(val: Any, msg: str) -> float:
+    """Validate and coerce a finite positive real float, rejecting bools/complex."""
+    if isinstance(
+        val, (bool, np.bool_, complex, np.complexfloating)
+    ) or not isinstance(val, (int, float, np.number)):
+        raise ValueError(msg)
+    out = float(val)
+    if not np.isfinite(out) or out <= 0.0:
+        raise ValueError(msg)
+    return out
+
+
+def _validate_gamma(gamma: Any) -> float:
+    """Validate positive finite GCV/REML inflation multiplier, rejecting bools/complex."""
+    return _require_pos_float(gamma, "gamma must be finite and positive.")
+
+
 def _validate_scale(scale: Any) -> float | None:
     """Validate optional known residual variance scale."""
     if scale is None:
         return None
-    if isinstance(
-        scale, (bool, np.bool_, complex, np.complexfloating)
-    ) or not isinstance(scale, (int, float, np.number)):
-        raise ValueError("scale must be finite and positive when supplied.")
-    scale_val = float(scale)
-    if not np.isfinite(scale_val) or scale_val <= 0.0:
-        raise ValueError("scale must be finite and positive when supplied.")
-    return scale_val
+    return _require_pos_float(scale, "scale must be finite and positive when supplied.")
 
 
 def _require_bool(val: Any, name: str, *, allow_int01: bool = False) -> bool:

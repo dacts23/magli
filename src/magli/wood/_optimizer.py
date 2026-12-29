@@ -9,7 +9,7 @@ import numpy as np
 from scipy import optimize
 
 from .._linalg import _fit_summary_stats, _gcv_score, _qr_compress
-from .._validation import _normalize_wood_method, _validate_scale
+from .._validation import _normalize_wood_method, _validate_gamma, _validate_scale
 from ._criteria import (
     _assemble_penalty,
 )
@@ -423,8 +423,7 @@ def fit_wood_engine(
         )
     n, p = X.shape
     method = _normalize_wood_method(method)
-    if not np.isfinite(gamma) or gamma <= 0.0:
-        raise ValueError("gamma must be finite and positive.")
+    gamma = _validate_gamma(gamma)
 
     y_raw = np.asarray(y, dtype=float)
     off = _validate_offset_vec(offset, n)

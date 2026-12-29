@@ -17,6 +17,7 @@ from .._validation import (
     _require_nonneg_float,
     _resolve_lingam_params,
     _resolve_weights_arg,
+    _validate_gamma,
     _validate_xyw,
 )
 from ._criteria import _weighted_qr
@@ -327,9 +328,7 @@ class LinGAM(_UnivariateGuardMixin, GAMCore):
         best_model : LinGAM
             Optimal fitted model.
         """
-        gamma = self.gamma if gamma is None else float(gamma)
-        if not np.isfinite(gamma) or gamma <= 0.0:
-            raise ValueError("gamma must be finite and positive.")
+        gamma = self.gamma if gamma is None else _validate_gamma(gamma)
         _check_univariate_x(x)
         w_in = _resolve_weights_arg(weights, sample_weight)
         fit_cols = list(x.columns) if hasattr(x, "columns") else None

@@ -588,8 +588,7 @@ class Family:
                 eta_safe = np.where(active, eta, 1.0)
                 dev = float(np.sum(w * (y - 1.0 / eta_safe) ** 2))
                 return dev if np.isfinite(dev) else float("inf")
-        mu = self.clip_mu(self.link.link_inv(np.clip(eta, -50.0, 50.0)))
-        return self.deviance(y, mu, w)
+        raise ValueError(f"unsupported family/link ({self.name!r}, {self.link.name!r})")
 
     def deviance(self, y, mu, weights) -> float:
         return float(np.sum(self.deviance_resids(y, mu, weights)))

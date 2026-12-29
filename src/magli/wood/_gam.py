@@ -21,6 +21,7 @@ from .._validation import (
     _require_bool,
     _require_int,
     _resolve_weights_arg,
+    _validate_gamma,
     _validate_scale,
     _validate_xyw,
 )
@@ -96,9 +97,7 @@ class GAMCore(_GAMBase):
         }
         self.formula = formula
         self.method = _normalize_wood_method(method)
-        self.gamma = float(gamma)
-        if not np.isfinite(self.gamma) or self.gamma <= 0.0:
-            raise ValueError("gamma must be finite and positive.")
+        self.gamma = _validate_gamma(gamma)
         self.fit_intercept = _require_bool(fit_intercept, "fit_intercept", allow_int01=True)
         self.spline_order = _require_int(spline_order, "spline_order")
         if self.spline_order < 1:
@@ -108,6 +107,8 @@ class GAMCore(_GAMBase):
         self.family = family
         self.link = link
         self._fam = resolve_family(family, link)
+        if self.scale is not None and self._fam.known_scale and self.scale != self._fam.default_scale:
+            raise ValueError("scale cannot be overridden for known-scale families")
 
         configs = parse_formula(formula)
         raw_offset_features = [
@@ -357,9 +358,7 @@ class GAMCore(_GAMBase):
             raise ValueError(
                 f"Specify only one of {', '.join(supplied_grids)}, not multiple."
             )
-        gamma = self.gamma if gamma is None else float(gamma)
-        if not np.isfinite(gamma) or gamma <= 0.0:
-            raise ValueError("gamma must be finite and positive.")
+        gamma = self.gamma if gamma is None else _validate_gamma(gamma)
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)
         x_arr, y_arr, w_arr = _validate_xyw(

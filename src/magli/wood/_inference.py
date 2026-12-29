@@ -251,19 +251,41 @@ def _assess_fit_degeneracy(
     p: int,
     compute_inference: bool,
     optimizer_info: dict[str, Any],
+    *,
+    offset: np.ndarray | None = None,
+    family: Any | None = None,
 ) -> tuple[bool, bool, bool, float]:
     """Detect constant response, zero scale, saturation, and rank/collinearity issues."""
     eps = np.finfo(float).eps
-    constant_response = _is_constant_response(y_work, weights)
+    constant_response = _is_constant_response(y_work, weights) and (
+        offset is None or _is_constant_response(offset, weights)
+    )
     w_ref = weights if weights is not None else np.ones_like(y_work)
-    y_scale_sum = float(np.sum(w_ref * y_work**2))
+    active = w_ref > 0.0
+    base_fam = family._base_family if family is not None else "gaussian"
+    if base_fam == "gaussian":
+        dev_scale_ref = float(np.sum(w_ref[active] * y_work[active] ** 2))
+    elif base_fam == "inverse_gaussian":
+        dev_scale_ref = float(
+            np.sum(
+                w_ref[active]
+                / np.maximum(np.abs(y_work[active]), np.finfo(float).tiny)
+            )
+        )
+    elif base_fam == "poisson":
+        dev_scale_ref = float(
+            np.sum(w_ref[active] * np.maximum(np.abs(y_work[active]), 1.0))
+        )
+    else:
+        # gamma, binomial, quasibinomial
+        dev_scale_ref = float(np.sum(w_ref[active]))
     zero_scale_floor = 100.0 * eps**2
     zero_scale = bool(
         known_scale is None
         and (
             constant_response
             or best_rss_out <= 0.0
-            or best_rss_out <= zero_scale_floor * max(y_scale_sum, 0.0)
+            or best_rss_out <= zero_scale_floor * max(dev_scale_ref, 0.0)
         )
     )
     is_saturated = bool(

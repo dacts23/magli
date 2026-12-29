@@ -25,6 +25,7 @@ from .._validation import (
     _require_bool,
     _require_int,
     _resolve_weights_arg,
+    _validate_gamma,
     _validate_xyw,
 )
 from ._family_fit import _compute_eilers_term_tests, _fit_family, _prepare_fit_inputs
@@ -373,9 +374,7 @@ class GAMCore(_GAMBase):
             raise ValueError(
                 f"Unrecognised kwargs for gridsearch(): {list(kwargs.keys())}"
             )
-        gamma = float(gamma)
-        if not np.isfinite(gamma) or gamma <= 0.0:
-            raise ValueError("gamma must be finite and positive.")
+        gamma = _validate_gamma(gamma)
 
         w_in = _resolve_weights_arg(weights, sample_weight)
         x_raw, fit_cols = self._prepare_fit_x(x)

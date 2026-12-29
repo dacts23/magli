@@ -10,7 +10,7 @@ from scipy import linalg, optimize
 
 from .._families import Family
 from .._linalg import _qr_compress
-from .._validation import _normalize_wood_method, _validate_scale
+from .._validation import _normalize_wood_method, _validate_gamma, _validate_scale
 from ._criteria import (
     _assemble_penalty,
     _ml_range_logdet_and_inv,
@@ -560,6 +560,8 @@ def _eval_wood_family_criterion(
     phi_fixed: float | None = None,
     n_gcv: int | None = None,
     coef_init: np.ndarray | None = None,
+    coef_init_fallback: np.ndarray | None = None,
+    warm_out: list[np.ndarray | None] | None = None,
 ) -> Any:
     """Evaluate non-Gaussian Wood smoothing criterion at log smoothing parameters ``rho_vec``.
 
@@ -580,6 +582,17 @@ def _eval_wood_family_criterion(
         X, y, w, off, S_total, family, pen=pen, sp_vals=current_sp, coef_init=coef_init
     )
     active = w > 0.0
+    if warm_out is not None:
+        bounded_eta_ok = (
+            not family.link.has_exp_eta_cap
+            or family.link.name == "log"
+            or not np.any(active)
+            or bool(np.all(np.abs(pirls["eta"][active]) < 20.0))
+        )
+        if pirls["converged"] and np.all(np.isfinite(pirls["coef"])) and bounded_eta_ok:
+            warm_out[0] = pirls["coef"]
+        elif coef_init_fallback is not None:
+            warm_out[0] = coef_init_fallback
     if phi_fixed is None and family.known_scale:
         phi_eff: float | None = float(family.default_scale)
     else:
@@ -602,7 +615,7 @@ def _eval_wood_family_criterion(
             compute_grad,
             phi_fixed=phi_eff,
         )
-    elif method in ("REML", "ML", "P-REML", "P-ML"):
+    else:
         ls_val = (
             family.ls_sat(y, w, scale=phi_eff)
             if (ls_sat is None and phi_eff is not None)
@@ -624,11 +637,6 @@ def _eval_wood_family_criterion(
             n_obs=n_obs,
             phi_fixed=phi_eff,
             gamma=gamma,
-        )
-    else:
-        raise NotImplementedError(
-            f"Free smoothing parameter estimation for non-Gaussian Wood GAMs "
-            f"with method='{method}' is not implemented."
         )
 
     if compute_grad:
@@ -673,13 +681,8 @@ def _resolve_family_sp(
             best_sp[idx] = float(valid_sp[idx])
         opt_x = np.log(np.array([best_sp[idx] for idx in free_indices], dtype=float))
         return best_sp, opt_x, None, "smoothing parameters supplied", False
-    if method not in ("GCV", "GCV.CP", "UBRE", "REML", "ML", "P-REML", "P-ML"):
-        raise NotImplementedError(
-            "Free smoothing parameter estimation for non-Gaussian Wood GAMs "
-            f"with method='{method}' is not implemented."
-        )
     mu_init = family.init_mu(y_arr, w)
-    eta_init = family.link.clip_eta(family.link.link(mu_init))
+    eta_init = family.clip_pirls_eta(family.link.link(mu_init))
     W_init, _ = family.fisher_score_weights(y_arr, mu_init, eta_init, w, active)
     XtWX_init = X.T @ (W_init[:, None] * X)
     y_energy = (
@@ -763,8 +766,7 @@ def fit_wood_family_engine(
     del _qr_cache  # Non-Gaussian PIRLS updates working weights every iteration.
     n, p = X.shape
     method = _normalize_wood_method(method)
-    if not np.isfinite(gamma) or gamma <= 0.0:
-        raise ValueError("gamma must be finite and positive.")
+    gamma = _validate_gamma(gamma)
     _validate_scale(scale)
     if scale is not None and family.known_scale and scale != family.default_scale:
         raise ValueError("scale cannot be overridden for known-scale families")
@@ -808,6 +810,8 @@ def fit_wood_family_engine(
     else:
         coef_init0 = np.zeros(p, dtype=float)
 
+    warm_coef: list[np.ndarray | None] = [coef_init0]
+
     def _eval(
         rho_vec: np.ndarray,
         *,
@@ -832,7 +836,9 @@ def fit_wood_family_engine(
             ls_sat=ls_sat if phi_fixed_override is None else None,
             phi_fixed=phi_fixed if phi_fixed_override is None else phi_fixed_override,
             n_gcv=n,
-            coef_init=coef_init0 if coef_init_override is None else coef_init_override,
+            coef_init=warm_coef[0] if coef_init_override is None else coef_init_override,
+            coef_init_fallback=coef_init0 if coef_init_override is None else None,
+            warm_out=warm_coef if coef_init_override is None else None,
         )
 
     best_sp, opt_x, opt_updates, opt_message, warn_outward = _resolve_family_sp(
@@ -893,6 +899,7 @@ def fit_wood_family_engine(
         y_arr, weights, n, n_obs, deviance, total_edf,
         None if scale_estimated else float(scale_val),
         R, XtWX + S_final, p, compute_inference, optimizer_info,
+        offset=off, family=family,
     )
     if is_saturated and scale_estimated:
         scale_val = float("nan")

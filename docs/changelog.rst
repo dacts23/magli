@@ -1,6 +1,22 @@
 Changelog
 =========
 
+Version 2.12.3
+--------------
+*Released 2026-12-29*
+
+* **Wood Backend Fixes**:
+  - Included ``offset`` in ``_assess_fit_degeneracy()`` so non-Gaussian Wood models with constant ``y`` and a varying offset are no longer falsely flagged as ``constant_response=True`` (matching Eilers and R ``mgcv``).
+  - Scaled the ``zero_scale`` deviance reference sum by family in ``_assess_fit_degeneracy()`` (``sum(w)`` for Gamma/binomial/quasi, ``sum(w / max(|y|, tiny))`` for Inverse Gaussian, ``sum(w * max(|y|, 1))`` for Poisson) so large-magnitude Gamma and Inverse Gaussian fits no longer zero out ``scale``, ``Vp``, ``Ve``, and ``se``.
+  - Added warm-started PIRLS in ``fit_wood_family_engine()`` with a reset guard (``coef_init_fallback`` and ``|eta| < 20`` on bounded-``eta`` links) so multi-term binomial REML runs with far fewer inner iterations (454 vs 1264 on 4-smooth binomial) while matching cold-start exactly on nearly-separated fits.
+  - Switched ``_resolve_family_sp()`` to ``family.clip_pirls_eta()``, removed unreachable ``NotImplementedError`` branches in ``wood/_pirls.py``, and validated known-scale overrides eagerly in ``wood.GAMCore.__init__()``.
+* **Shared Core, Diagnostics, Plotting & Tooling Fixes**:
+  - Matched ``plot_diagnostics()`` panel 4 deviance explained to ``wood/_pirls.py`` for no-intercept Wood non-Gaussian models (using ``fit_intercept=True, offset=None`` in ``null_deviance()``).
+  - Fixed ``_GAMBase._overall_plot_title()`` to label known-scale Eilers plots with ``UBRE=`` instead of ``GCV=``.
+  - Extracted shared ``_require_pos_float()`` / ``_validate_gamma()`` in ``_validation.py`` to reject bools, strings, and complex values consistently across constructors, gridsearch, and engines.
+  - Replaced unreachable ``deviance_from_eta()`` fallback with ``ValueError``, removed unused ``df_residuals`` alias, and added ``pythonpath = ["src"]`` to ``pyproject.toml`` under ``[tool.pytest.ini_options]``.
+  - Added unit and R ``mgcv 1.9.4`` parity tests in ``tests/test_audit_fixes.py`` and ``tests/test_audit_fixes_vs_r.py`` covering all audit/review edge cases.
+
 Version 2.12.2
 --------------
 *Released 2026-12-28*

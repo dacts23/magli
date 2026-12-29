@@ -546,7 +546,12 @@ def plot_diagnostics(
         dev = float(family.deviance(y_arr, y_fit, w_eff))
         null_dev = float(
             family.null_deviance(
-                y_arr, w_eff, off_total, fit_intercept=model.fit_intercept
+                y_arr,
+                w_eff,
+                (off_total if model.fit_intercept else None)
+                if model._scale_is_var
+                else off_total,
+                fit_intercept=True if model._scale_is_var else model.fit_intercept,
             )
         )
         dev_expl = (

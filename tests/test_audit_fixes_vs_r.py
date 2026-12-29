@@ -593,3 +593,274 @@ def test_bool_factor_by_fast_path_and_lingam_subclasses_vs_mgcv():
     assert np.isclose(mb.edf_, r["mb_edf"], atol=2e-2)
     assert np.allclose(mg.fitted(), r["mg_fit"], atol=1e-3)
     assert np.isclose(mg.edf_, r["mg_edf"], atol=2e-2)
+
+
+def test_ponytail_audit_fixes_vs_mgcv():
+    """Verify numerical parity vs R mgcv 1.9.4 on all ponytail-audit edge cases."""
+    rng = np.random.default_rng(0)
+    x = np.linspace(0.0, 1.0, 80)
+    off = 1.2 * np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.25, 80)
+    y_const = np.full(80, 2.0)
+
+    x2 = np.linspace(0.0, 1.0, 100)
+    mu2 = np.exp(1.0 + 0.5 * np.sin(2.0 * np.pi * x2))
+    y_g1 = rng.gamma(shape=5.0, scale=mu2 / 5.0)
+    y_g16 = y_g1 * 1e16
+    y_g25 = y_g1 * 1e25
+    y_ig1 = rng.wald(mean=mu2, scale=20.0)
+    y_ig11 = y_ig1 * 1e11
+
+    rng7 = np.random.default_rng(7)
+    y_pois_noint = rng7.poisson(np.exp(0.5 + np.sin(2.0 * np.pi * x))).astype(float)
+    y_gam_noint = rng7.gamma(shape=5.0, scale=np.exp(0.5 + np.sin(2.0 * np.pi * x)) / 5.0)
+    x_lin = rng7.normal(0.0, 1.0, 80)
+    y_an = np.sin(2.0 * np.pi * x) + 0.8 * x_lin + off + rng7.normal(0.0, 0.25, 80)
+
+    n_multi = 300
+    Xm = rng7.uniform(0.0, 1.0, (n_multi, 4))
+    etam = (
+        np.sin(2.0 * np.pi * Xm[:, 0])
+        + 0.5 * np.cos(2.0 * np.pi * Xm[:, 1])
+        + 0.3 * Xm[:, 2]
+        - 0.4 * Xm[:, 3]
+    )
+    yb_m = rng7.binomial(1, expit(etam)).astype(float)
+    yg_m = rng7.gamma(shape=6.0, scale=np.exp(0.5 + 0.5 * etam) / 6.0)
+
+    r = run_r(
+        """
+        d1 <- data.frame(
+          x = payload$x, off = payload$off, y_const = payload$y_const,
+          y_pois_noint = payload$y_pois_noint, y_gam_noint = payload$y_gam_noint,
+          x_lin = payload$x_lin, y_an = payload$y_an
+        )
+        d2 <- data.frame(
+          x2 = payload$x2, y_g1 = payload$y_g1, y_g16 = payload$y_g16,
+          y_g25 = payload$y_g25, y_ig1 = payload$y_ig1, y_ig11 = payload$y_ig11
+        )
+        dm <- data.frame(
+          x0 = payload$Xm[, 1], x1 = payload$Xm[, 2],
+          x2 = payload$Xm[, 3], x3 = payload$Xm[, 4],
+          yb = payload$yb_m, yg = payload$yg_m
+        )
+        pack <- function(m) {
+          sm <- summary(m)
+          list(
+            sp = as.numeric(m$sp),
+            scale = as.numeric(m$sig2),
+            dev = as.numeric(deviance(m)),
+            dev_expl = as.numeric(sm$dev.expl),
+            edf = as.numeric(sm$edf),
+            stat = as.numeric(sm$s.table[, 3]),
+            pval = as.numeric(sm$s.table[, 4]),
+            se = as.numeric(sqrt(diag(m$Vp))),
+            fit = as.numeric(fitted(m)),
+            score = as.numeric(m$gcv.ubre),
+            edf2 = if (!is.null(m$edf2)) sum(m$edf2) else NULL,
+            vc_diag = if (!is.null(m$Vc)) as.numeric(diag(m$Vc)) else NULL
+          )
+        }
+        m_pois_co <- gam(y_const ~ s(x, k = 10, bs = "cr") + offset(off), data = d1, family = poisson(), method = "REML")
+        m_gam_co  <- gam(y_const ~ s(x, k = 10, bs = "cr") + offset(off), data = d1, family = Gamma("log"), method = "GCV.Cp")
+        m_qp_co   <- gam(y_const ~ s(x, k = 10, bs = "cr") + offset(off), data = d1, family = quasipoisson(), method = "GCV.Cp")
+
+        m_g1  <- gam(y_g1 ~ s(x2, k = 8, bs = "cr"), data = d2, family = Gamma("log"), method = "REML")
+        m_g16 <- gam(y_g16 ~ s(x2, k = 8, bs = "cr"), data = d2, family = Gamma("log"), method = "REML")
+        m_g25 <- gam(y_g25 ~ s(x2, k = 8, bs = "cr"), data = d2, family = Gamma("log"), method = "REML")
+        m_ig1  <- gam(y_ig1 ~ s(x2, k = 8, bs = "cr"), data = d2, family = inverse.gaussian("log"), method = "REML")
+        m_ig11 <- gam(y_ig11 ~ s(x2, k = 8, bs = "cr"), data = d2, family = inverse.gaussian("log"), method = "REML")
+
+        m_an1 <- gam(y_an ~ s(x, k = 8, bs = "cr") + offset(off), data = d1, method = "REML")
+        m_an2 <- gam(y_an ~ s(x, k = 8, bs = "cr") + x_lin + offset(off), data = d1, method = "REML")
+        an <- anova(m_an1, m_an2, test = "F")
+
+        m_np <- gam(y_pois_noint ~ 0 + s(x, k = 8, bs = "cr"), data = d1, family = poisson(), method = "REML")
+        m_ng <- gam(y_gam_noint ~ 0 + s(x, k = 8, bs = "cr"), data = d1, family = Gamma("log"), method = "REML")
+
+        m_mb <- gam(yb ~ s(x0, k = 10, bs = "cr") + s(x1, k = 10, bs = "cr") + s(x2, k = 10, bs = "cr") + s(x3, k = 10, bs = "cr"),
+                    data = dm, family = binomial(), method = "REML")
+        m_mg <- gam(yg ~ s(x0, k = 10, bs = "cr") + s(x1, k = 10, bs = "cr") + s(x2, k = 10, bs = "cr") + s(x3, k = 10, bs = "cr"),
+                    data = dm, family = Gamma("log"), method = "REML")
+
+        cat(toJSON(list(
+          pois_co = pack(m_pois_co),
+          gam_co = pack(m_gam_co),
+          qp_co = pack(m_qp_co),
+          g1 = pack(m_g1),
+          g16 = pack(m_g16),
+          g25 = pack(m_g25),
+          ig1 = pack(m_ig1),
+          ig11 = pack(m_ig11),
+          an = list(
+            res_df = as.numeric(an$`Resid. Df`),
+            res_dev = as.numeric(an$`Resid. Dev`),
+            df = as.numeric(an$Df[2]),
+            dev = as.numeric(an$Deviance[2]),
+            f = as.numeric(an$F[2]),
+            p = as.numeric(an$`Pr(>F)`[2])
+          ),
+          noint_p = pack(m_np),
+          noint_g = pack(m_ng),
+          multi_b = pack(m_mb),
+          multi_g = pack(m_mg)
+        ), digits = 16, auto_unbox = TRUE))
+        """,
+        payload={
+            "x": x, "off": off, "y_const": y_const,
+            "x2": x2, "y_g1": y_g1, "y_g16": y_g16, "y_g25": y_g25,
+            "y_ig1": y_ig1, "y_ig11": y_ig11,
+            "y_pois_noint": y_pois_noint, "y_gam_noint": y_gam_noint,
+            "x_lin": x_lin, "y_an": y_an,
+            "Xm": Xm, "yb_m": yb_m, "yg_m": yg_m,
+        },
+    )
+
+    X_off = np.column_stack([x, off])
+    # 1. Constant y + varying offset
+    for fam, link, meth, key, check_vc in (
+        ("poisson", "log", "REML", "pois_co", True),
+        ("gamma", "log", "GCV.Cp", "gam_co", False),
+        ("quasipoisson", "log", "GCV.Cp", "qp_co", False),
+    ):
+        m = wood.GAMCore("s(0, k=10, bs='cr') + offset(1)", family=fam, link=link, method=meth).fit(X_off, y_const)
+        rr = r[key]
+        assert m.statistics_["constant_response"] is False
+        assert m.statistics_["zero_scale"] is False
+        assert np.isclose(m.statistics_["sp"][0], rr["sp"], rtol=5e-2)
+        assert np.isclose(m.scale_, rr["scale"], rtol=2e-2)
+        assert np.isclose(m.deviance(), rr["dev"], rtol=1e-4)
+        assert np.isclose(m.edf_, rr["edf"] + 1.0, atol=2e-2)
+        assert np.isclose(m.statistics_["f_stat_per_term"][0], rr["stat"], rtol=5e-2)
+        assert np.isclose(m.statistics_["p_values_per_term"][0], rr["pval"], atol=1e-6)
+        assert np.isclose(m.statistics_["se"][-1], rr["se"][0], rtol=2e-2)
+        if check_vc:
+            assert m.statistics_["Vc"] is not None
+            assert np.isclose(m.statistics_["edof_aic"], rr["edf2"], atol=5e-2)
+
+    # 2. Large-magnitude Gamma and Inverse Gaussian
+    for cls, link, y_cur, key in (
+        (wood.GammaGAM, "log", y_g1, "g1"),
+        (wood.GammaGAM, "log", y_g16, "g16"),
+        (wood.GammaGAM, "log", y_g25, "g25"),
+        (wood.InvGaussGAM, "log", y_ig1, "ig1"),
+        (wood.InvGaussGAM, "log", y_ig11, "ig11"),
+    ):
+        m = cls(k=8, bs="cr", link=link, method="REML").fit(x2, y_cur)
+        rr = r[key]
+        assert m.statistics_["zero_scale"] is False
+        assert np.isclose(m.statistics_["sp"][0], rr["sp"], rtol=5e-2)
+        assert np.isclose(m.scale_, rr["scale"], rtol=2e-2)
+        assert np.isclose(m.deviance(), rr["dev"], rtol=1e-4)
+        assert np.isclose(m.edf_, rr["edf"] + 1.0, atol=2e-2)
+        assert np.isclose(m.statistics_["edof_aic"], rr["edf2"], atol=5e-2)
+        assert np.isclose(m.statistics_["f_stat_per_term"][0], rr["stat"], rtol=5e-2)
+        assert np.isclose(m.statistics_["p_values_per_term"][0], rr["pval"], atol=1e-5)
+        assert np.isclose(m.statistics_["se"][-1], rr["se"][0], rtol=2e-2)
+        assert np.isclose(m.statistics_["Vc"][-1, -1], rr["vc_diag"][0], rtol=5e-2)
+
+    # 3. ANOVA with matching offsets vs R mgcv::anova.gam()
+    X_an = np.column_stack([x, x_lin, off])
+    m_an1 = wood.GAMCore("s(0, k=8, bs='cr') + offset(2)", method="REML").fit(X_an, y_an)
+    m_an2 = wood.GAMCore("s(0, k=8, bs='cr') + l(1) + offset(2)", method="REML").fit(X_an, y_an)
+    an_py = m_an1.anova(m_an2, test="F")
+    assert np.allclose(an_py["res_df"], r["an"]["res_df"], atol=5e-2)
+    assert np.allclose(an_py["res_dev"], r["an"]["res_dev"], rtol=1e-4)
+    assert np.isclose(an_py["df"][1], r["an"]["df"], atol=5e-2)
+    assert np.isclose(an_py["deviance"][1], r["an"]["dev"], rtol=1e-3)
+    assert np.isclose(an_py["f_stat"][1], r["an"]["f"], rtol=2e-2)
+    assert np.isclose(an_py["p_value"][1], r["an"]["p"], rtol=5e-2, atol=1e-6)
+
+    # 4. No-intercept non-Gaussian deviance explained (plot_diagnostics & summary)
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    for fam, link, y_n, key in (
+        ("poisson", "log", y_pois_noint, "noint_p"),
+        ("gamma", "log", y_gam_noint, "noint_g"),
+    ):
+        m = wood.GAMCore("s(0, k=8, bs='cr')", family=fam, link=link, fit_intercept=False, method="REML").fit(x, y_n)
+        assert np.isclose(m.deviance_explained(), r[key]["dev_expl"], atol=1e-3)
+        fig, axes = m.plot_diagnostics(x, y_n)
+        assert f"Dev. expl.={r[key]['dev_expl'] * 100:.1f}%" in axes[3].get_title()
+        plt.close(fig)
+
+    # 5. Multi-term 4-smooth binomial & Gamma REML (warm-started PIRLS)
+    for fam, link, y_m, key in (
+        ("binomial", "logit", yb_m, "multi_b"),
+        ("gamma", "log", yg_m, "multi_g"),
+    ):
+        m = wood.GAMCore(
+            "s(0, k=10, bs='cr') + s(1, k=10, bs='cr') + s(2, k=10, bs='cr') + s(3, k=10, bs='cr')",
+            family=fam, link=link, method="REML",
+        ).fit(Xm, y_m)
+        rr = r[key]
+        assert np.allclose(m.fitted(), rr["fit"], rtol=2e-3, atol=2e-3)
+        assert np.isclose(m.edf_, sum(rr["edf"]) + 1.0, atol=5e-2)
+        assert np.isclose(m.statistics_["score"], rr["score"], rtol=1e-3, atol=1e-2)
+        assert np.isclose(m.statistics_["edof_aic"], rr["edf2"], atol=0.1)
+        assert np.isclose(m.statistics_["Vc"][-1, -1], rr["vc_diag"][0], rtol=5e-2)
+
+
+def test_ponytail_review_warmstart_edge_cases_vs_mgcv():
+    """Verify separated 2-smooth binomial and non-canonical warm-started REML fits match R mgcv."""
+    rng123 = np.random.default_rng(123)
+    X2 = rng123.uniform(0.0, 1.0, (120, 2))
+    y_sep2 = ((X2[:, 0] + 0.5 * X2[:, 1] + rng123.normal(0.0, 0.05, 120)) > 0.75).astype(float)
+    x = np.linspace(0.0, 1.0, 100)
+    y_gi = rng123.gamma(shape=4.0, scale=(1.5 + 1.2 * np.sin(2.0 * np.pi * x)) / 4.0)
+    y_ps = rng123.poisson((1.5 + 0.8 * np.sin(2.0 * np.pi * x)) ** 2).astype(float)
+    y_gau_inv = 1.0 / (0.8 + 0.4 * np.sin(2.0 * np.pi * x)) + rng123.normal(0.0, 0.05, 100)
+
+    r = run_r(
+        """
+        d2 <- data.frame(x0 = payload$X2[, 1], x1 = payload$X2[, 2], y_sep2 = payload$y_sep2)
+        d1 <- data.frame(x = payload$x, y_gi = payload$y_gi, y_ps = payload$y_ps, y_gau_inv = payload$y_gau_inv)
+        pack <- function(m) {
+          list(
+            sp = as.numeric(m$sp),
+            scale = as.numeric(m$sig2),
+            dev = as.numeric(deviance(m)),
+            edf = sum(m$edf),
+            fit = as.numeric(fitted(m)),
+            score = as.numeric(m$gcv.ubre),
+            edf2 = if (!is.null(m$edf2)) sum(m$edf2) else NULL,
+            vc0 = if (!is.null(m$Vc)) as.numeric(diag(m$Vc)[1]) else NULL
+          )
+        }
+        cat(toJSON(list(
+          sep_2d_bin = pack(gam(y_sep2 ~ s(x0, k=8, bs="cr") + s(x1, k=8, bs="cr"), data=d2, family=binomial(), method="REML")),
+          gamma_id   = pack(gam(y_gi ~ s(x, k=8, bs="cr"), data=d1, family=Gamma("identity"), method="REML")),
+          pois_sqrt  = pack(gam(y_ps ~ s(x, k=8, bs="cr"), data=d1, family=poisson("sqrt"), method="REML")),
+          gauss_inv  = pack(gam(y_gau_inv ~ s(x, k=8, bs="cr"), data=d1, family=gaussian("inverse"), method="REML"))
+        ), digits = 16, auto_unbox = TRUE))
+        """,
+        payload={"X2": X2, "y_sep2": y_sep2, "x": x, "y_gi": y_gi, "y_ps": y_ps, "y_gau_inv": y_gau_inv},
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        ms = wood.GAMCore(
+            "s(0, k=8, bs='cr') + s(1, k=8, bs='cr')", family="binomial", method="REML"
+        ).fit(X2, y_sep2)
+    assert np.allclose(ms.fitted(), r["sep_2d_bin"]["fit"], atol=1e-4)
+    assert ms.deviance() < 1e-4
+
+    for fam, link, y_cur, key in (
+        ("gamma", "identity", y_gi, "gamma_id"),
+        ("poisson", "sqrt", y_ps, "pois_sqrt"),
+        ("gaussian", "inverse", y_gau_inv, "gauss_inv"),
+    ):
+        m = wood.GAMCore("s(0, k=8, bs='cr')", family=fam, link=link, method="REML").fit(x, y_cur)
+        rr = r[key]
+        assert m.statistics_["optimizer"]["success"] is True
+        assert np.isclose(m.statistics_["sp"][0], rr["sp"], rtol=1e-3)
+        assert np.isclose(m.scale_, rr["scale"], rtol=1e-4)
+        assert np.isclose(m.deviance(), rr["dev"], rtol=1e-4)
+        assert np.isclose(m.edf_, rr["edf"], atol=1e-3)
+        assert np.allclose(m.fitted(), rr["fit"], atol=1e-4)
+        assert np.isclose(m.statistics_["score"], rr["score"], atol=1e-4)
+        assert np.isclose(m.statistics_["edof_aic"], rr["edf2"], atol=1e-3)
+        assert np.isclose(m.statistics_["Vc"][-1, -1], rr["vc0"], rtol=1e-3)
+

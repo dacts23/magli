@@ -733,3 +733,199 @@ def test_review_fixes_tiebreak_lingam_params_repr_and_single_svd():
     finally:
         sol._pirls_factors = orig
     assert calls[0] == 1
+
+
+def test_ponytail_audit_fixes():
+    """Cover Wood constant-y+offset, large-y zero_scale, matching-offset ANOVA, plot consistency, UBRE title, gamma validation, eager known-scale check, and df_residuals removal."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from magli.wood._optimizer import fit_wood_engine
+    from magli.wood._pirls import fit_wood_family_engine
+
+    rng = np.random.default_rng(0)
+    x = np.linspace(0.0, 1.0, 80)
+    off = 1.2 * np.sin(2.0 * np.pi * x) + rng.normal(0.0, 0.25, 80)
+    X_off = np.column_stack([x, off])
+    y_const = np.full(80, 2.0)
+
+    # 1. Constant y + varying offset is NOT constant_response in Wood non-Gaussian models
+    m_pois_co = wood.GAMCore("s(0, k=10, bs='cr') + offset(1)", family="poisson", method="REML").fit(X_off, y_const)
+    assert m_pois_co.statistics_["constant_response"] is False
+    assert m_pois_co.statistics_["zero_scale"] is False
+    assert m_pois_co.statistics_["Vc"] is not None
+    assert m_pois_co.statistics_["p_values_per_term"][0] < 1e-6
+
+    for fam, link in (("gamma", "log"), ("quasipoisson", "log")):
+        m_co = wood.GAMCore("s(0, k=10, bs='cr') + offset(1)", family=fam, link=link, method="GCV.Cp").fit(X_off, y_const)
+        assert m_co.statistics_["constant_response"] is False
+        assert m_co.statistics_["zero_scale"] is False
+        assert np.isfinite(m_co.scale_) and m_co.scale_ > 0.0
+        assert np.all(np.isfinite(m_co.statistics_["se"])) and np.all(m_co.statistics_["se"] > 0.0)
+        assert m_co.statistics_["p_values_per_term"][0] < 1e-6
+
+    # Constant y + constant offset still sets constant_response=True
+    X_coff = np.column_stack([x, np.full(80, 0.5)])
+    m_cc = wood.GAMCore("s(0, k=6, bs='cr') + offset(1)", family="poisson", method="REML").fit(X_coff, y_const)
+    assert m_cc.statistics_["constant_response"] is True
+
+    # 2. Large-magnitude Gamma and Inverse Gaussian do not falsely trigger zero_scale
+    x2 = np.linspace(0.0, 1.0, 100)
+    mu2 = np.exp(1.0 + 0.5 * np.sin(2.0 * np.pi * x2))
+    y_g1 = rng.gamma(shape=5.0, scale=mu2 / 5.0)
+    mg1 = wood.GammaGAM(k=8, bs="cr").fit(x2, y_g1)
+    for mult in (1e16, 1e25):
+        mg_big = wood.GammaGAM(k=8, bs="cr").fit(x2, y_g1 * mult)
+        assert mg_big.statistics_["zero_scale"] is False
+        assert np.isclose(mg_big.scale_, mg1.scale_, rtol=1e-4)
+        assert np.isclose(mg_big.deviance(), mg1.deviance(), rtol=1e-5)
+        assert np.isclose(mg_big.edf_, mg1.edf_, atol=1e-3)
+        assert np.all(mg_big.statistics_["se"] > 0.0)
+
+    y_ig1 = rng.wald(mean=mu2, scale=20.0)
+    mig1 = wood.InvGaussGAM(k=8, bs="cr", link="log").fit(x2, y_ig1)
+    mig_big = wood.InvGaussGAM(k=8, bs="cr", link="log").fit(x2, y_ig1 * 1e11)
+    assert mig_big.statistics_["zero_scale"] is False
+    assert np.isclose(mig_big.scale_ * 1e11, mig1.scale_, rtol=1e-4)
+    assert np.isclose(mig_big.deviance() * 1e11, mig1.deviance(), rtol=1e-4)
+    assert np.isclose(mig_big.edf_, mig1.edf_, atol=1e-3)
+    assert np.all(mig_big.statistics_["se"] > 0.0)
+
+    # 3. anova() supports valid matching-offset comparisons on both backends
+    rng7 = np.random.default_rng(7)
+    y_g = np.sin(2.0 * np.pi * x) + rng7.normal(0.0, 0.2, 80)
+    X_a = np.column_stack([x, rng7.normal(0.0, 1.0, 80), off])
+    for pkg in (wood, eilers):
+        m_with_off = pkg.GAMCore("s(0) + offset(2)").fit(X_a, y_g)
+        m_with_off2 = pkg.GAMCore("s(0) + l(1) + offset(2)").fit(X_a, y_g)
+        res_ok = m_with_off.anova(m_with_off2)
+        assert len(res_ok["p_value"]) == 2 and np.isfinite(res_ok["p_value"][1])
+
+    # 4. plot_diagnostics panel 4 Dev. expl.% matches model.deviance_explained() for no-intercept models
+    y_pois_noint = rng7.poisson(np.exp(0.5 + np.sin(2.0 * np.pi * x))).astype(float)
+    y_gam_noint = rng7.gamma(shape=5.0, scale=np.exp(0.5 + np.sin(2.0 * np.pi * x)) / 5.0)
+    for model, y_d in (
+        (wood.GAMCore("s(0, bs='cr', k=8)", family="poisson", fit_intercept=False).fit(x, y_pois_noint), y_pois_noint),
+        (wood.GAMCore("s(0, bs='cr', k=8)", family="gamma", fit_intercept=False).fit(x, y_gam_noint), y_gam_noint),
+        (eilers.GAMCore("s(0, n_splines=8)", family="poisson", fit_intercept=False).fit(x, y_pois_noint), y_pois_noint),
+    ):
+        fig, axes = model.plot_diagnostics(x, y_d)
+        expected = f"Dev. expl.={model.deviance_explained() * 100:.1f}%"
+        assert expected in axes[3].get_title()
+        plt.close(fig)
+
+    # 5. Eilers _overall_plot_title uses UBRE for known-scale families and GCV otherwise
+    y_bin = (y_g > 0.0).astype(float)
+    assert "UBRE=" in eilers.LogisticGAM(n_splines=8).fit(x, y_bin)._overall_plot_title()
+    assert "UBRE=" in eilers.PoissonGAM(n_splines=8).fit(x, y_pois_noint)._overall_plot_title()
+    assert "GCV=" in eilers.LinGAM(n_splines=8).fit(x, y_g)._overall_plot_title()
+    assert "GCV=" in eilers.GammaGAM(n_splines=8).fit(x, y_gam_noint)._overall_plot_title()
+
+    # 6. Unused df_residuals alias removed
+    assert not hasattr(wood.GAMCore, "df_residuals")
+    assert not hasattr(eilers.GAMCore, "df_residuals")
+
+    # 7. gamma validation rejects bools, strings, and complex across constructors/gridsearch/engines
+    X_simple = np.column_stack([x, np.ones_like(x)])
+    S_zero = [np.zeros((2, 2))]
+    for bad_gamma in (True, False, "1.0", 1.0 + 0.0j, 0.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError, match="gamma must be finite and positive"):
+            wood.GAMCore("s(0)", gamma=bad_gamma)
+        with pytest.raises(ValueError, match="gamma must be finite and positive"):
+            wood.LinGAM(k=6).gridsearch(x, y_g, gamma=bad_gamma)
+        with pytest.raises(ValueError, match="gamma must be finite and positive"):
+            wood.GAMCore("s(0)").gridsearch(x, y_g, gamma=bad_gamma)
+        with pytest.raises(ValueError, match="gamma must be finite and positive"):
+            eilers.LinGAM(n_splines=6).gridsearch(x, y_g, gamma=bad_gamma)
+        with pytest.raises(ValueError, match="gamma must be finite and positive"):
+            fit_wood_engine(X_simple, y_g, S_zero, gamma=bad_gamma)
+        with pytest.raises(ValueError, match="gamma must be finite and positive"):
+            fit_wood_family_engine(
+                X_simple, y_bin, S_zero, family=wood.GAMCore("s(0)", family="binomial")._fam, gamma=bad_gamma
+            )
+
+    # 8. Eager known-scale override rejection in wood.GAMCore.__init__ and set_params rollback
+    with pytest.raises(ValueError, match="scale cannot be overridden"):
+        wood.GAMCore("s(0)", family="binomial", scale=2.0)
+    with pytest.raises(ValueError, match="scale cannot be overridden"):
+        wood.LogisticGAM(scale=2.0)
+    m_log = wood.LogisticGAM(k=6, bs="cr").fit(x, y_bin)
+    with pytest.raises(ValueError, match="scale cannot be overridden"):
+        m_log.set_params(scale=2.0)
+    assert m_log.scale is None and m_log.is_fitted
+
+
+def test_wood_pirls_warmstart_reduction_and_separation_guard():
+    """Verify warm-start PIRLS cuts inner iterations on 4-smooth binomial and avoids separation regression."""
+    import magli.wood._pirls as wp
+
+    orig_pirls = wp._pirls_wood
+    orig_eval = wp._eval_wood_family_criterion
+
+    def _run_counted(fn, *, force_cold: bool):
+        iters = [0]
+
+        def _p_wrap(*args, **kwargs):
+            res = orig_pirls(*args, **kwargs)
+            iters[0] += res["n_iter"]
+            return res
+
+        def _e_wrap(*args, **kwargs):
+            if force_cold:
+                kwargs["warm_out"] = None
+                kwargs["coef_init_fallback"] = None
+            return orig_eval(*args, **kwargs)
+
+        wp._pirls_wood = _p_wrap
+        wp._eval_wood_family_criterion = _e_wrap
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                model = fn()
+        finally:
+            wp._pirls_wood = orig_pirls
+            wp._eval_wood_family_criterion = orig_eval
+        return model, iters[0]
+
+    # 1. Multi-term 4-smooth binomial REML: warm-start reduces inner PIRLS iterations
+    rng7 = np.random.default_rng(7)
+    Xm = rng7.uniform(0.0, 1.0, (300, 4))
+    etam = (
+        np.sin(2.0 * np.pi * Xm[:, 0])
+        + 0.5 * np.cos(2.0 * np.pi * Xm[:, 1])
+        + 0.3 * Xm[:, 2]
+        - 0.4 * Xm[:, 3]
+    )
+    yb_m = rng7.binomial(1, expit(etam)).astype(float)
+    formula4 = "s(0, k=10, bs='cr') + s(1, k=10, bs='cr') + s(2, k=10, bs='cr') + s(3, k=10, bs='cr')"
+    m4_w, it4_w = _run_counted(
+        lambda: wood.GAMCore(formula4, family="binomial", method="REML").fit(Xm, yb_m),
+        force_cold=False,
+    )
+    m4_c, it4_c = _run_counted(
+        lambda: wood.GAMCore(formula4, family="binomial", method="REML").fit(Xm, yb_m),
+        force_cold=True,
+    )
+    assert it4_w < it4_c
+    assert np.allclose(m4_w.coef_, m4_c.coef_, atol=1e-5)
+    assert np.isclose(m4_w.statistics_["score"], m4_c.statistics_["score"], atol=1e-5)
+
+    # 2. Nearly-separated 2-smooth binomial REML: warm-start resets instead of regressing
+    rng123 = np.random.default_rng(123)
+    X2 = rng123.uniform(0.0, 1.0, (120, 2))
+    y_sep2 = ((X2[:, 0] + 0.5 * X2[:, 1] + rng123.normal(0.0, 0.05, 120)) > 0.75).astype(float)
+    formula2 = "s(0, k=8, bs='cr') + s(1, k=8, bs='cr')"
+    ms_w, its_w = _run_counted(
+        lambda: wood.GAMCore(formula2, family="binomial", method="REML").fit(X2, y_sep2),
+        force_cold=False,
+    )
+    ms_c, its_c = _run_counted(
+        lambda: wood.GAMCore(formula2, family="binomial", method="REML").fit(X2, y_sep2),
+        force_cold=True,
+    )
+    assert ms_w.statistics_["score"] <= ms_c.statistics_["score"] + 1e-6
+    assert its_w <= its_c
+    assert np.allclose(ms_w.fitted(), ms_c.fitted(), atol=1e-6)
+
