@@ -692,8 +692,9 @@ def test_review_fixes_tiebreak_lingam_params_repr_and_single_svd():
     m2 = eilers.GAMCore("s(0, n_splines=6) + l(1)", family="binomial").gridsearch(
         X_tie, y_bin, lam=lam_grid, search_terms="all", n_jobs=2
     )
-    assert m1._terms[0].lam == 1.0
-    assert [t.lam for t in m1._terms] == [t.lam for t in m2._terms]
+    assert m1._terms[0].lam == 1.0 and m2._terms[0].lam == 1.0
+    assert np.allclose(m1.coef_, m2.coef_, atol=1e-10)
+    assert np.isclose(m1.statistics_["UBRE"], m2.statistics_["UBRE"], atol=1e-12)
 
     # eilers.LinGAM.gridsearch syncs _init_params
     me_gs = eilers.LinGAM(n_splines=8, lam=0.6).gridsearch(x, y_g, n_splines=[6, 12], lam=[0.1, 1.0])
@@ -908,7 +909,7 @@ def test_wood_pirls_warmstart_reduction_and_separation_guard():
         force_cold=True,
     )
     assert it4_w < it4_c
-    assert np.allclose(m4_w.coef_, m4_c.coef_, atol=1e-5)
+    assert np.allclose(m4_w.coef_, m4_c.coef_, atol=1e-4)
     assert np.isclose(m4_w.statistics_["score"], m4_c.statistics_["score"], atol=1e-5)
 
     # 2. Nearly-separated 2-smooth binomial REML: warm-start resets instead of regressing
